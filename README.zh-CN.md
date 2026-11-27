@@ -12,6 +12,7 @@ Agent Tome 的 skill。每个 skill 是 `skills/<名字>/`：`SKILL.md` 告诉 a
 | `tome-slides` | 幻灯片：一页一个普通的 HTML 文件，在浏览器里看幻灯片和演讲备注；全屏演示、演讲者视图、存成 PDF 或 PowerPoint；点一个元素或框一块区域评论，agent 改文件、在评论下面回答 |
 | `tome-pipeline` | 流水线：一个文件夹里的几步（脚本、给 agent 的提示词、问人的问题），每步写明需要什么、产出什么；定时或手动跑，输入没变的步骤直接用上次的结果，失败或等人的那次运行能接着跑；页面上按状态给每一步上色，看每步的日志和产出；对一步写评论，agent 改好重跑并回复 |
 | `tome-etl` | 把 dbt 项目看成一张图：模型、来源、seed、snapshot 按谁读谁排开，点一个模型看它的 SQL、列、测试和最近的结果；还没写的模型是计划，画成虚线，由 agent 生成文件；检视会指出缺测试、缺主键测试、缺说明的模型；对模型或某一列评论，agent 改 SQL 和 YAML 并回复 |
+| `tome-streamlit` | 在浏览器里用 Streamlit 应用：照常操作，指着一个元素、它外面那一块或拖出一块区域评论；评论带着画出那部分的代码行，agent 改代码并回复，应用马上重跑 |
 
 ## 安装
 
@@ -24,9 +25,10 @@ ln -s "$PWD/skills/tome-design" ~/.claude/skills/tome-design
 ln -s "$PWD/skills/tome-slides" ~/.claude/skills/tome-slides
 ln -s "$PWD/skills/tome-pipeline" ~/.claude/skills/tome-pipeline
 ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
+ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ```
 
-`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline` 和 `tome-etl` 不用构建，链接上就能用。`tome-board` 的页面要先构建一次（Node 20+）：
+`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl` 和 `tome-streamlit` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -207,6 +209,27 @@ node skills/tome-etl/scripts/etl.mjs comment-reply <id> "…"  # 回复（--reso
 - **没有的**：列级血缘、两个分支的数据对比、查询预览（这些用 dbt 官方的 VS Code 扩展、Power User for dbt、Recce），以及 Dataform。
 - **一台电脑一个进程。** 只听 127.0.0.1（4790，被占了就往上找）。自己的记录在 `~/.tome-etl/`（`$TOME_ETL_HOME` 可以改）：打开过的项目、在跑的进程（`servers/main.json`，`kind: "etl"`）、评论。
 - **测试**：`cd apps/etl && npm test`。
+
+## tome-streamlit：指着 Streamlit 应用改
+
+`scripts/app.mjs` 是命令、本机页面，也是通往应用的入口（Node 20+，无依赖）；`scripts/tome_run.py` 用应用自己的 Python 像 `streamlit run` 一样跑应用，并记下每个元素是代码哪一行画的。`scripts/page/` 是页面：纯 JavaScript，不用构建。
+
+```sh
+node skills/tome-streamlit/scripts/app.mjs open app.py            # 跑应用并启动页面；输出 {"url": "http://127.0.0.1:4810/d/<id>", …}
+node skills/tome-streamlit/scripts/app.mjs open app.py --python .venv/bin/python -- --server.maxUploadSize 500
+node skills/tome-streamlit/scripts/app.mjs restart app.py         # 装了新包或改了 .streamlit/config.toml 之后
+node skills/tome-streamlit/scripts/app.mjs log app.py             # Streamlit 输出的最后几行
+node skills/tome-streamlit/scripts/app.mjs list | close app.py | stop
+node skills/tome-streamlit/scripts/app.mjs comments --wait          # 等你把评论发给 agent，输出那条评论后结束
+node skills/tome-streamlit/scripts/app.mjs comment-reply <id> "…"   # 回复（--resolve 同时关掉）；comment-resolve <id> 只关掉
+```
+
+- **应用照常跑**：在它的文件夹里（往上最近的有 `.streamlit/`、`pyproject.toml` 或 `requirements.txt` 的那一层），用它虚拟环境的 Python，文件一保存就重跑。控件、上传文件、多页面在页面里都能用；可以切成桌面、平板、手机的宽度看。
+- **评论**：按「评论」（或 C）再点应用的一部分：一个元素；按住 Alt 是它外面那一块（列、标签页、折叠区、表单、容器）；或者拖出一块区域。评论会写明是哪部分（类型、key、标签、文字）和画出它的代码行，连同经过的辅助函数调用；发之前面板上就能看到那一行。「添加注释」先存着；「发给 Agent」（agent 在跑 `comments --wait` 时）连同之前的注释一起发出去。图钉钉在评论说的那部分上，应用重跑后也跟着。
+- **怎么知道是哪一行**：Streamlit 给每个元素在它的树里一个位置（delta path），页面上显示的东西也带着同一个位置。`tome_run.py` 为每个位置记下通往它的、应用自己的代码（不是 Streamlit 的，也不是装的包的）的第一行。不往应用和 Streamlit 里写任何东西。在 Streamlit 1.40 和 1.67 上试过。
+- **两个端口**：页面在 127.0.0.1:4810（被占了就往上找），应用在后面下一个空端口（`/a/<id>/`，给应用页面加上探针，WebSocket 原样转过去）。应用自己的脚本是另一个源，碰不到页面的任何东西：评论、接口都碰不到。
+- **自己的记录**都在 `~/.tome-streamlit/`（`$TOME_STREAMLIT_HOME` 可以改）：打开过的应用、每个应用的进程、日志和代码行的记录（`apps/<id>/`）、在跑的页面（`servers/main.json`，`kind: "streamlit"`）、评论。
+- **测试**：`cd apps/streamlit && npm test`（要跑应用的那几个需要装了 Streamlit 的 Python：`TOME_STREAMLIT_TEST_PYTHON`，没有就用 `python3`）。
 
 ## 许可
 

@@ -12,6 +12,7 @@
 | `tome-slides` | スライド：1 枚 1 つの普通の HTML ファイル。ブラウザーでスライドとスピーカーノートを見て、全画面でプレゼン、発表者ビュー、PDF・PowerPoint 保存。要素をクリックするか範囲を囲んでコメントすると、エージェントがファイルを直してスレッドで答える |
 | `tome-pipeline` | パイプライン：ステップ（スクリプト、エージェントへのプロンプト、人への質問）を並べたフォルダー。各ステップが何を必要とし何を出すかを書く。定期実行でも手動でも動き、入力が変わらないステップは前回の結果を使い、失敗や回答待ちの実行は続きから再開できる。ページでは状態ごとに色分けしたステップと、それぞれのログ・出力を見られる。ステップにコメントすると、エージェントが直して再実行し、返信する |
 | `tome-etl` | dbt プロジェクトをグラフで見る：モデル・ソース・seed・snapshot を「どれがどれを読むか」で並べ、モデルを選ぶと SQL・列・テスト・直近の結果が見られる。まだ書いていないモデルは計画として破線で描き、エージェントがファイルを作る。レビューはテスト・キーのテスト・説明が足りないモデルを挙げる。モデルや列にコメントすると、エージェントが SQL と YAML を直して返信する |
+| `tome-streamlit` | Streamlit アプリをブラウザで：いつもどおり操作し、要素・その外側のブロック・範囲を指してコメントすると、その部分を描いたコードの行がコメントに付き、エージェントがコードを直して返信、アプリはすぐ再実行される |
 
 ## インストール
 
@@ -24,9 +25,10 @@ ln -s "$PWD/skills/tome-design" ~/.claude/skills/tome-design
 ln -s "$PWD/skills/tome-slides" ~/.claude/skills/tome-slides
 ln -s "$PWD/skills/tome-pipeline" ~/.claude/skills/tome-pipeline
 ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
+ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ```
 
-`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl` はビルド不要で、リンクすればそのまま使えます。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
+`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -207,6 +209,27 @@ node skills/tome-etl/scripts/etl.mjs comment-reply <id> "…"  # 返信（--reso
 - **ないもの**：列レベルのリネージ、ブランチ間のデータ比較、クエリのプレビュー（dbt 公式の VS Code 拡張、Power User for dbt、Recce が担います）、Dataform。
 - **コンピューター 1 台に 1 プロセス。** 127.0.0.1 だけで待ち受けます（4790、使用中なら上の空きポート）。自分の記録は `~/.tome-etl/`（`$TOME_ETL_HOME` で変更可）：開いたプロジェクト、動いているプロセス（`servers/main.json`、`kind: "etl"`）、コメント。
 - **テスト**：`cd apps/etl && npm test`。
+
+## tome-streamlit：Streamlit アプリを指して直す
+
+`scripts/app.mjs` はコマンドで、ローカルのページとアプリへの入口も兼ねます（Node 20 以上、依存なし）。`scripts/tome_run.py` はアプリ自身の Python で `streamlit run` と同じようにアプリを動かし、各要素をコードのどの行が描いたかを記録します。`scripts/page/` はページで、素の JavaScript、ビルド不要です。
+
+```sh
+node skills/tome-streamlit/scripts/app.mjs open app.py            # アプリを動かしページを起動。{"url": "http://127.0.0.1:4810/d/<id>", …} を出力
+node skills/tome-streamlit/scripts/app.mjs open app.py --python .venv/bin/python -- --server.maxUploadSize 500
+node skills/tome-streamlit/scripts/app.mjs restart app.py         # パッケージを入れた・.streamlit/config.toml を変えた後に
+node skills/tome-streamlit/scripts/app.mjs log app.py             # Streamlit の出力の末尾
+node skills/tome-streamlit/scripts/app.mjs list | close app.py | stop
+node skills/tome-streamlit/scripts/app.mjs comments --wait          # コメントがエージェントに送られるまで待ち、そのコメントを出力して終わる
+node skills/tome-streamlit/scripts/app.mjs comment-reply <id> "…"   # 返信（--resolve で解決も）。comment-resolve <id> は解決だけ
+```
+
+- **アプリはいつもどおり動く**：アプリのフォルダ（上にたどって最初に `.streamlit/`・`pyproject.toml`・`requirements.txt` のある所）で、その仮想環境の Python で動き、ファイルを保存すると再実行されます。ウィジェット・アップロード・複数ページもページの中で使えます。幅をデスクトップ・タブレット・スマホに切り替えて見られます。
+- **コメント**：「コメント」（または C）を押してアプリの一部をクリック：要素、Alt を押しながらならその外側のブロック（列・タブ・エキスパンダー・フォーム・コンテナ）、またはドラッグで範囲。コメントにはその部分（種類・key・ラベル・文字）と、それを描いたコードの行（経由したヘルパー関数の呼び出しも）が付きます。送る前にパネルでその行が見えます。「メモを追加」は保存だけ、「Agent に送る」（エージェントが `comments --wait` を実行中）はそれまでのメモと一緒に渡します。ピンはコメントの対象の部分に付き、アプリが再実行されても追いかけます。
+- **どの行か**：Streamlit は各要素に自分のツリーでの位置（delta path）を付け、ページに表示されたものも同じ位置を持っています。`tome_run.py` は位置ごとに、そこへ至るアプリ自身のコード（Streamlit やインストールしたパッケージではない）の最初の行を記録します。アプリにも Streamlit にも何も書き込みません。Streamlit 1.40 と 1.67 で確認済みです。
+- **ポートは 2 つ**：ページは 127.0.0.1:4810（使用中なら上の空きポート）、アプリはその次の空きポートの裏（`/a/<id>/`。アプリのページにプローブを足し、WebSocket はそのまま通す）。アプリ自身のスクリプトは別のオリジンなので、ページのもの（コメントも呼び出しも）には触れません。
+- **自分の記録**はすべて `~/.tome-streamlit/`（`$TOME_STREAMLIT_HOME` で変更可）：開いたアプリ、各アプリのプロセス・ログ・コードの行の記録（`apps/<id>/`）、動いているページ（`servers/main.json`、`kind: "streamlit"`）、コメント。
+- **テスト**：`cd apps/streamlit && npm test`（アプリを動かすテストには Streamlit 入りの Python が必要：`TOME_STREAMLIT_TEST_PYTHON`、無ければ `python3`）。
 
 ## ライセンス
 

@@ -1,0 +1,211 @@
+// The tome-streamlit skill: which line made a part of the app, the comments
+// and their rules, the page's own calls, and (with a Python that has
+// Streamlit) tome_run.py's notes and an app run behind the second port.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+// Its notes go to a folder of the test's own.
+process.env.TOME_STREAMLIT_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-streamlit-home-")));
+const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-streamlit/scripts");
+const { Apps, appFolder, cleanAnchor, Comments, handle, pythonCandidates, serve, sourceOf, startApp, stopApp, withProbe } = await import(path.join(scripts, "app.mjs"));
+
+const APP = `import streamlit as st
+
+def header(text):
+    st.title(text)
+
+header("Sales")
+a, b = st.columns(2)
+a.metric("Revenue", "1", "+4%")
+with b:
+    st.button("Refresh")
+with st.expander("Raw data"):
+    st.write("rows")
+`;
+
+function appDir() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-streamlit-app-")));
+  fs.writeFileSync(path.join(dir, "app.py"), APP);
+  fs.writeFileSync(path.join(dir, "requirements.txt"), "streamlit\n");
+  return dir;
+}
+function req(method, target, body, headers = {}) {
+  const url = new URL(target, "http://x");
+  const h = { host: "127.0.0.1:4810", ...headers };
+  if (method !== "GET" && !("x-tome-streamlit" in headers)) h["x-tome-streamlit"] = "1";
+  for (const k of Object.keys(h)) if (h[k] === null) delete h[k];
+  return { method, path: decodeURIComponent(url.pathname), query: url.searchParams, headers: h, body: Buffer.from(body === undefined ? "" : JSON.stringify(body)) };
+}
+const json = (r) => JSON.parse(r.body.toString("utf8"));
+const note = (type, line, text = "", kind = "element") => ({ kind, type, file: "/p/app.py", line, code: `st.${type}()`, text, stack: [["/p/app.py", line, "<module>"]] });
+
+/** A Python with Streamlit, or null: then the tests that run it are skipped. */
+function pythonWithStreamlit() {
+  for (const p of [process.env.TOME_STREAMLIT_TEST_PYTHON, "python3"].filter(Boolean)) {
+    if (spawnSync(p, ["-c", "import streamlit"], { timeout: 60000 }).status === 0) return p;
+  }
+  return null;
+}
+const PY = pythonWithStreamlit();
+
+test("the line of an element: by its path, its type agreeing, the latest session first; else by its text", () => {
+  const notes = {
+    sessions: {
+      old: { updated: 1, elements: { "[0,1]": note("button", 3, "Old") } },
+      now: { updated: 2, elements: { "[0,1]": note("button", 9, "Refresh"), "[0,2]": note("vega_lite_chart", 12), "[0,3]": note("expandable", 14, "Raw data", "block"), "[1,0]": note("markdown", 20, "**Hello** there") } },
+    },
+  };
+  assert.equal(sourceOf(notes, { kind: "element", type: "button", path: [0, 1] }).line, 9);
+  assert.equal(sourceOf(notes, { kind: "element", type: "vegaLiteChart", path: [0, 2] }).line, 12, "the browser's names are camelCase");
+  assert.equal(sourceOf(notes, { kind: "block", type: "expandable", path: [0, 3] }).by, "path");
+  assert.equal(sourceOf(notes, { kind: "element", type: "metric", path: [0, 1] }), null, "the place holds another kind of element now");
+  const byText = sourceOf(notes, { kind: "element", type: "markdown", path: [5, 5], text: "Hello there" });
+  assert.equal(byText.line, 20);
+  assert.equal(byText.by, "text");
+  assert.equal(sourceOf(null, { path: [0] }), null);
+  assert.equal(sourceOf({ sessions: {} }, { path: [0] }), null);
+});
+
+test("where an app runs and which Python runs it", () => {
+  const dir = appDir();
+  fs.mkdirSync(path.join(dir, "pages"));
+  fs.writeFileSync(path.join(dir, "pages", "two.py"), "");
+  assert.equal(appFolder(path.join(dir, "pages", "two.py")), dir, "up to the folder with requirements.txt");
+  fs.mkdirSync(path.join(dir, ".venv", "bin"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".venv", "bin", "python"), "");
+  assert.deepEqual(pythonCandidates(path.join(dir, "pages", "two.py"), dir, null, {}).slice(0, 2), [path.join(dir, ".venv", "bin", "python"), "python3"]);
+  assert.deepEqual(pythonCandidates(path.join(dir, "app.py"), dir, "/x/python", {}), ["/x/python"]);
+  assert.equal(pythonCandidates(path.join(dir, "app.py"), dir, null, { VIRTUAL_ENV: path.join(dir, ".venv") })[0], path.join(dir, ".venv", "bin", "python"));
+});
+
+test("the probe goes into the app's page, in its head", () => {
+  assert.equal(withProbe("<html><head><title>x</title></head><body></body></html>"), '<html><head><title>x</title><script src="/__tome/probe.js"></script></head><body></body></html>');
+  assert.match(withProbe("<p>no head</p>"), /^<script src="\/__tome\/probe.js"><\/script><p>/);
+});
+
+test("a comment's place: elements with their paths, nothing else", () => {
+  assert.equal(cleanAnchor(null), null);
+  const a = cleanAnchor({ element: { kind: "element", type: "button", path: [0, 2, 1, 0], key: "go", label: null, text: "Refresh", extra: "x" }, rect: [1.4, 2, 3, 4], width: 1160 });
+  assert.deepEqual(a, { element: { kind: "element", type: "button", testid: null, path: [0, 2, 1, 0], key: "go", label: null, text: "Refresh" }, elements: [], rect: [1, 2, 3, 4], width: 1160 });
+  assert.equal(cleanAnchor({ element: { path: [0, -1] }, rect: [0, 0, 1, 1] }).element.path, null);
+  assert.equal(cleanAnchor({ element: { path: ["0"] }, rect: [0, 0, 1, 1] }).element.path, null);
+  assert.throws(() => cleanAnchor({}), /no element and no area/);
+  assert.equal(cleanAnchor({ elements: new Array(30).fill({ path: [0] }), rect: [0, 0, 9, 9] }).elements.length, 20);
+});
+
+test("only its own page may ask; an app is another origin", async () => {
+  const ctx = { build: "t", proxy: 4811 };
+  assert.equal((await handle(ctx, req("GET", "/api/apps", undefined, { host: "other.test:4810" }))).status, 403);
+  assert.equal((await handle(ctx, req("GET", "/api/apps", undefined, { origin: "http://127.0.0.1:4811" }))).status, 403, "the app's origin");
+  assert.equal((await handle(ctx, req("GET", "/api/apps", undefined, { "sec-fetch-site": "same-site" }))).status, 403);
+  assert.equal((await handle(ctx, req("POST", "/api/comments?id=0000000000000000", {}, { "x-tome-streamlit": null }))).status, 403);
+  assert.equal((await handle(ctx, req("GET", "/api/apps", undefined, { origin: "http://127.0.0.1:4810", "sec-fetch-site": "same-origin" }))).status, 200);
+  assert.equal((await handle(ctx, req("GET", "/../app.mjs"))).status, 404);
+  assert.equal((await handle(ctx, req("GET", "/d/0123456789abcdef"))).status, 200, "an app's address is the page");
+});
+
+test("comments: saved with the line of the part, sent, taken by a waiting agent, answered", async () => {
+  const dir = appDir();
+  const file = path.join(dir, "app.py");
+  const app = new Apps().put({ id: Apps.idOf(file), file, cwd: dir, title: "t", python: "python3", streamlit: "1", args: [], at: "" });
+  fs.mkdirSync(path.join(process.env.TOME_STREAMLIT_HOME, "apps", app.id), { recursive: true });
+  fs.writeFileSync(path.join(process.env.TOME_STREAMLIT_HOME, "apps", app.id, "sources.json"), JSON.stringify({ sessions: { s: { updated: 1, elements: { "[0,2,1,0]": { ...note("button", 10, "Refresh"), file } } } } }));
+  const ctx = { build: "t", proxy: 4811 };
+  const made = await handle(ctx, req("POST", `/api/comments?id=${app.id}`, { op: "new", anchor: { element: { kind: "element", type: "button", path: [0, 2, 1, 0], text: "Refresh" }, rect: [0, 0, 10, 10] }, text: "rename it", send: false }));
+  assert.equal(made.status, 200);
+  const thread = json(made).thread;
+  assert.equal(thread.anchor.element.source.line, 10);
+  const src = json(await handle(ctx, req("GET", `/api/source?id=${app.id}&path=${encodeURIComponent("[0,2,1,0]")}&type=button`)));
+  assert.equal(src.source.line, 10);
+
+  // A note is not taken; sending a later one sends it too.
+  const take = (ms) => handle(ctx, req("POST", `/api/comments/take?id=${app.id}&ms=${ms}`));
+  assert.equal(json(await take(0)).thread, null);
+  await handle(ctx, req("POST", `/api/comments?id=${app.id}`, { op: "new", anchor: null, text: "and the title", send: true }));
+  const got = json(await take(0));
+  const all = [got.thread, ...got.also];
+  assert.equal(all.length, 2);
+  const onButton = all.find((x) => x.id === thread.id);
+  assert.deepEqual([onButton.file, onButton.line, onButton.element.source.code], [file, 10, "st.button()"]);
+  const whole = all.find((x) => x.id !== thread.id);
+  assert.deepEqual([whole.file, whole.line, whole.element], [file, null, null]);
+  assert.equal(json(await take(0)).thread, null, "taken once");
+
+  const comments = new Comments();
+  comments.say(thread.id, "agent", "renamed", { resolve: true });
+  assert.equal(comments.find(thread.id).thread.resolved, true);
+  assert.equal(json(await handle(ctx, req("GET", `/api/comments?id=${app.id}`))).threads.find((x) => x.id === thread.id).messages[1].text, "renamed");
+});
+
+test("every word the page says has its 中文 and 日本語", () => {
+  const src = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  const said = new Set([...src.matchAll(/\bt\("((?:[^"\\]|\\.)*)"/g), ...src.matchAll(/\blabel: "((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]));
+  assert.ok(said.size > 10);
+  for (const name of ["zh", "ja"]) {
+    const table = src.slice(src.indexOf(`const ${name} = {`), src.indexOf("};", src.indexOf(`const ${name} = {`)));
+    const keys = new Set([...table.matchAll(/^\s*"((?:[^"\\]|\\.)*)":/gm)].map((m) => m[1]));
+    assert.deepEqual([...said].filter((s) => !keys.has(s)), [], `missing in ${name}`);
+    assert.deepEqual([...keys].filter((s) => !said.has(s)), [], `unused in ${name}`);
+  }
+});
+
+test("tome_run.py notes the line that made each element and block", { skip: PY ? false : "no Python with Streamlit", timeout: 120000 }, () => {
+  const dir = appDir();
+  const out = path.join(dir, "notes.json");
+  const code = [
+    "import sys",
+    `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+    "import tome_run",
+    `notes = tome_run.install(${JSON.stringify(out)}, ${JSON.stringify(dir)})`,
+    "from streamlit.testing.v1 import AppTest",
+    `AppTest.from_file(${JSON.stringify(path.join(dir, "app.py"))}).run()`,
+    "notes.write()",
+  ].join("\n");
+  const r = spawnSync(PY, ["-c", code], { encoding: "utf8", timeout: 120000, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+  assert.equal(r.status, 0, r.stderr);
+  const notes = JSON.parse(fs.readFileSync(out, "utf8"));
+  const els = Object.values(notes.sessions)[0].elements;
+  const at = (p) => els[JSON.stringify(p)];
+  assert.equal(at([0, 0]).type, "heading");
+  assert.equal(at([0, 0]).line, 4, "the line in the helper that made it");
+  assert.deepEqual(at([0, 0]).stack.map((s) => s[1]), [4, 6], "and the call to the helper");
+  assert.equal(at([0, 1]).kind, "block");
+  assert.equal(at([0, 1, 0, 0]).type, "metric");
+  assert.equal(at([0, 1, 1, 0]).code, 'st.button("Refresh")');
+  assert.equal(at([0, 2]).type, "expandable");
+  assert.equal(at([0, 2, 0]).line, 12);
+});
+
+test("an app runs behind the second port, with the probe in its page, its WebSocket passed through", { skip: PY ? false : "no Python with Streamlit", timeout: 120000 }, async () => {
+  const dir = appDir();
+  const file = path.join(dir, "app.py");
+  const app = new Apps().put({ id: Apps.idOf(file), file, cwd: dir, title: "t", python: PY, streamlit: "?", args: [], at: "" });
+  const { server, proxy, proxyPort, port } = await serve(48610);
+  try {
+    await startApp(app);
+    const res = await fetch(`http://127.0.0.1:${proxyPort}/a/${app.id}/`);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, /<script src="\/__tome\/probe.js"><\/script><\/head>/);
+    assert.match(res.headers.get("content-security-policy"), new RegExp(`frame-ancestors http://127.0.0.1:${port}`));
+    assert.equal((await fetch(`http://127.0.0.1:${proxyPort}/__tome/probe.js`)).status, 200);
+    assert.equal((await fetch(`http://127.0.0.1:${proxyPort}/a/0000000000000000/`)).status, 502);
+    const opened = await new Promise((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/a/${app.id}/_stcore/stream`, ["streamlit"]);
+      ws.addEventListener("open", () => (ws.close(), resolve(true)));
+      ws.addEventListener("error", () => resolve(false));
+    });
+    assert.equal(opened, true);
+    const status = json(await handle({ build: "t", proxy: proxyPort }, req("GET", `/api/app?id=${app.id}`)));
+    assert.equal(status.ready, true);
+  } finally {
+    await stopApp(app.id);
+    server.close();
+    proxy.close();
+  }
+});

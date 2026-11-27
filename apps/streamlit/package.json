@@ -1,0 +1,10 @@
+{
+  "name": "tome-streamlit-tests",
+  "private": true,
+  "description": "Tests of the tome-streamlit skill (skills/tome-streamlit/scripts). The skill itself needs no build and no packages. The tests that run Streamlit need a Python with it: TOME_STREAMLIT_TEST_PYTHON, else python3 when it has Streamlit; without one they are skipped.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

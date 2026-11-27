@@ -12,6 +12,7 @@ Skills for coding agents, made for Agent Tome and usable without it. Each skill 
 | `tome-slides` | A slide deck: one plain HTML file per slide, the slides with their speaker notes in the browser; present full screen with a speaker view, save a PDF or a PowerPoint file, comment on an element or an area, and the agent changes the files and replies |
 | `tome-pipeline` | A pipeline: a folder of steps (scripts, prompts for an agent, questions for a person) with what each needs and makes; run it on a schedule or by hand, steps whose inputs did not change taken from the last run, a failed or waiting run carried on; a page draws the steps colored by their state, with each one's log and files; comment on a step, and the agent changes it, runs it again and replies |
 | `tome-etl` | A dbt project as a graph: the models, sources, seeds and snapshots by who reads whom, one model's SQL, columns, tests and last results; models not written yet are plans drawn dashed, and the agent writes their files; a review names what lacks tests, a tested key or a description; comment on a model or a column, and the agent changes the SQL and YAML and replies |
+| `tome-streamlit` | A Streamlit app in the browser: use it as usual, point at an element, the block around it or an area and comment; the comment carries the line of code that made that part, the agent changes the code and replies, and the app reruns at once |
 
 ## Install
 
@@ -24,9 +25,10 @@ ln -s "$PWD/skills/tome-design" ~/.claude/skills/tome-design
 ln -s "$PWD/skills/tome-slides" ~/.claude/skills/tome-slides
 ln -s "$PWD/skills/tome-pipeline" ~/.claude/skills/tome-pipeline
 ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
+ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ```
 
-`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline` and `tome-etl` need no build: once linked, they work. The page of `tome-board` is built once (Node 20+):
+`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl` and `tome-streamlit` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -207,6 +209,27 @@ node skills/tome-etl/scripts/etl.mjs comment-reply <id> "…"  # replies (--reso
 - **Not here**: column-level lineage, a diff of two branches' data, query preview (dbt's VS Code extension, Power User for dbt and Recce do those), and Dataform.
 - **One process per computer.** It listens on 127.0.0.1 only (4790, or the next free port up). Its own notes are in `~/.tome-etl/` (`$TOME_ETL_HOME` moves it): the opened projects, the running process (`servers/main.json`, `kind: "etl"`), the comments.
 - **Tests**: `cd apps/etl && npm test`.
+
+## tome-streamlit: a Streamlit app, pointed at
+
+`scripts/app.mjs` is the command, the local page and the way to the apps (Node 20+, no dependencies); `scripts/tome_run.py` runs an app as `streamlit run` does, in the app's own Python, and notes which line of its code made each element. `scripts/page/` is the page: plain JavaScript, no build.
+
+```sh
+node skills/tome-streamlit/scripts/app.mjs open app.py            # runs the app and starts the page; prints {"url": "http://127.0.0.1:4810/d/<id>", …}
+node skills/tome-streamlit/scripts/app.mjs open app.py --python .venv/bin/python -- --server.maxUploadSize 500
+node skills/tome-streamlit/scripts/app.mjs restart app.py         # after installing a package or changing .streamlit/config.toml
+node skills/tome-streamlit/scripts/app.mjs log app.py             # the end of its Streamlit output
+node skills/tome-streamlit/scripts/app.mjs list | close app.py | stop
+node skills/tome-streamlit/scripts/app.mjs comments --wait          # waits until you send a comment to the agent, prints that comment and ends
+node skills/tome-streamlit/scripts/app.mjs comment-reply <id> "…"   # replies (--resolve also closes it); comment-resolve <id> only closes it
+```
+
+- **The app runs as it would anywhere**: in its folder (the nearest one up with `.streamlit/`, `pyproject.toml` or `requirements.txt`), with its virtualenv's Python, rerun when a file is saved. Its widgets, uploads and pages work in the page; a width switch shows it desktop-, tablet- or phone-wide.
+- **Comments**: press Comment (or C) and click a part of the app: an element, with Alt the block around it (columns, a tab, an expander, a form, a container), or drag over an area. The comment names the part (its type, key, label and text) and the line of code that made it, with the helper calls it came through; the panel shows that line before you send. "Add note" keeps a comment; "Send to Agent" (while an agent runs `comments --wait`) hands it over with the notes before it. Pins sit on the parts the comments are about and follow them as the app reruns.
+- **Which line**: Streamlit gives every element a place in its tree (its delta path), and the page holds the same path for what is shown. `tome_run.py` notes, for each place, the first line of the app's own code (not Streamlit's, not an installed package's) on the way to it. Nothing is written into the app or into Streamlit. Tried with Streamlit 1.40 and 1.67.
+- **Two ports**: the page on 127.0.0.1:4810 (or the next free port up), the apps on the next free one behind it (`/a/<id>/`, with the probe added to the app's page and its WebSocket passed through). The app's own scripts are another origin, so they reach nothing of the page: not the comments, not the calls.
+- **Its own notes** are all in `~/.tome-streamlit/` (`$TOME_STREAMLIT_HOME` moves it): the opened apps, each app's process, log and notes of its code (`apps/<id>/`), the running page (`servers/main.json`, `kind: "streamlit"`), the comments.
+- **Tests**: `cd apps/streamlit && npm test` (the ones that run an app need a Python with Streamlit: `TOME_STREAMLIT_TEST_PYTHON`, else `python3`).
 
 ## License
 
