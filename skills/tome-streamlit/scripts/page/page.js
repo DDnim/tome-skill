@@ -312,7 +312,9 @@ async function showApp(id) {
     const head = `<b>${esc(e.kind === "block" ? `${t("Block")} · ${e.type ?? ""}` : (e.type ?? e.testid ?? ""))}</b>${e.key ? ` <span class="mono">key=${esc(e.key)}</span>` : ""}`;
     const k = e.path ? `${e.kind}:${e.path.join(",")}` : null;
     const src = e.source !== undefined ? e.source : k ? state.sources[k] : null;
-    const line = src ? `<div class="src mono" title="${esc(src.file)}:${src.line}">${esc(base(src.file))}:${src.line}  ${esc(src.code ?? "")}</div>` : src === null && k && k in state.sources ? `<div class="src dim">${esc(t("line not found"))}</div>` : "";
+    // The line, and where a helper that made it was called from.
+    const via = (src?.stack ?? []).slice(1, 3).map((f) => `← ${base(f[0])}:${f[1]}`).join(" ");
+    const line = src ? `<div class="src mono" title="${esc(src.file)}:${src.line}">${esc(base(src.file))}:${src.line}  ${esc(src.code ?? "")}${via ? `<span class="dim">  ${esc(via)}</span>` : ""}</div>` : src === null && k && k in state.sources ? `<div class="src dim">${esc(t("line not found"))}</div>` : "";
     return `${head} ${what ? esc(`“${what.slice(0, 120)}”`) : ""}${line}`;
   }
   function aboutHtml(a) {

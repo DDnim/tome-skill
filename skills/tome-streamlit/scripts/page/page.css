@@ -66,7 +66,7 @@ kbd { font-family: var(--mono); font-size: 11px; opacity: 0.7; margin-left: 4px;
 .panel .agent.on { color: var(--up); }
 .panel .about { position: relative; margin: 6px 0; padding: 4px 22px 4px 9px; border-left: 3px solid var(--pin); background: var(--pin-wash); border-radius: 0 4px 4px 0; color: var(--dim); font-size: 12px; overflow-wrap: anywhere; max-height: 9em; overflow: hidden; }
 .panel .about b { color: var(--text); font-weight: 600; }
-.panel .about .src { color: var(--text); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+.panel .about .src { color: var(--text); margin-top: 2px; overflow-wrap: anywhere; font-size: 11px; }
 .panel .drop { position: absolute; top: 2px; right: 2px; border: 0; padding: 0 5px; }
 .panel .empty { text-align: center; padding: 12px 0; }
 .composer textarea { display: block; width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; resize: vertical; }
