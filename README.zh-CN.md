@@ -13,6 +13,7 @@ Agent Tome 的 skill。每个 skill 是 `skills/<名字>/`：`SKILL.md` 告诉 a
 | `tome-pipeline` | 流水线：一个文件夹里的几步（脚本、给 agent 的提示词、问人的问题），每步写明需要什么、产出什么；定时或手动跑，输入没变的步骤直接用上次的结果，失败或等人的那次运行能接着跑；页面上按状态给每一步上色，看每步的日志和产出；对一步写评论，agent 改好重跑并回复 |
 | `tome-etl` | 把 dbt 项目看成一张图：模型、来源、seed、snapshot 按谁读谁排开，点一个模型看它的 SQL、列、测试和最近的结果；还没写的模型是计划，画成虚线，由 agent 生成文件；检视会指出缺测试、缺主键测试、缺说明的模型；对模型或某一列评论，agent 改 SQL 和 YAML 并回复 |
 | `tome-streamlit` | 在浏览器里用 Streamlit 应用：照常操作，指着一个元素、它外面那一块或拖出一块区域评论；评论带着画出那部分的代码行，agent 改代码并回复，应用马上重跑 |
+| `tome-video` | 按段落看一个视频工程：每段的台词、配音和画面静帧；直接拖动画面里的元素（马上写进工程的位置文件），改台词后由 agent 重新生成配音，或者在画面上评论、agent 改代码并回复 |
 
 ## 安装
 
@@ -26,9 +27,10 @@ ln -s "$PWD/skills/tome-slides" ~/.claude/skills/tome-slides
 ln -s "$PWD/skills/tome-pipeline" ~/.claude/skills/tome-pipeline
 ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
 ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
+ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ```
 
-`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl` 和 `tome-streamlit` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
+`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit` 和 `tome-video` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -230,6 +232,16 @@ node skills/tome-streamlit/scripts/app.mjs comment-reply <id> "…"   # 回复�
 - **两个端口**：页面在 127.0.0.1:4810（被占了就往上找），应用在后面下一个空端口（`/a/<id>/`，给应用页面加上探针，WebSocket 原样转过去）。应用自己的脚本是另一个源，碰不到页面的任何东西：评论、接口都碰不到。
 - **自己的记录**都在 `~/.tome-streamlit/`（`$TOME_STREAMLIT_HOME` 可以改）：打开过的应用、每个应用的进程、日志和代码行的记录（`apps/<id>/`）、在跑的页面（`servers/main.json`，`kind: "streamlit"`）、评论。
 - **测试**：`cd apps/streamlit && npm test`（要跑应用的那几个需要装了 Streamlit 的 Python：`TOME_STREAMLIT_TEST_PYTHON`，没有就用 `python3`）。
+
+## tome-video：按段落改视频
+
+```sh
+node skills/tome-video/scripts/video.mjs open path/to/project     # 需要时启动；打印 {"url": "http://127.0.0.1:4800/v/<id>", …}
+node skills/tome-video/scripts/video.mjs stills path/to/project S03-02   # 重画这几段的静帧并打印 PNG 路径
+node skills/tome-video/scripts/video.mjs comments --wait          # 等你发来改过的台词或评论，打印后结束
+```
+
+- 页面自己只做一件事：拖动元素，把 `{dx, dy, s}` 写进工程的位置文件，并重画出现这个元素的静帧。改台词和评论都交给 agent，附上工程自己的 `howto`（台词写在哪、怎么重新生成配音并检查）。
 
 ## 许可
 

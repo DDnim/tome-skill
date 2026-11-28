@@ -13,6 +13,7 @@ Skills for coding agents, made for Agent Tome and usable without it. Each skill 
 | `tome-pipeline` | A pipeline: a folder of steps (scripts, prompts for an agent, questions for a person) with what each needs and makes; run it on a schedule or by hand, steps whose inputs did not change taken from the last run, a failed or waiting run carried on; a page draws the steps colored by their state, with each one's log and files; comment on a step, and the agent changes it, runs it again and replies |
 | `tome-etl` | A dbt project as a graph: the models, sources, seeds and snapshots by who reads whom, one model's SQL, columns, tests and last results; models not written yet are plans drawn dashed, and the agent writes their files; a review names what lacks tests, a tested key or a description; comment on a model or a column, and the agent changes the SQL and YAML and replies |
 | `tome-streamlit` | A Streamlit app in the browser: use it as usual, point at an element, the block around it or an area and comment; the comment carries the line of code that made that part, the agent changes the code and replies, and the app reruns at once |
+| `tome-video` | A video project segment by segment: each segment's line, voice and a still of its picture; drag the picture's elements into place (written to the project's layout at once), edit a line and the agent makes its voice again, or comment on a place in the picture and the agent changes the code and replies |
 
 ## Install
 
@@ -26,9 +27,10 @@ ln -s "$PWD/skills/tome-slides" ~/.claude/skills/tome-slides
 ln -s "$PWD/skills/tome-pipeline" ~/.claude/skills/tome-pipeline
 ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
 ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
+ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ```
 
-`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl` and `tome-streamlit` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
+`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit` and `tome-video` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -230,6 +232,19 @@ node skills/tome-streamlit/scripts/app.mjs comment-reply <id> "…"   # replies 
 - **Two ports**: the page on 127.0.0.1:4810 (or the next free port up), the apps on the next free one behind it (`/a/<id>/`, with the probe added to the app's page and its WebSocket passed through). The app's own scripts are another origin, so they reach nothing of the page: not the comments, not the calls.
 - **Its own notes** are all in `~/.tome-streamlit/` (`$TOME_STREAMLIT_HOME` moves it): the opened apps, each app's process, log and notes of its code (`apps/<id>/`), the running page (`servers/main.json`, `kind: "streamlit"`), the comments.
 - **Tests**: `cd apps/streamlit && npm test` (the ones that run an app need a Python with Streamlit: `TOME_STREAMLIT_TEST_PYTHON`, else `python3`).
+
+## tome-video: a video, segment by segment
+
+```sh
+node skills/tome-video/scripts/video.mjs open path/to/project     # starts it if needed; prints {"url": "http://127.0.0.1:4800/v/<id>", …}
+node skills/tome-video/scripts/video.mjs check path/to/project    # tome-video.json, its segments command and layout file: what is wrong
+node skills/tome-video/scripts/video.mjs stills path/to/project S03-02   # draws those segments' stills again and prints the PNGs
+node skills/tome-video/scripts/video.mjs comments --wait          # waits until you send a changed line or a comment, prints it and ends
+node skills/tome-video/scripts/video.mjs comment-reply <id> "…"   # replies (--resolve also closes it)
+```
+
+- The project lists its segments (`segments`, a command that prints them) and draws stills (`stills`, a command that stays running and reports where each movable element is in the frame). Nothing about the video's tool is built in.
+- **Moving** an element is the only change the page makes: it writes `{dx, dy, s}` for that element to the project's layout file and draws the stills that show it again. A changed line and every comment go to the agent, with the project's own `howto` (where lines live, how the voice is made again and checked).
 
 ## License
 

@@ -13,6 +13,7 @@
 | `tome-pipeline` | パイプライン：ステップ（スクリプト、エージェントへのプロンプト、人への質問）を並べたフォルダー。各ステップが何を必要とし何を出すかを書く。定期実行でも手動でも動き、入力が変わらないステップは前回の結果を使い、失敗や回答待ちの実行は続きから再開できる。ページでは状態ごとに色分けしたステップと、それぞれのログ・出力を見られる。ステップにコメントすると、エージェントが直して再実行し、返信する |
 | `tome-etl` | dbt プロジェクトをグラフで見る：モデル・ソース・seed・snapshot を「どれがどれを読むか」で並べ、モデルを選ぶと SQL・列・テスト・直近の結果が見られる。まだ書いていないモデルは計画として破線で描き、エージェントがファイルを作る。レビューはテスト・キーのテスト・説明が足りないモデルを挙げる。モデルや列にコメントすると、エージェントが SQL と YAML を直して返信する |
 | `tome-streamlit` | Streamlit アプリをブラウザで：いつもどおり操作し、要素・その外側のブロック・範囲を指してコメントすると、その部分を描いたコードの行がコメントに付き、エージェントがコードを直して返信、アプリはすぐ再実行される |
+| `tome-video` | 動画プロジェクトをセグメントごとに：各セグメントのセリフ・音声・静止画。画面の要素をドラッグで動かし（プロジェクトの位置ファイルにすぐ書かれる）、セリフを直すとエージェントが音声を作り直し、画面の場所にコメントするとエージェントがコードを直して返信 |
 
 ## インストール
 
@@ -26,9 +27,10 @@ ln -s "$PWD/skills/tome-slides" ~/.claude/skills/tome-slides
 ln -s "$PWD/skills/tome-pipeline" ~/.claude/skills/tome-pipeline
 ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
 ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
+ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ```
 
-`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
+`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -230,6 +232,16 @@ node skills/tome-streamlit/scripts/app.mjs comment-reply <id> "…"   # 返信�
 - **ポートは 2 つ**：ページは 127.0.0.1:4810（使用中なら上の空きポート）、アプリはその次の空きポートの裏（`/a/<id>/`。アプリのページにプローブを足し、WebSocket はそのまま通す）。アプリ自身のスクリプトは別のオリジンなので、ページのもの（コメントも呼び出しも）には触れません。
 - **自分の記録**はすべて `~/.tome-streamlit/`（`$TOME_STREAMLIT_HOME` で変更可）：開いたアプリ、各アプリのプロセス・ログ・コードの行の記録（`apps/<id>/`）、動いているページ（`servers/main.json`、`kind: "streamlit"`）、コメント。
 - **テスト**：`cd apps/streamlit && npm test`（アプリを動かすテストには Streamlit 入りの Python が必要：`TOME_STREAMLIT_TEST_PYTHON`、無ければ `python3`）。
+
+## tome-video：動画をセグメントごとに直す
+
+```sh
+node skills/tome-video/scripts/video.mjs open path/to/project     # 必要なら起動し {"url": "http://127.0.0.1:4800/v/<id>", …} を表示
+node skills/tome-video/scripts/video.mjs stills path/to/project S03-02   # そのセグメントの静止画を描き直し、PNG のパスを表示
+node skills/tome-video/scripts/video.mjs comments --wait          # 直したセリフやコメントが送られるまで待って表示
+```
+
+- ページ自身がする変更は要素の移動だけ：その要素の `{dx, dy, s}` を位置ファイルに書き、その要素が映る静止画を描き直す。セリフの変更とコメントは、プロジェクトの `howto`（セリフの場所、音声の作り直し方と確かめ方）と一緒にエージェントへ。
 
 ## ライセンス
 

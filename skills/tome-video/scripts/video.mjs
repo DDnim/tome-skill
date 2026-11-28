@@ -1,0 +1,1069 @@
+#!/usr/bin/env node
+// tome-video: a video project (a Remotion project, or any project that can
+// list its segments and render a still of a frame) seen segment by segment in
+// a page of this machine. Each segment shows its line, its voice and a still
+// of its picture; the person drags the picture's movable elements to move
+// them, edits a line, and comments on a place in the picture. Moves are
+// written to the project's layout file at once; a changed line and every
+// comment go to an agent, which changes the project and answers.
+// No dependencies: Node 20+.
+//
+// A project says how to do this in `tome-video.json` at its root (see
+// SKILL.md). This process writes in a project only its layout file and the
+// stills folder. Its own notes are in `~/.tome-video`.
+
+import { spawn, execFileSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+
+export const DEFAULT_PORT = 4800;
+export const CONFIG = "tome-video.json";
+const PORT_TRIES = 30;
+const MAX_BODY = 1024 * 1024;
+const MAX_COMMENT = 8000;
+const WRITE_HEADER = "x-tome-video";
+const WAIT_MS = 25000;
+const WAIT_STEP_MS = 400;
+const TAKE_STEP_MS = 400;
+const LISTEN_GRACE_MS = 3000;
+const here = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
+const PAGE = path.join(here, "page");
+
+class Fail extends Error {
+  constructor(code, detail) {
+    super(detail);
+    this.code = code;
+  }
+}
+const STATUS = { NotFound: 404, Forbidden: 403, Invalid: 400, Io: 500 };
+
+const isFile = (p) => fs.statSync(p, { throwIfNoEntry: false })?.isFile() === true;
+const isDir = (p) => fs.statSync(p, { throwIfNoEntry: false })?.isDirectory() === true;
+const mtime = (p) => fs.statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
+const now = () => new Date().toISOString();
+const num = (v) => typeof v === "number" && Number.isFinite(v);
+
+function homeDir() {
+  return process.env.TOME_VIDEO_HOME || path.join(os.homedir(), ".tome-video");
+}
+
+function atomicWrite(file, bytes, mode = 0o644) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  try {
+    fs.writeFileSync(tmp, bytes, { flag: "wx", mode });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** A path inside a project as the page asks for it: its parts, or null. */
+function relParts(rel) {
+  if (typeof rel !== "string" || !rel || rel.length > 400 || rel.includes("\0") || rel.includes("\\") || rel.startsWith("/")) return null;
+  const parts = rel.split("/");
+  if (parts.some((s) => s === "" || s === "." || s === ".." || s.startsWith("."))) return null;
+  return parts;
+}
+
+function inside(root, rel) {
+  const parts = relParts(rel);
+  if (!parts || parts[0] === "node_modules") return null;
+  let real;
+  try {
+    real = fs.realpathSync(path.join(root, ...parts));
+  } catch {
+    return null;
+  }
+  return real.startsWith(root + path.sep) && isFile(real) ? real : null;
+}
+
+// ---- a project ----
+//
+// tome-video.json: {title, segments, stills, layout, video?, stillsDir?, watch?, code?, fps?, width?, height?, howto?}
+//   segments  a command; prints {segments: [{id, group?, groupTitle?, text, start, end, frame?, audio?}]} (frames)
+//   stills    a command that stays running: reads one JSON line per batch on stdin,
+//             {jobs: [{key, frame, out}], layout}, and writes one JSON line per still,
+//             {key, out, boxes: [{id, x, y, w, h, k}]} ({key, error} when it failed), then {done: true}
+//   layout    the file of moves, {"<element id>": {dx, dy, s}}, that the project's code reads
+//   watch     files whose change means the segments changed (default: none; then every 3 s)
+//   code      folders whose change means every still is old (default ["src"])
+
+export function readConfig(root) {
+  const file = path.join(root, CONFIG);
+  const c = readJson(file);
+  if (!c || typeof c !== "object") throw new Fail("NotFound", `no ${CONFIG} in ${root} (or it is not JSON)`);
+  for (const k of ["segments", "stills", "layout"]) if (typeof c[k] !== "string" || !c[k].trim()) throw new Fail("Invalid", `${CONFIG}: "${k}" is missing`);
+  return {
+    title: typeof c.title === "string" && c.title ? c.title : path.basename(root),
+    segments: c.segments,
+    stills: c.stills,
+    layout: c.layout,
+    video: typeof c.video === "string" ? c.video : null,
+    stillsDir: typeof c.stillsDir === "string" ? c.stillsDir : "out/tome-video",
+    watch: Array.isArray(c.watch) ? c.watch.filter((s) => typeof s === "string") : [],
+    code: Array.isArray(c.code) ? c.code.filter((s) => typeof s === "string") : ["src"],
+    fps: num(c.fps) ? c.fps : 30,
+    width: num(c.width) ? c.width : 1920,
+    height: num(c.height) ? c.height : 1080,
+    howto: typeof c.howto === "string" ? c.howto : Array.isArray(c.howto) ? c.howto.join("\n") : "",
+  };
+}
+
+function runCommand(root, command, input = null, timeout = 60000) {
+  return execFileSync("/bin/sh", ["-c", command], { cwd: root, input: input ?? undefined, timeout, maxBuffer: 32 * 1024 * 1024, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+}
+
+function cleanSegments(v) {
+  const list = Array.isArray(v?.segments) ? v.segments : Array.isArray(v) ? v : null;
+  if (!list) throw new Fail("Invalid", "the segments command did not print {segments: [...]}");
+  return list
+    .filter((s) => s && typeof s.id === "string" && num(s.start) && num(s.end))
+    .map((s) => ({
+      id: s.id,
+      group: typeof s.group === "string" ? s.group : "",
+      groupTitle: typeof s.groupTitle === "string" ? s.groupTitle : "",
+      text: typeof s.text === "string" ? s.text : "",
+      start: Math.round(s.start),
+      end: Math.round(s.end),
+      frame: num(s.frame) ? Math.round(s.frame) : Math.round(s.start + Math.min(40, (s.end - s.start) / 2)),
+      audio: typeof s.audio === "string" ? s.audio : null,
+    }));
+}
+
+/** Newest change time of the files in these folders (or files), skipping hidden ones and the layout file. */
+function newest(root, rels, skip) {
+  let best = 0;
+  const walk = (p, depth) => {
+    let st;
+    try {
+      st = fs.statSync(p);
+    } catch {
+      return;
+    }
+    if (st.isFile()) {
+      if (p !== skip) best = Math.max(best, st.mtimeMs);
+      return;
+    }
+    if (!st.isDirectory() || depth > 8) return;
+    for (const n of fs.readdirSync(p)) if (!n.startsWith(".") && n !== "node_modules") walk(path.join(p, n), depth + 1);
+  };
+  for (const r of rels) walk(path.join(root, r), 0);
+  return best;
+}
+
+/** The stills of one project: {frames: {"<frame>": {file, boxes, at, code, moves, error?}}} in <stillsDir>/index.json. */
+class Project {
+  constructor(root) {
+    this.root = root;
+    this.id = shortHash(root);
+    this.config = readConfig(root);
+    this.segs = null;
+    this.segsAt = 0;
+    this.segsStamp = null;
+    this.segsError = null;
+    this.queue = new Map(); // frame → true
+    this.busy = new Set();
+    this.worker = null;
+    this.workerLog = [];
+    this.workerError = null;
+  }
+
+  get stillsDir() {
+    return path.join(this.root, this.config.stillsDir);
+  }
+
+  get layoutFile() {
+    return path.join(this.root, this.config.layout);
+  }
+
+  reload() {
+    this.config = readConfig(this.root);
+  }
+
+  segments(force = false) {
+    const stamp = this.config.watch.length ? this.config.watch.map((w) => mtime(path.join(this.root, w))).join(",") : null;
+    const fresh = this.segs && !force && (stamp !== null ? stamp === this.segsStamp : Date.now() - this.segsAt < 3000);
+    if (fresh) return this.segs;
+    try {
+      this.segs = cleanSegments(JSON.parse(runCommand(this.root, this.config.segments)));
+      this.segsError = null;
+    } catch (e) {
+      this.segsError = String(e.stderr || e.message || e).slice(0, 2000);
+      this.segs ??= [];
+    }
+    this.segsAt = Date.now();
+    this.segsStamp = stamp;
+    return this.segs;
+  }
+
+  layout() {
+    const v = readJson(this.layoutFile);
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  }
+
+  setMove(id, move) {
+    if (typeof id !== "string" || !id || id.length > 200) throw new Fail("Invalid", "element id");
+    const all = this.layout();
+    if (move === null) delete all[id];
+    else {
+      const m = {};
+      for (const k of ["dx", "dy"]) if (num(move[k]) && Math.round(move[k]) !== 0) m[k] = Math.round(move[k]);
+      if (num(move.s) && move.s > 0.05 && move.s < 20 && Math.abs(move.s - 1) > 0.001) m.s = Math.round(move.s * 1000) / 1000;
+      if (Object.keys(m).length) all[id] = m;
+      else delete all[id];
+    }
+    const sorted = Object.fromEntries(Object.keys(all).sort().map((k) => [k, all[k]]));
+    atomicWrite(this.layoutFile, Buffer.from(JSON.stringify(sorted, null, 1) + "\n"));
+    return sorted;
+  }
+
+  index() {
+    const v = readJson(path.join(this.stillsDir, "index.json"));
+    return v && typeof v.frames === "object" ? v : { frames: {} };
+  }
+
+  codeStamp() {
+    return newest(this.root, this.config.code, this.layoutFile);
+  }
+
+  /** Each still's state: fresh, or old (the code or a move it shows changed since). */
+  stills() {
+    const idx = this.index();
+    const code = this.codeStamp();
+    const layout = this.layout();
+    const out = {};
+    for (const [frame, s] of Object.entries(idx.frames)) {
+      const moved = (s.boxes ?? []).some((b) => JSON.stringify(layout[b.id] ?? {}) !== JSON.stringify(s.moves?.[b.id] ?? {}));
+      out[frame] = { file: s.file, boxes: s.boxes ?? [], at: s.at, error: s.error ?? null, old: !s.error && (s.code < code || moved), v: Math.floor(mtime(path.join(this.stillsDir, s.file ?? "")) || 0).toString(36) };
+    }
+    return out;
+  }
+
+  want(frames) {
+    for (const f of frames) if (num(f) && f >= 0) this.queue.set(Math.round(f), true);
+    this.pump();
+  }
+
+  startWorker() {
+    const child = spawn("/bin/sh", ["-c", this.config.stills], { cwd: this.root, stdio: ["pipe", "pipe", "pipe"] });
+    const w = { child, lines: readline.createInterface({ input: child.stdout }), waiting: null, alive: true };
+    w.lines.on("line", (line) => {
+      let v;
+      try {
+        v = JSON.parse(line);
+      } catch {
+        this.log(line);
+        return;
+      }
+      w.waiting?.(v);
+    });
+    child.stderr.on("data", (d) => this.log(String(d)));
+    child.on("exit", (code) => {
+      w.alive = false;
+      this.log(`stills command ended (${code})`);
+      w.waiting?.({ done: true, error: `the stills command ended (${code})` });
+      if (this.worker === w) this.worker = null;
+    });
+    child.stdin.on("error", () => {});
+    this.worker = w;
+    return w;
+  }
+
+  log(s) {
+    for (const l of String(s).split("\n")) if (l.trim()) this.workerLog.push(l.slice(0, 400));
+    if (this.workerLog.length > 200) this.workerLog.splice(0, this.workerLog.length - 200);
+  }
+
+  async pump() {
+    if (this.pumping || this.queue.size === 0) return;
+    this.pumping = true;
+    try {
+      while (this.queue.size) {
+        const frames = [...this.queue.keys()].slice(0, 24);
+        for (const f of frames) {
+          this.queue.delete(f);
+          this.busy.add(f);
+        }
+        const code = this.codeStamp();
+        const layout = this.layout();
+        fs.mkdirSync(this.stillsDir, { recursive: true });
+        const jobs = frames.map((f) => ({ key: String(f), frame: f, out: path.join(this.stillsDir, `f${f}.png`) }));
+        const w = this.worker?.alive ? this.worker : this.startWorker();
+        const results = await new Promise((resolve) => {
+          const got = [];
+          const timer = setTimeout(() => resolve([...got, { done: true, error: "the stills command took over 5 minutes" }]), 300000);
+          w.waiting = (v) => {
+            got.push(v);
+            if (v.done) {
+              clearTimeout(timer);
+              w.waiting = null;
+              resolve(got);
+            }
+          };
+          w.child.stdin.write(JSON.stringify({ jobs, layout }) + "\n");
+        });
+        const idx = this.index();
+        const done = new Set();
+        for (const r of results) {
+          if (r.done) {
+            this.workerError = r.error ?? null;
+            continue;
+          }
+          if (typeof r.key !== "string") continue;
+          done.add(r.key);
+          const boxes = Array.isArray(r.boxes)
+            ? r.boxes.filter((b) => b && typeof b.id === "string" && [b.x, b.y, b.w, b.h].every(num)).map((b) => ({ id: b.id, x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h), k: num(b.k) && b.k > 0 ? b.k : 1 }))
+            : [];
+          const moves = Object.fromEntries(boxes.map((b) => [b.id, layout[b.id] ?? {}]));
+          idx.frames[r.key] = r.error ? { file: idx.frames[r.key]?.file ?? null, boxes: idx.frames[r.key]?.boxes ?? [], at: now(), code, moves, error: String(r.error).slice(0, 1000) } : { file: path.basename(r.out ?? `f${r.key}.png`), boxes, at: now(), code, moves };
+        }
+        for (const j of jobs) if (!done.has(j.key)) idx.frames[j.key] = { ...(idx.frames[j.key] ?? {}), at: now(), code, error: this.workerError ?? "no still came back" };
+        atomicWrite(path.join(this.stillsDir, "index.json"), Buffer.from(JSON.stringify(idx)));
+        for (const f of frames) this.busy.delete(f);
+      }
+    } finally {
+      this.pumping = false;
+    }
+  }
+
+  stop() {
+    try {
+      this.worker?.child.kill("SIGTERM");
+    } catch {
+      // gone
+    }
+  }
+
+  /** What the page shows. `rev` changes when any of it does. */
+  read() {
+    const segments = this.segments();
+    const stills = this.stills();
+    const layout = this.layout();
+    const audio = {};
+    for (const s of segments) if (s.audio) audio[s.id] = Math.floor(mtime(path.join(this.root, s.audio))).toString(36);
+    const c = this.config;
+    const body = {
+      id: this.id,
+      root: this.root,
+      title: c.title,
+      fps: c.fps,
+      width: c.width,
+      height: c.height,
+      stillsRel: c.stillsDir,
+      video: c.video && isFile(path.join(this.root, c.video)) ? { file: c.video, v: Math.floor(mtime(path.join(this.root, c.video))).toString(36) } : null,
+      segments,
+      segmentsError: this.segsError,
+      stills,
+      layout,
+      audio,
+      busy: [...this.busy, ...this.queue.keys()],
+      stillsError: this.workerError,
+    };
+    return { ...body, rev: shortHash(JSON.stringify(body)) };
+  }
+}
+
+/** The opened projects, kept in <home>/projects.json. */
+class Projects {
+  constructor() {
+    this.file = path.join(homeDir(), "projects.json");
+    this.live = new Map();
+  }
+  roots() {
+    const v = readJson(this.file);
+    return Array.isArray(v) ? v.filter((r) => typeof r === "string") : [];
+  }
+  static rootOf(p) {
+    let root = path.resolve(p);
+    if (isFile(root) && path.basename(root) === CONFIG) root = path.dirname(root);
+    if (!isDir(root)) throw new Fail("NotFound", `no folder ${root}`);
+    return fs.realpathSync(root);
+  }
+  add(p) {
+    const root = Projects.rootOf(p);
+    readConfig(root);
+    const roots = this.roots().filter((r) => r !== root);
+    roots.push(root);
+    atomicWrite(this.file, Buffer.from(JSON.stringify(roots, null, 1)), 0o600);
+    return root;
+  }
+  remove(root) {
+    atomicWrite(this.file, Buffer.from(JSON.stringify(this.roots().filter((r) => r !== root), null, 1)), 0o600);
+    this.live.get(shortHash(root))?.stop();
+    this.live.delete(shortHash(root));
+  }
+  list() {
+    return this.roots().map((root) => {
+      let title = path.basename(root);
+      try {
+        title = readConfig(root).title;
+      } catch {
+        // gone or broken
+      }
+      return { id: shortHash(root), root, title };
+    });
+  }
+  get(id) {
+    const root = this.roots().find((r) => shortHash(r) === id);
+    if (!root) throw new Fail("NotFound", `no project ${id}`);
+    let p = this.live.get(id);
+    if (!p) {
+      p = new Project(root);
+      this.live.set(id, p);
+    } else p.reload();
+    return p;
+  }
+}
+
+// ---- comments ----
+//
+// A thread: {id, n, at, anchor, messages, sent, taken, resolved}. anchor:
+// {segment, frame, kind: "picture" | "line" | "segment", rect?, element?, line?}.
+//   picture  a place in the still of `frame`: rect [x, y, w, h] in video px, element (a movable one clicked) or null
+//   line     the segment's line changed: line {from, to}
+//   segment  the segment as a whole
+
+function commentText(v) {
+  const text = typeof v === "string" ? v.trim() : "";
+  if (!text) throw new Fail("Invalid", "the comment has no text");
+  if (text.length > MAX_COMMENT) throw new Fail("Invalid", "the comment is too long");
+  return text;
+}
+
+function cleanAnchor(a) {
+  if (a === null || a === undefined) return null;
+  if (typeof a !== "object" || typeof a.segment !== "string" || !a.segment) throw new Fail("Invalid", "anchor.segment");
+  const kind = ["picture", "line", "segment"].includes(a.kind) ? a.kind : "segment";
+  const out = { segment: a.segment.slice(0, 200), frame: num(a.frame) ? Math.round(a.frame) : null, kind };
+  if (kind === "picture") {
+    out.rect = Array.isArray(a.rect) && a.rect.length === 4 && a.rect.every(num) ? a.rect.map((n) => Math.round(n)) : null;
+    const e = a.element;
+    out.element = e && typeof e.id === "string" ? { id: e.id.slice(0, 200), box: Array.isArray(e.box) && e.box.every(num) ? e.box.slice(0, 4).map(Math.round) : null } : null;
+  }
+  if (kind === "line") {
+    const s = (v) => (typeof v === "string" ? v.slice(0, 2000) : "");
+    out.line = { from: s(a.line?.from), to: s(a.line?.to) };
+    if (!out.line.to.trim()) throw new Fail("Invalid", "the new line is empty");
+  }
+  return out;
+}
+
+class Comments {
+  constructor() {
+    this.root = path.join(homeDir(), "comments");
+  }
+  load(root) {
+    const v = readJson(path.join(this.root, shortHash(root), "comments.json"));
+    if (v && Array.isArray(v.threads)) return { root, next: Number(v.next) || v.threads.length + 1, threads: v.threads };
+    return { root, next: 1, threads: [] };
+  }
+  store(data) {
+    atomicWrite(path.join(this.root, shortHash(data.root), "comments.json"), Buffer.from(JSON.stringify(data, null, 2)), 0o600);
+  }
+  all() {
+    let names = [];
+    try {
+      names = fs.readdirSync(this.root);
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const name of names.sort()) {
+      const v = readJson(path.join(this.root, name, "comments.json"));
+      if (v && typeof v.root === "string" && Array.isArray(v.threads) && name === shortHash(v.root)) out.push(v);
+    }
+    return out;
+  }
+  find(id) {
+    for (const data of this.all()) {
+      const thread = data.threads.find((t) => t.id === id);
+      if (thread) return { data, thread };
+    }
+    throw new Fail("NotFound", `no comment ${id}`);
+  }
+  sendNotes(data, at) {
+    for (const t of data.threads) if (!t.resolved && !t.sent && t.messages[t.messages.length - 1]?.from === "user") t.sent = at;
+  }
+  add(root, { anchor, text, send }) {
+    const where = cleanAnchor(anchor);
+    const body = where?.kind === "line" && !(typeof text === "string" && text.trim()) ? "改这句台词，重新生成语音" : commentText(text);
+    const data = this.load(root);
+    const at = now();
+    const thread = { id: crypto.randomBytes(5).toString("hex"), n: data.next, at, anchor: where, messages: [{ from: "user", text: body, at }], sent: send ? at : null, taken: null, resolved: false };
+    data.next += 1;
+    if (send) this.sendNotes(data, at);
+    data.threads.push(thread);
+    this.store(data);
+    return thread;
+  }
+  say(id, from, text, { send = false, resolve = false } = {}) {
+    const { data, thread } = this.find(id);
+    const at = now();
+    thread.messages.push({ from, text: commentText(text), at });
+    if (from === "user") {
+      thread.sent = send ? at : null;
+      thread.taken = null;
+      thread.resolved = false;
+      if (send) this.sendNotes(data, at);
+    } else if (resolve) thread.resolved = true;
+    this.store(data);
+    return { data, thread };
+  }
+  send(id) {
+    const { data, thread } = this.find(id);
+    thread.sent = now();
+    thread.taken = null;
+    thread.resolved = false;
+    this.sendNotes(data, thread.sent);
+    this.store(data);
+    return { data, thread };
+  }
+  resolve(id, resolved) {
+    const { data, thread } = this.find(id);
+    thread.resolved = Boolean(resolved);
+    this.store(data);
+    return { data, thread };
+  }
+  take(root) {
+    const out = [];
+    const at = now();
+    for (const data of root === null ? this.all() : [this.load(root)]) {
+      const mine = data.threads.filter((t) => t.sent && !t.taken && !t.resolved);
+      if (!mine.length) continue;
+      for (const thread of mine) {
+        thread.taken = at;
+        out.push({ data, thread });
+      }
+      this.store(data);
+    }
+    return out;
+  }
+}
+
+/** A thread as an agent reads it: the place, the segment it is on, and how this project is changed. */
+function describeThread(root, thread) {
+  const a = thread.anchor;
+  let config = null;
+  let seg = null;
+  let still = null;
+  try {
+    config = readConfig(root);
+    const p = new Project(root);
+    seg = a ? p.segments(true).find((s) => s.id === a.segment) ?? null : null;
+    const f = a?.frame ?? seg?.frame;
+    const s = f !== undefined && f !== null ? p.index().frames[String(f)] : null;
+    if (s?.file) still = path.join(p.stillsDir, s.file);
+  } catch {
+    // the project is gone or broken: say what is known
+  }
+  return {
+    id: thread.id,
+    n: thread.n,
+    project: root,
+    kind: a?.kind ?? "project",
+    segment: seg ?? (a ? { id: a.segment } : null),
+    frame: a?.frame ?? null,
+    rect: a?.rect ?? null,
+    element: a?.element ?? null,
+    line: a?.line ?? null,
+    still,
+    layout: config ? path.join(root, config.layout) : null,
+    howto: config?.howto ?? "",
+    messages: thread.messages,
+    sent: Boolean(thread.sent),
+    resolved: thread.resolved,
+  };
+}
+
+// ---- the server ----
+
+const TYPES = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  json: "application/json",
+  txt: "text/plain; charset=utf-8",
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+};
+const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+function pageFile(urlPath) {
+  const rel = urlPath.replace(/^\/+/, "");
+  if (rel === "" || rel === "v" || rel.startsWith("v/")) return path.join(PAGE, "index.html");
+  const parts = relParts(rel);
+  return parts ? path.join(PAGE, ...parts) : null;
+}
+
+/** Serves a file in ranges (audio and video seek with them). */
+function fileReply(file, range) {
+  const size = fs.statSync(file).size;
+  const type = TYPES[path.extname(file).slice(1).toLowerCase()] ?? "application/octet-stream";
+  const m = typeof range === "string" ? range.match(/^bytes=(\d*)-(\d*)$/) : null;
+  if (m && (m[1] || m[2])) {
+    let start = m[1] ? Number(m[1]) : size - Number(m[2]);
+    let end = m[1] && m[2] ? Number(m[2]) : size - 1;
+    start = Math.max(0, start);
+    end = Math.min(size - 1, end);
+    if (start > end) return { status: 416, type: TYPES.txt, body: Buffer.from(""), headers: { "Content-Range": `bytes */${size}` } };
+    const body = Buffer.alloc(end - start + 1);
+    const fd = fs.openSync(file, "r");
+    fs.readSync(fd, body, 0, body.length, start);
+    fs.closeSync(fd);
+    return { status: 206, type, body, headers: { "Content-Range": `bytes ${start}-${end}/${size}`, "Accept-Ranges": "bytes" } };
+  }
+  return { status: 200, type, body: fs.readFileSync(file), headers: { "Accept-Ranges": "bytes" } };
+}
+
+export async function handle(ctx, req) {
+  const json = (status, value) => ({ status, type: TYPES.json, body: Buffer.from(JSON.stringify(value)) });
+  const text = (status, s) => ({ status, type: TYPES.txt, body: Buffer.from(s) });
+  const bad = (detail) => json(400, { code: "Invalid", detail });
+  const h = (name) => req.headers[name];
+  if (!/^(127\.0\.0\.1|localhost):\d{1,5}$/.test(h("host") ?? "")) return text(403, "Host not allowed");
+  if (h("origin") !== undefined && h("origin") !== `http://${h("host")}`) return text(403, "Origin not allowed");
+  const site = h("sec-fetch-site");
+  if (req.path.startsWith("/api/") && site !== undefined && site !== "same-origin" && site !== "none") return text(403, "not from the page");
+  if (req.method !== "GET" && req.method !== "HEAD" && h(WRITE_HEADER) === undefined) return text(403, "not from the page");
+
+  const projects = (ctx.projects ??= new Projects());
+  const comments = (ctx.comments ??= new Comments());
+  const waiters = (ctx.waiters ??= new Map());
+  const listening = (root) => [...waiters.values()].some((w) => w.until > Date.now() && (w.root === null || w.root === root));
+  const body = () => {
+    try {
+      const v = JSON.parse(req.body.toString("utf8"));
+      return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+    } catch {
+      return null;
+    }
+  };
+  const ms = () => {
+    const n = Number(req.query.get("ms"));
+    return req.query.get("ms") !== null && Number.isFinite(n) ? Math.min(WAIT_MS, Math.max(0, n)) : WAIT_MS;
+  };
+  try {
+    const route = `${req.method} ${req.path}`;
+    if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, home: homeDir() });
+    if (route === "GET /api/projects") return json(200, { projects: projects.list().map((p) => ({ ...p, open: comments.load(p.root).threads.filter((t) => !t.resolved).length })) });
+    if (route === "GET /api/project") {
+      // Answers when the project is no longer at `rev`, or after a while.
+      const id = req.query.get("id");
+      if (id === null) return bad("id");
+      const seen = req.query.get("rev");
+      const until = Date.now() + (seen ? ms() : 0);
+      for (;;) {
+        const p = projects.get(id);
+        const v = p.read();
+        if (v.rev !== seen || Date.now() >= until || req.gone?.()) return json(200, v.rev === seen ? { rev: seen } : v);
+        await new Promise((r) => setTimeout(r, WAIT_STEP_MS));
+      }
+    }
+    if (route === "POST /api/stills") {
+      // {frames: [n…]}: render these frames (again).
+      const p = projects.get(req.query.get("id") ?? "");
+      const b = body();
+      if (!b || !Array.isArray(b.frames)) return bad("frames");
+      p.want(b.frames.slice(0, 500));
+      return json(200, { queued: b.frames.length });
+    }
+    if (route === "POST /api/move") {
+      // {element, dx, dy, s} or {element, reset: true}: written to the layout file; the stills that show it are drawn again.
+      const p = projects.get(req.query.get("id") ?? "");
+      const b = body();
+      if (!b || typeof b.element !== "string") return bad("element");
+      const layout = p.setMove(b.element, b.reset ? null : b);
+      const frames = Object.entries(p.index().frames).filter(([, s]) => (s.boxes ?? []).some((x) => x.id === b.element)).map(([f]) => Number(f));
+      const first = num(b.frame) ? [b.frame] : [];
+      p.want([...first, ...frames.filter((f) => f !== b.frame)]);
+      return json(200, { layout });
+    }
+    if (route === "GET /api/comments") {
+      const p = projects.get(req.query.get("id") ?? "");
+      return json(200, { threads: comments.load(p.root).threads, listening: listening(p.root) });
+    }
+    if (route === "POST /api/comments") {
+      const p = projects.get(req.query.get("id") ?? "");
+      const b = body();
+      if (!b) return bad("the body is not a JSON object");
+      if (b.op === "new") return json(200, { thread: comments.add(p.root, { anchor: b.anchor, text: b.text, send: b.send === true }) });
+      if (typeof b.id !== "string") return bad("id");
+      if (comments.find(b.id).data.root !== p.root) throw new Fail("NotFound", `no comment ${b.id}`);
+      if (b.op === "say") return json(200, { thread: comments.say(b.id, "user", b.text, { send: b.send === true }).thread });
+      if (b.op === "send") return json(200, { thread: comments.send(b.id).thread });
+      if (b.op === "resolve") return json(200, { thread: comments.resolve(b.id, b.resolved !== false).thread });
+      return bad("op");
+    }
+    if (route === "POST /api/comments/take") {
+      const id = req.query.get("id");
+      const root = id === null ? null : projects.get(id).root;
+      const until = Date.now() + ms();
+      const key = crypto.randomUUID();
+      waiters.set(key, { root, until: until + LISTEN_GRACE_MS });
+      try {
+        for (;;) {
+          const [first, ...rest] = comments.take(root).map((g) => describeThread(g.data.root, g.thread));
+          if (first) return json(200, { thread: first, also: rest });
+          if (Date.now() >= until || req.gone?.()) return json(200, { thread: null });
+          await new Promise((r) => setTimeout(r, TAKE_STEP_MS));
+        }
+      } finally {
+        if (req.gone?.()) waiters.delete(key);
+        else waiters.get(key).until = Date.now() + LISTEN_GRACE_MS;
+        for (const [k, w] of waiters) if (w.until <= Date.now()) waiters.delete(k);
+      }
+    }
+    if (req.path.startsWith("/api/")) return text(404, "no such call");
+    if (req.method !== "GET" && req.method !== "HEAD") return text(405, "GET only");
+    const fm = req.path.match(/^\/f\/([0-9a-f]{16})\/(.+)$/);
+    if (fm) {
+      // A project's own file: a still, a voice, the video.
+      const p = projects.get(fm[1]);
+      const real = inside(p.root, fm[2]);
+      if (!real) return text(404, "not found\n");
+      return fileReply(real, h("range"));
+    }
+    const f = pageFile(req.path);
+    if (!f || !isFile(f)) return text(404, "not found\n");
+    return { status: 200, type: TYPES[path.extname(f).slice(1)] ?? "application/octet-stream", body: fs.readFileSync(f) };
+  } catch (e) {
+    if (e instanceof Fail) return json(STATUS[e.code] ?? 500, { code: e.code, detail: e.message });
+    return json(500, { code: "Io", detail: String(e?.message ?? e) });
+  }
+}
+
+function ownBuild() {
+  let names = [];
+  try {
+    names = fs.readdirSync(PAGE).sort();
+  } catch {
+    // no page
+  }
+  const files = [path.join(here, "video.mjs"), ...names.map((f) => path.join(PAGE, f))];
+  return files.map((f) => Math.floor(mtime(f)).toString(36)).join("-");
+}
+
+function listen(first) {
+  return new Promise((resolve, reject) => {
+    const attempt = (port) => {
+      const server = http.createServer();
+      server.once("error", (e) => (port < first + PORT_TRIES ? attempt(port + 1) : reject(e)));
+      server.listen(port, "127.0.0.1", () => resolve({ server, port: server.address().port }));
+    };
+    attempt(first);
+  });
+}
+
+const stateFile = () => path.join(homeDir(), "servers", "main.json");
+const logFile = () => path.join(homeDir(), "servers", "main.log");
+
+async function ping(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(2000) });
+    const v = res.ok ? await res.json() : null;
+    return v?.ok === true ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+async function running() {
+  const state = readJson(stateFile());
+  if (!state) return null;
+  const who = await ping(state.port);
+  return who && who.pid === state.pid && who.home === homeDir() ? { ...state, build: who.build } : null;
+}
+
+async function until(ms, done) {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (await done()) return true;
+    if (Date.now() >= end) return false;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+export async function serve(firstPort = DEFAULT_PORT) {
+  const { server, port } = await listen(firstPort);
+  const ctx = { build: ownBuild() };
+  server.on("request", (req, res) => {
+    const chunks = [];
+    let size = 0;
+    let closed = false;
+    res.on("close", () => (closed = true));
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_BODY) req.destroy();
+      else chunks.push(c);
+    });
+    req.on("end", async () => {
+      let out;
+      try {
+        const url = new URL(req.url, "http://x");
+        const pathname = decodeURIComponent(url.pathname);
+        if (pathname.includes("\0")) throw new Error("nul");
+        out = await handle(ctx, { method: req.method, path: pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks), gone: () => closed });
+      } catch {
+        out = { status: 400, type: TYPES.txt, body: Buffer.from("bad request\n") };
+      }
+      if (closed) return;
+      res.writeHead(out.status, {
+        "Content-Type": out.type,
+        "Content-Length": out.body.length,
+        "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "DENY",
+        "Content-Security-Policy": PAGE_CSP,
+        ...(out.headers ?? {}),
+      });
+      res.end(req.method === "HEAD" ? undefined : out.body);
+    });
+  });
+  const url = `http://127.0.0.1:${port}/`;
+  atomicWrite(stateFile(), Buffer.from(JSON.stringify({ pid: process.pid, url, port, root: homeDir(), kind: "video", startedAt: now() }, null, 2)), 0o600);
+  const bye = () => {
+    for (const p of ctx.projects?.live.values() ?? []) p.stop();
+    if (readJson(stateFile())?.pid === process.pid) fs.rmSync(stateFile(), { force: true });
+    process.exit(0);
+  };
+  process.on("SIGTERM", bye);
+  process.on("SIGINT", bye);
+  console.error(`tome-video: ${url}`);
+  return { server, port, url };
+}
+
+async function stop() {
+  const state = await running();
+  if (!state) {
+    fs.rmSync(stateFile(), { force: true });
+    return { stopped: false, note: "it was not running" };
+  }
+  try {
+    process.kill(state.pid, "SIGTERM");
+  } catch {
+    // gone
+  }
+  await until(5000, async () => (await ping(state.port))?.pid !== state.pid);
+  fs.rmSync(stateFile(), { force: true });
+  return { stopped: true, pid: state.pid };
+}
+
+async function ensure(port) {
+  let state = await running();
+  if (state && state.build === ownBuild()) return { ...state, reused: true };
+  if (state) await stop();
+  fs.mkdirSync(path.dirname(logFile()), { recursive: true, mode: 0o700 });
+  const log = fs.openSync(logFile(), "a", 0o600);
+  const child = spawn(process.execPath, [path.join(here, "video.mjs"), "serve", "--port", String(port)], { detached: true, stdio: ["ignore", log, log] });
+  child.unref();
+  fs.closeSync(log);
+  if (!(await until(8000, async () => (state = await running()) !== null))) throw new Error(`it did not start: see ${logFile()}`);
+  return { ...state, reused: false };
+}
+
+/** What is wrong with a project's tome-video.json and its commands: [{problem}]. */
+function checkProject(root) {
+  const issues = [];
+  let c;
+  try {
+    c = readConfig(root);
+  } catch (e) {
+    return [{ problem: e.message }];
+  }
+  let segs = [];
+  try {
+    segs = cleanSegments(JSON.parse(runCommand(root, c.segments)));
+    if (!segs.length) issues.push({ problem: "the segments command printed no segments" });
+  } catch (e) {
+    issues.push({ problem: `the segments command failed: ${String(e.stderr || e.message).slice(0, 600)}` });
+  }
+  const ids = new Set();
+  for (const s of segs) {
+    if (ids.has(s.id)) issues.push({ problem: `two segments are ${s.id}` });
+    ids.add(s.id);
+    if (s.end <= s.start) issues.push({ problem: `${s.id} ends before it starts` });
+    if (s.audio && !isFile(path.join(root, s.audio))) issues.push({ problem: `${s.id}: no voice file ${s.audio}` });
+  }
+  const lf = path.join(root, c.layout);
+  if (isFile(lf) && (readJson(lf) === null || Array.isArray(readJson(lf)))) issues.push({ problem: `${c.layout} is not a JSON object` });
+  if (!isFile(lf)) issues.push({ problem: `no layout file ${c.layout} (write {} there; the code reads it)` });
+  return issues;
+}
+
+function fail(message) {
+  console.error(`tome-video: ${message}`);
+  process.exit(2);
+}
+
+const USAGE = `tome-video: a video project segment by segment in a page of this machine: lines, voices, stills whose elements are dragged into place, and comments an agent answers
+
+video.mjs open [FOLDER]            start it if needed and open the project in FOLDER (it has ${CONFIG}); prints {url, …}
+           --segment ID            the address of that segment
+video.mjs list                     the opened projects
+video.mjs check FOLDER             what is wrong with its ${CONFIG} and commands: {problems, issues}; exits 1 while there are any
+video.mjs stills FOLDER [IDS]      draw the stills of these segments again (comma-separated ids; none: every segment)
+video.mjs close FOLDER             take it off the list (the files stay)
+video.mjs stop                     end it
+video.mjs serve                    run it here, in the foreground
+
+video.mjs comments [FOLDER]           the open comments; --all: the resolved ones too
+video.mjs comments [FOLDER] --wait    wait until the person sends something to the agent; prints that thread and ends
+video.mjs comment-reply ID TEXT       reply (TEXT "-": from stdin); --resolve also closes it
+video.mjs comment-resolve ID          close a comment; --reopen opens it again
+
+--port N      the first port to try (default ${DEFAULT_PORT})
+`;
+
+async function main(argv) {
+  const [command, ...rest] = argv;
+  if (!command || ["help", "--help", "-h"].includes(command)) return void process.stdout.write(USAGE);
+  let port = DEFAULT_PORT;
+  let segment = null;
+  const words = [];
+  const flags = new Set();
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    const value = (name) => {
+      const v = rest[++i];
+      if (v === undefined) fail(`${name} needs a value`);
+      return v;
+    };
+    if (["--all", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
+    else if (a === "--port") {
+      const v = value(a);
+      if (!/^\d+$/.test(v)) fail("--port is a number");
+      port = Number(v);
+    } else if (a === "--segment") segment = value(a);
+    else if (a.startsWith("--")) fail(`unknown option ${a}`);
+    else words.push(a);
+  }
+  const print = (v) => console.log(JSON.stringify(v, null, 2));
+  const projects = new Projects();
+  const comments = new Comments();
+  const me = path.join(here, "video.mjs");
+  const opened = (p) => {
+    const root = Projects.rootOf(p);
+    return projects.list().find((d) => d.root === root) ?? fail(`not an opened project: ${p} (open it first)`);
+  };
+  const call = async (state, route, payload) => {
+    const res = await fetch(`${state.url}${route}`, { method: "POST", headers: { [WRITE_HEADER]: "1", "content-type": "application/json" }, body: JSON.stringify(payload) });
+    if (!res.ok) throw new Error(`${route}: HTTP ${res.status} ${await res.text()}`);
+    return res.json();
+  };
+  try {
+    if (command === "serve") return void (await serve(port));
+    if (command === "stop") return print(await stop());
+    if (command === "list") {
+      const state = await running();
+      return print(projects.list().map((d) => ({ ...d, url: state ? `${state.url}v/${d.id}` : null, comments: comments.load(d.root).threads.filter((t) => !t.resolved).length })));
+    }
+    if (command === "check") {
+      if (!words.length) fail("check needs a project's folder");
+      const issues = checkProject(Projects.rootOf(words[0]));
+      print({ problems: issues.length, issues });
+      process.exit(issues.length ? 1 : 0);
+    }
+    if (command === "close") {
+      if (!words.length) fail("close needs a project's folder");
+      const d = opened(words[0]);
+      projects.remove(d.root);
+      return print({ closed: d.root });
+    }
+    if (command === "open") {
+      const root = words.length ? projects.add(words[0]) : null;
+      const state = await ensure(port);
+      const out = { url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(me)} stop` };
+      if (!root) return print(out);
+      const id = shortHash(root);
+      return print({ ...out, url: `${state.url}v/${id}${segment ? `?s=${encodeURIComponent(segment)}` : ""}`, id, root, title: readConfig(root).title });
+    }
+    if (command === "stills") {
+      if (!words.length) fail("stills needs a project's folder");
+      const d = opened(words[0]);
+      const state = await ensure(port);
+      const p = new Project(d.root);
+      const want = words[1] ? new Set(words[1].split(",").map((s) => s.trim())) : null;
+      const segs = p.segments(true).filter((s) => !want || want.has(s.id));
+      if (want && segs.length !== want.size) fail(`no segment ${[...want].filter((w) => !segs.some((s) => s.id === w)).join(", ")}`);
+      const frames = segs.map((s) => s.frame);
+      await call(state, `api/stills?id=${d.id}`, { frames });
+      // Wait until they are drawn, so the agent can look at them.
+      const end = Date.now() + 600000;
+      for (;;) {
+        const res = await fetch(`${state.url}api/project?id=${d.id}`);
+        const v = await res.json();
+        const pending = frames.filter((f) => v.busy.includes(f));
+        if (!pending.length || Date.now() > end) {
+          return print({
+            stills: segs.map((s) => ({ segment: s.id, frame: s.frame, file: v.stills[s.frame]?.file ? path.join(p.stillsDir, v.stills[s.frame].file) : null, error: v.stills[s.frame]?.error ?? null, elements: (v.stills[s.frame]?.boxes ?? []).map((b) => b.id) })),
+            ...(v.stillsError ? { error: v.stillsError } : {}),
+          });
+        }
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+    if (command === "comments") {
+      const d = words.length ? opened(words[0]) : null;
+      if (!flags.has("wait")) {
+        const out = [];
+        for (const data of d ? [comments.load(d.root)] : comments.all()) for (const t of data.threads) if (flags.has("all") || !t.resolved) out.push(describeThread(data.root, t));
+        return print(out);
+      }
+      const again = `node ${JSON.stringify(me)} comments${d ? " " + JSON.stringify(d.root) : ""} --wait`;
+      for (;;) {
+        try {
+          const state = await ensure(port);
+          const query = new URLSearchParams(d ? { id: d.id } : {});
+          const res = await fetch(`${state.url}api/comments/take?${query}`, { method: "POST", headers: { [WRITE_HEADER]: "1" }, signal: AbortSignal.timeout(WAIT_MS + 15000) });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const { thread, also } = await res.json();
+          if (thread) return print({ ...thread, also: also ?? [], next: again });
+        } catch {
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+    }
+    if (command === "comment-reply" || command === "comment-resolve") {
+      if (!words.length) fail(`${command} needs a comment's id`);
+      let done;
+      if (command === "comment-resolve") done = comments.resolve(words[0], !flags.has("reopen"));
+      else {
+        if (words.length < 2) fail("comment-reply needs the text (or - for stdin)");
+        done = comments.say(words[0], "agent", words[1] === "-" ? fs.readFileSync(0, "utf8") : words[1], { resolve: flags.has("resolve") });
+      }
+      return print(describeThread(done.data.root, done.thread));
+    }
+  } catch (e) {
+    fail(e.message);
+  }
+  fail(`unknown command ${command}\n\n${USAGE}`);
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === path.join(here, "video.mjs")) {
+  main(process.argv.slice(2)).catch((e) => fail(e?.message ?? String(e)));
+}
