@@ -37,6 +37,10 @@ Tell the user what happens on the page, never the mechanism.
 
 `node <this skill's folder>/scripts/video.mjs <command>` (Node 20+), `video.mjs` below. Each prints JSON.
 
+`<project>` is a folder with `tome-video.json`, or a `tome-video.<name>.json` file in a folder: another video
+made from the same code (a trial cut, another composition), with its own segments, stills folder (`stillsDir`),
+layout file and comments. Pass that file wherever a project is asked for.
+
 - `open "<project>"` → starts the page in the background (once; later calls reuse it), puts the project on its
   list and prints `{url, …}`: `http://127.0.0.1:4800/v/<id>` (the next free port when 4800 is taken).
   `--segment <id>`: the address of that segment. Give the user the `url` once. It opens on this computer only.

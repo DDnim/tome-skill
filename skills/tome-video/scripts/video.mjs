@@ -105,13 +105,21 @@ function inside(root, rel) {
 //   watch     files whose change means the segments changed (default: none; then every 3 s)
 //   code      folders whose change means every still is old (default ["src"])
 
-export function readConfig(root) {
-  const file = path.join(root, CONFIG);
+// A project is a folder with tome-video.json, or one more config file in a folder (tome-video.<name>.json:
+// another video made from the same code, e.g. a trial cut). Its key is the folder, or that file.
+const OTHER_CONFIG = /^tome-video\.[^/]+\.json$/;
+/** {root, file} of a project key. */
+export function spot(key) {
+  return isFile(key) ? { root: path.dirname(key), file: key } : { root: key, file: path.join(key, CONFIG) };
+}
+
+export function readConfig(key) {
+  const { root, file } = spot(key);
   const c = readJson(file);
-  if (!c || typeof c !== "object") throw new Fail("NotFound", `no ${CONFIG} in ${root} (or it is not JSON)`);
-  for (const k of ["segments", "stills", "layout"]) if (typeof c[k] !== "string" || !c[k].trim()) throw new Fail("Invalid", `${CONFIG}: "${k}" is missing`);
+  if (!c || typeof c !== "object") throw new Fail("NotFound", `no ${path.basename(file)} in ${root} (or it is not JSON)`);
+  for (const k of ["segments", "stills", "layout"]) if (typeof c[k] !== "string" || !c[k].trim()) throw new Fail("Invalid", `${path.basename(file)}: "${k}" is missing`);
   return {
-    title: typeof c.title === "string" && c.title ? c.title : path.basename(root),
+    title: typeof c.title === "string" && c.title ? c.title : path.basename(file === path.join(root, CONFIG) ? root : file),
     segments: c.segments,
     stills: c.stills,
     layout: c.layout,
@@ -170,10 +178,11 @@ function newest(root, rels, skip) {
 
 /** The stills of one project: {frames: {"<frame>": {file, boxes, at, code, moves, error?}}} in <stillsDir>/index.json. */
 class Project {
-  constructor(root) {
-    this.root = root;
-    this.id = shortHash(root);
-    this.config = readConfig(root);
+  constructor(key) {
+    this.key = key;
+    this.root = spot(key).root;
+    this.id = shortHash(key);
+    this.config = readConfig(key);
     this.segs = null;
     this.segsAt = 0;
     this.segsStamp = null;
@@ -194,7 +203,7 @@ class Project {
   }
 
   reload() {
-    this.config = readConfig(this.root);
+    this.config = readConfig(this.key);
   }
 
   segments(force = false) {
@@ -438,8 +447,10 @@ class Projects {
     const v = readJson(this.file);
     return Array.isArray(v) ? v.filter((r) => typeof r === "string") : [];
   }
+  /** The project key of a path: its folder, or a tome-video.<name>.json in it. */
   static rootOf(p) {
     let root = path.resolve(p);
+    if (isFile(root) && OTHER_CONFIG.test(path.basename(root))) return fs.realpathSync(root);
     if (isFile(root) && path.basename(root) === CONFIG) root = path.dirname(root);
     if (!isDir(root)) throw new Fail("NotFound", `no folder ${root}`);
     return fs.realpathSync(root);
@@ -618,9 +629,11 @@ function describeThread(root, thread) {
   let config = null;
   let seg = null;
   let still = null;
+  let layoutFile = null;
   try {
     config = readConfig(root);
     const p = new Project(root);
+    layoutFile = p.layoutFile;
     seg = a ? p.segments(true).find((s) => s.id === a.segment) ?? null : null;
     const f = a?.frame ?? seg?.frame;
     const s = f !== undefined && f !== null ? p.index().frames[String(f)] : null;
@@ -640,7 +653,7 @@ function describeThread(root, thread) {
     line: a?.line ?? null,
     text: a?.text ?? null,
     still,
-    layout: config ? path.join(root, config.layout) : null,
+    layout: layoutFile,
     howto: config?.howto ?? "",
     messages: thread.messages,
     sent: Boolean(thread.sent),
@@ -773,20 +786,20 @@ export async function handle(ctx, req) {
         return json(200, { changed: r.changed });
       }
       const places = r.places.map((x) => `${x.file}:${x.line}${x.n > 1 ? ` (×${x.n})` : ""}`);
-      const thread = comments.add(p.root, { anchor: { segment: b.segment, frame: b.frame, kind: "text", rect: b.rect, text: { from: b.from, to: b.to, places } }, text: "", send: true });
+      const thread = comments.add(p.key, { anchor: { segment: b.segment, frame: b.frame, kind: "text", rect: b.rect, text: { from: b.from, to: b.to, places } }, text: "", send: true });
       return json(200, { sent: thread.id, places });
     }
     if (route === "GET /api/comments") {
       const p = projects.get(req.query.get("id") ?? "");
-      return json(200, { threads: comments.load(p.root).threads, listening: listening(p.root) });
+      return json(200, { threads: comments.load(p.key).threads, listening: listening(p.key) });
     }
     if (route === "POST /api/comments") {
       const p = projects.get(req.query.get("id") ?? "");
       const b = body();
       if (!b) return bad("the body is not a JSON object");
-      if (b.op === "new") return json(200, { thread: comments.add(p.root, { anchor: b.anchor, text: b.text, send: b.send === true }) });
+      if (b.op === "new") return json(200, { thread: comments.add(p.key, { anchor: b.anchor, text: b.text, send: b.send === true }) });
       if (typeof b.id !== "string") return bad("id");
-      if (comments.find(b.id).data.root !== p.root) throw new Fail("NotFound", `no comment ${b.id}`);
+      if (comments.find(b.id).data.root !== p.key) throw new Fail("NotFound", `no comment ${b.id}`);
       if (b.op === "say") return json(200, { thread: comments.say(b.id, "user", b.text, { send: b.send === true }).thread });
       if (b.op === "send") return json(200, { thread: comments.send(b.id).thread });
       if (b.op === "resolve") return json(200, { thread: comments.resolve(b.id, b.resolved !== false).thread });
@@ -794,7 +807,7 @@ export async function handle(ctx, req) {
     }
     if (route === "POST /api/comments/take") {
       const id = req.query.get("id");
-      const root = id === null ? null : projects.get(id).root;
+      const root = id === null ? null : projects.get(id).key;
       const until = Date.now() + ms();
       const key = crypto.randomUUID();
       waiters.set(key, { root, until: until + LISTEN_GRACE_MS });
@@ -961,11 +974,12 @@ async function ensure(port) {
 }
 
 /** What is wrong with a project's tome-video.json and its commands: [{problem}]. */
-function checkProject(root) {
+function checkProject(key) {
   const issues = [];
+  const { root } = spot(key);
   let c;
   try {
-    c = readConfig(root);
+    c = readConfig(key);
   } catch (e) {
     return [{ problem: e.message }];
   }

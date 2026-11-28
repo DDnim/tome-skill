@@ -241,6 +241,7 @@ node skills/tome-video/scripts/video.mjs stills path/to/project S03-02   # 重�
 node skills/tome-video/scripts/video.mjs comments --wait          # 等你发来改过的台词或评论，打印后结束
 ```
 
+- 一个文件夹里可以有几部片子：`tome-video.json` 旁边的 `tome-video.<名字>.json` 单独当一个工程打开（`open path/to/tome-video.trial.json`）。
 - 页面自己做两件事：拖动元素，把 `{dx, dy, s}` 写进工程的位置文件，并重画出现这个元素的静帧；双击画面上的字直接改，代码里只写了一处的字直接改进代码（否则交给 agent）。「从头播放」（P）把整片连着放、左边的段落跟着走：成片比改动新时放成片，否则放每段的静帧配语音。改台词和评论都交给 agent，附上工程自己的 `howto`（台词写在哪、怎么重新生成配音并检查）。
 
 ## 许可

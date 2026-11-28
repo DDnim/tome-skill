@@ -243,6 +243,7 @@ node skills/tome-video/scripts/video.mjs comments --wait          # waits until 
 node skills/tome-video/scripts/video.mjs comment-reply <id> "…"   # replies (--resolve also closes it)
 ```
 
+- One folder can hold more than one video: `tome-video.<name>.json` next to `tome-video.json` is opened as a project of its own (`open path/to/tome-video.trial.json`).
 - The project lists its segments (`segments`, a command that prints them) and draws stills (`stills`, a command that stays running and reports where each movable element is in the frame). Nothing about the video's tool is built in.
 - The page makes two changes itself: **moving** an element (it writes `{dx, dy, s}` for that element to the project's layout file and draws the stills that show it again), and **a text double-clicked** in the picture (written into the code when the code has it in exactly one place, else sent to the agent). A changed line and every comment go to the agent, with the project's own `howto` (where lines live, how the voice is made again and checked).
 - **Play from the start** (P) plays the whole video with the segment list following along: the rendered video when it is newer than every change, else each segment's still with its voice.
