@@ -23,6 +23,14 @@ element are drawn again (an element is one id, so it moves in every segment it i
 you: a changed **line** (the page sends the old and the new line, and you make the voice again), and
 **comments** on a place in the still, on a segment, or on the whole video.
 
+A **text in the picture** is changed by double-clicking it on the still: when the project's code has that exact
+text in one place, the page writes it there itself and the stills are drawn again; otherwise it comes to you as a
+`text` thread. Double-clicking the subtitle takes the user to the line instead (a line needs its voice made again).
+
+**Play from the start** (P) plays the whole video with the segment list following along: the rendered video when
+it is newer than every change, else each segment's still with its voice (no motion, but every change is in it).
+Clicking a segment while playing jumps there; Esc stops on the segment playing, to edit it.
+
 Tell the user what happens on the page, never the mechanism.
 
 ## The calls
@@ -62,9 +70,10 @@ Tell the user what happens on the page, never the mechanism.
   segment's voice file, relative to the project.
 - `stills`: a command that **stays running**. It reads one JSON line per batch on stdin, `{"jobs": [{key, frame,
   out}], "layout": {…}}`, draws each frame to the PNG `out` with that layout, writes one JSON line per still,
-  `{key, out, boxes: [{id, x, y, w, h, k}]}` (`{key, error}` when it failed), then `{"done": true}`. A box is a
-  movable element as it shows in the frame, in video px; `k` is video px per unit of the element's own
-  coordinates (a camera zoom makes it more than 1).
+  `{key, out, boxes: [{id, x, y, w, h, k}], texts: [{text, x, y, w, h, line?}]}` (`{key, error}` when it
+  failed), then `{"done": true}`. A box is a movable element as it shows in the frame, in video px; `k` is video
+  px per unit of the element's own coordinates (a camera zoom makes it more than 1). `texts` (optional) are the
+  texts drawn in the frame, for double-click editing; `line: true` marks the subtitle.
 - `layout`: the file of moves, `{"<element id>": {"dx": 0, "dy": 0, "s": 1}}`, that the project's code reads.
   Write `{}` there to start.
 - `watch`: files whose change means the segments changed (else the command runs every 3 s). `code`: folders
@@ -78,14 +87,19 @@ For a Remotion project: `segments` reads the project's timeline; `stills` bundle
 and `onBrowserLog`; a `<Move id>` component wraps each movable element, applies its move from
 `getInputProps().tomeLayout` (falling back to the layout file, so the real render reads the file), and in
 probe mode `console.log`s `TOME_BOX {id, x, y, w, h, k}`, measured against the outermost `<svg>` (the page
-itself sits far off screen while rendering). Read `getInputProps()` inside the component, not at module level.
-A working set of the three files is in the chinese-explainer-video template (`scripts/tome/`,
-`src/components/Move.tsx`).
+itself sits far off screen while rendering). The project's text component logs `TOME_TEXT {text, x, y, w, h}`
+the same way (its `textContent`), and the subtitle adds `line: true`. Read `getInputProps()` inside the
+component, not at module level. A working set is in the chinese-explainer-video template (`scripts/tome/`,
+`src/components/Move.tsx`, `Text` in `Primitives.tsx`, `Subtitle.tsx`).
 
 ## Threads
 
 - `comments ["<project>"]` → the open threads: `id`, `n`, `kind`, `segment` ({id, text, start, end, frame,
   audio}), `frame`, and by kind:
+  - `text`: `text: {from, to, places}`, `rect`: the user changed a text in the picture, and the code does not
+    have it in exactly one place (`places`: `file:line (×n)`, empty when it is computed). Change it where it
+    belongs (a shared label may be meant to change everywhere, or only here: ask in the reply when unclear),
+    draw the stills again, reply.
   - `line`: `line: {from, to}`: the user changed the segment's line. Write the new line where `howto` says,
     keeping the project's rules for lines; make its voice again; check what the check says; reply.
   - `picture`: `rect` [x, y, w, h] in video px on the still of `frame`, `element` (the movable element clicked:

@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 
 export const DEFAULT_PORT = 4800;
 export const CONFIG = "tome-video.json";
+const TEXT_FILE = /\.(tsx?|jsx?|mjs|cjs|json|ya?ml|md|txt|vue|svelte|html|py)$/i;
 const PORT_TRIES = 30;
 const MAX_BODY = 1024 * 1024;
 const MAX_COMMENT = 8000;
@@ -250,7 +251,7 @@ class Project {
     const out = {};
     for (const [frame, s] of Object.entries(idx.frames)) {
       const moved = (s.boxes ?? []).some((b) => JSON.stringify(layout[b.id] ?? {}) !== JSON.stringify(s.moves?.[b.id] ?? {}));
-      out[frame] = { file: s.file, boxes: s.boxes ?? [], at: s.at, error: s.error ?? null, old: !s.error && (s.code < code || moved), v: Math.floor(mtime(path.join(this.stillsDir, s.file ?? "")) || 0).toString(36) };
+      out[frame] = { file: s.file, boxes: s.boxes ?? [], texts: s.texts ?? [], at: s.at, error: s.error ?? null, old: !s.error && (s.code < code || moved), v: Math.floor(mtime(path.join(this.stillsDir, s.file ?? "")) || 0).toString(36) };
     }
     return out;
   }
@@ -330,8 +331,11 @@ class Project {
           const boxes = Array.isArray(r.boxes)
             ? r.boxes.filter((b) => b && typeof b.id === "string" && [b.x, b.y, b.w, b.h].every(num)).map((b) => ({ id: b.id, x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h), k: num(b.k) && b.k > 0 ? b.k : 1 }))
             : [];
+          const texts = Array.isArray(r.texts)
+            ? r.texts.filter((t) => t && typeof t.text === "string" && t.text.trim() && [t.x, t.y, t.w, t.h].every(num)).slice(0, 300).map((t) => ({ text: t.text.slice(0, 500), x: Math.round(t.x), y: Math.round(t.y), w: Math.round(t.w), h: Math.round(t.h), ...(t.line === true ? { line: true } : {}) }))
+            : [];
           const moves = Object.fromEntries(boxes.map((b) => [b.id, layout[b.id] ?? {}]));
-          idx.frames[r.key] = r.error ? { file: idx.frames[r.key]?.file ?? null, boxes: idx.frames[r.key]?.boxes ?? [], at: now(), code, moves, error: String(r.error).slice(0, 1000) } : { file: path.basename(r.out ?? `f${r.key}.png`), boxes, at: now(), code, moves };
+          idx.frames[r.key] = r.error ? { file: idx.frames[r.key]?.file ?? null, boxes: idx.frames[r.key]?.boxes ?? [], at: now(), code, moves, error: String(r.error).slice(0, 1000) } : { file: path.basename(r.out ?? `f${r.key}.png`), boxes, texts, at: now(), code, moves };
         }
         for (const j of jobs) if (!done.has(j.key)) idx.frames[j.key] = { ...(idx.frames[j.key] ?? {}), at: now(), code, error: this.workerError ?? "no still came back" };
         atomicWrite(path.join(this.stillsDir, "index.json"), Buffer.from(JSON.stringify(idx)));
@@ -350,6 +354,51 @@ class Project {
     }
   }
 
+  /** Where the code has this exact text: [{file, line, n}] (n = times in that file), in the code and watched files. */
+  findText(text) {
+    const out = [];
+    const seen = new Set();
+    const look = (p, depth) => {
+      let st;
+      try {
+        st = fs.statSync(p);
+      } catch {
+        return;
+      }
+      if (st.isDirectory()) {
+        if (depth > 8) return;
+        for (const n of fs.readdirSync(p)) if (!n.startsWith(".") && n !== "node_modules") look(path.join(p, n), depth + 1);
+        return;
+      }
+      if (seen.has(p) || p === this.layoutFile || !TEXT_FILE.test(p) || st.size > 2_000_000) return;
+      seen.add(p);
+      const body = fs.readFileSync(p, "utf8");
+      const n = body.split(text).length - 1;
+      if (n) out.push({ file: path.relative(this.root, p), line: body.slice(0, body.indexOf(text)).split("\n").length, n });
+    };
+    for (const r of [...this.config.code, ...this.config.watch]) look(path.join(this.root, r), 0);
+    return out;
+  }
+
+  /** Changes a text in the picture: in the code itself when it is written there once, else null (the agent does it). */
+  setText(from, to) {
+    const places = this.findText(from);
+    if (places.length !== 1 || places[0].n !== 1) return { places };
+    const file = path.join(this.root, places[0].file);
+    atomicWrite(file, Buffer.from(fs.readFileSync(file, "utf8").replace(from, () => to)));
+    return { places, changed: places[0] };
+  }
+
+  /** The made video: {file, v, old}; old = a line, a voice, a move or the code changed after it was made. */
+  video(segments) {
+    const c = this.config;
+    const file = c.video && path.join(this.root, c.video);
+    if (!file || !isFile(file)) return null;
+    const at = mtime(file);
+    const changed = Math.max(this.codeStamp(), mtime(this.layoutFile), ...c.watch.map((w) => mtime(path.join(this.root, w))), ...segments.filter((s) => s.audio).map((s) => mtime(path.join(this.root, s.audio))));
+    return { file: c.video, v: Math.floor(at).toString(36), old: changed > at };
+  }
+
   /** What the page shows. `rev` changes when any of it does. */
   read() {
     const segments = this.segments();
@@ -366,7 +415,7 @@ class Project {
       width: c.width,
       height: c.height,
       stillsRel: c.stillsDir,
-      video: c.video && isFile(path.join(this.root, c.video)) ? { file: c.video, v: Math.floor(mtime(path.join(this.root, c.video))).toString(36) } : null,
+      video: this.video(segments),
       segments,
       segmentsError: this.segsError,
       stills,
@@ -449,7 +498,7 @@ function commentText(v) {
 function cleanAnchor(a) {
   if (a === null || a === undefined) return null;
   if (typeof a !== "object" || typeof a.segment !== "string" || !a.segment) throw new Fail("Invalid", "anchor.segment");
-  const kind = ["picture", "line", "segment"].includes(a.kind) ? a.kind : "segment";
+  const kind = ["picture", "line", "text", "segment"].includes(a.kind) ? a.kind : "segment";
   const out = { segment: a.segment.slice(0, 200), frame: num(a.frame) ? Math.round(a.frame) : null, kind };
   if (kind === "picture") {
     out.rect = Array.isArray(a.rect) && a.rect.length === 4 && a.rect.every(num) ? a.rect.map((n) => Math.round(n)) : null;
@@ -460,6 +509,12 @@ function cleanAnchor(a) {
     const s = (v) => (typeof v === "string" ? v.slice(0, 2000) : "");
     out.line = { from: s(a.line?.from), to: s(a.line?.to) };
     if (!out.line.to.trim()) throw new Fail("Invalid", "the new line is empty");
+  }
+  if (kind === "text") {
+    // A text drawn in the picture: what it says, what it should say, where it is, and where the code has it.
+    const s = (v) => (typeof v === "string" ? v.slice(0, 2000) : "");
+    out.text = { from: s(a.text?.from), to: s(a.text?.to), places: Array.isArray(a.text?.places) ? a.text.places.filter((x) => typeof x === "string").slice(0, 20) : [] };
+    out.rect = Array.isArray(a.rect) && a.rect.length === 4 && a.rect.every(num) ? a.rect.map((n) => Math.round(n)) : null;
   }
   return out;
 }
@@ -502,7 +557,8 @@ class Comments {
   }
   add(root, { anchor, text, send }) {
     const where = cleanAnchor(anchor);
-    const body = where?.kind === "line" && !(typeof text === "string" && text.trim()) ? "改这句台词，重新生成语音" : commentText(text);
+    const empty = !(typeof text === "string" && text.trim());
+    const body = where?.kind === "line" && empty ? "改这句台词，重新生成语音" : where?.kind === "text" && empty ? `把画面上的「${where.text.from}」改成「${where.text.to}」` : commentText(text);
     const data = this.load(root);
     const at = now();
     const thread = { id: crypto.randomBytes(5).toString("hex"), n: data.next, at, anchor: where, messages: [{ from: "user", text: body, at }], sent: send ? at : null, taken: null, resolved: false };
@@ -582,6 +638,7 @@ function describeThread(root, thread) {
     rect: a?.rect ?? null,
     element: a?.element ?? null,
     line: a?.line ?? null,
+    text: a?.text ?? null,
     still,
     layout: config ? path.join(root, config.layout) : null,
     howto: config?.howto ?? "",
@@ -701,6 +758,23 @@ export async function handle(ctx, req) {
       const first = num(b.frame) ? [b.frame] : [];
       p.want([...first, ...frames.filter((f) => f !== b.frame)]);
       return json(200, { layout });
+    }
+    if (route === "POST /api/text") {
+      // {segment, frame, from, to, rect}: a text in the picture. Written once in the code: changed there and
+      // the stills showing it drawn again; else a comment to the agent, with where the code has it.
+      const p = projects.get(req.query.get("id") ?? "");
+      const b = body();
+      if (!b || typeof b.from !== "string" || !b.from.trim() || typeof b.to !== "string" || !b.to.trim() || typeof b.segment !== "string") return bad("segment, from, to");
+      if (b.from === b.to) return json(200, { same: true });
+      const r = p.setText(b.from, b.to);
+      if (r.changed) {
+        const frames = Object.entries(p.index().frames).filter(([, s]) => (s.texts ?? []).some((t) => t.text.includes(b.from))).map(([f]) => Number(f));
+        p.want([...(num(b.frame) ? [b.frame] : []), ...frames.filter((f) => f !== b.frame)]);
+        return json(200, { changed: r.changed });
+      }
+      const places = r.places.map((x) => `${x.file}:${x.line}${x.n > 1 ? ` (×${x.n})` : ""}`);
+      const thread = comments.add(p.root, { anchor: { segment: b.segment, frame: b.frame, kind: "text", rect: b.rect, text: { from: b.from, to: b.to, places } }, text: "", send: true });
+      return json(200, { sent: thread.id, places });
     }
     if (route === "GET /api/comments") {
       const p = projects.get(req.query.get("id") ?? "");

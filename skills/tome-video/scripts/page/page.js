@@ -9,22 +9,28 @@ const T = ZH
       comment: "评论", move: "拖动", rendering: "渲染中…", queued: "等待渲染", old: "画面已过期（代码或位置改了）", noStill: "还没有静帧", rerender: "重画这一帧",
       rerenderAll: "重画全部", frame: "帧", play: "听这句", inVideo: "在成片里看", still: "看静帧", line: "台词", lineChanged: "台词改了，还没发给 Agent",
       sendLine: "发给 Agent：改台词、重新生成语音", lineNote: "补充说明（可不填）", revert: "还原",
-      element: "元素", reset: "复位", shared: (n) => `这个元素在 ${n} 段里出现，会一起动`, drag: "拖框移动元素；Alt + 滚轮缩放；方向键微调（Shift ×10）",
+      element: "元素", reset: "复位", shared: (n) => `这个元素在 ${n} 段里出现，会一起动`, drag: "拖框移动元素；Alt + 滚轮缩放；方向键微调（Shift ×10）；双击画面上的字直接改",
+      textSaved: (f) => `改好了（${f}），正在重画`, textSent: "这段字在代码里不是只写了一处，已发给 Agent 去改", textIsLine: "这是台词（字幕），在下面的台词框里改：改完会重新生成语音", kindText: "改字",
       write: "写评论…", addNote: "先记下", send: "发给 Agent", cancel: "取消", reply: "回复…", resolve: "解决", reopen: "重新打开",
       comments: "评论", here: "这一段", others: "其他段", whole: "关于整个视频…", listening: "Agent 在听", notListening: "Agent 没在听（评论会先存着）",
       sent: "已发给 Agent", waiting: "Agent 处理中", note: "备注（未发送）", noComments: "还没有评论。按 C 在画面上点一下或拖一块。",
       kindLine: "改台词", kindPicture: "画面", kindSegment: "整段", errSegments: "段落命令出错：", errStills: "静帧命令出错：", segN: (n) => `${n} 段`,
+      playAll: "从头播放", pause: "暂停", resume: "继续", srcVideo: "成片", srcStills: "静帧 + 配音", stopEdit: "停下，改这一段",
+      videoOld: "成片比后来的改动旧，这里看到的是改之前的样子；「静帧 + 配音」是改之后的。", stillsNote: "每段一张静帧配上它的语音，没有动画和配乐；改过的台词、语音和位置都已经在里面。", noVideo: "还没有成片",
     }
   : {
       projects: "Video projects", none: "No project is open. Ask the agent to run video.mjs open <folder>.", back: "Projects",
       comment: "Comment", move: "Move", rendering: "Rendering…", queued: "Queued", old: "Out of date (code or a move changed)", noStill: "No still yet", rerender: "Draw again",
       rerenderAll: "Draw all again", frame: "frame", play: "Play line", inVideo: "Watch in the video", still: "Back to still", line: "Line", lineChanged: "The line changed and is not sent yet",
       sendLine: "Send to Agent: change the line, make the voice again", lineNote: "Anything to add (optional)", revert: "Revert",
-      element: "Element", reset: "Reset", shared: (n) => `This element is in ${n} segments; they move together`, drag: "Drag a box to move it; Alt + wheel to scale; arrow keys nudge (Shift ×10)",
+      element: "Element", reset: "Reset", shared: (n) => `This element is in ${n} segments; they move together`, drag: "Drag a box to move it; Alt + wheel to scale; arrow keys nudge (Shift ×10); double-click a text to change it",
+      textSaved: (f) => `Changed (${f}); drawing again`, textSent: "The code does not have this text in exactly one place; sent to the agent", textIsLine: "This is the line (subtitle): change it in the line box below, and its voice is made again", kindText: "Text",
       write: "Write a comment…", addNote: "Add note", send: "Send to Agent", cancel: "Cancel", reply: "Reply…", resolve: "Resolve", reopen: "Reopen",
       comments: "Comments", here: "This segment", others: "Other segments", whole: "About the whole video…", listening: "The agent is listening", notListening: "No agent is listening (comments are kept)",
       sent: "Sent to the agent", waiting: "The agent is on it", note: "Note (not sent)", noComments: "No comments. Press C, then click or drag on the picture.",
       kindLine: "Line", kindPicture: "Picture", kindSegment: "Segment", errSegments: "The segments command failed: ", errStills: "The stills command failed: ", segN: (n) => `${n} segments`,
+      playAll: "Play from the start", pause: "Pause", resume: "Resume", srcVideo: "Video", srcStills: "Stills + voice", stopEdit: "Stop and edit this segment",
+      videoOld: "The video is older than later changes, so it shows them as they were; Stills + voice shows them now.", stillsNote: "Each segment's still with its voice, no motion or music; changed lines, voices and moves are in it.", noVideo: "No video made yet",
     };
 
 const root = document.getElementById("root");
@@ -142,7 +148,7 @@ function build() {
   R.main = el("div", { class: "main" }, R.stage, R.under);
   root.replaceChildren(
     el("div", { class: "app" },
-      el("div", { class: "bar" }, el("a", { href: "/" }, "←"), el("span", { class: "title" }, S.p.title), el("span", { class: "dim small" }, T.segN(S.p.segments.length)), el("span", { class: "grow" }), R.status, el("button", { onclick: () => ask(S.p.segments.map((s) => s.frame)) }, T.rerenderAll), R.commentBtn),
+      el("div", { class: "bar" }, el("a", { href: "/" }, "←"), el("span", { class: "title" }, S.p.title), el("span", { class: "dim small" }, T.segN(S.p.segments.length)), el("span", { class: "grow" }), R.status, el("button", { onclick: () => ask(S.p.segments.map((s) => s.frame)) }, T.rerenderAll), el("button", { class: "primary", onclick: () => (S.play ? stopPlay() : startPlay(playMode(), 0)) }, "▶ ", T.playAll, el("kbd", {}, "P")), R.commentBtn),
       R.segs, R.main, R.side),
   );
   new ResizeObserver(() => layoutStage()).observe(R.main);
@@ -160,8 +166,9 @@ function render() {
 function renderStatus() {
   const busy = S.p.busy.length;
   const err = S.p.segmentsError ? T.errSegments + S.p.segmentsError : S.p.stillsError ? T.errStills + S.p.stillsError : "";
-  R.status.className = "status" + (err ? " err" : busy ? " busy" : "");
-  R.status.textContent = err ? err.slice(0, 120) : busy ? `${T.rendering} ${busy}` : "";
+  const flash = S.flash && Date.now() < S.flash.until ? S.flash.text : "";
+  R.status.className = "status" + (err ? " err" : busy || flash ? " busy" : "");
+  R.status.textContent = err ? err.slice(0, 120) : flash ? flash + (busy ? ` · ${T.rendering} ${busy}` : "") : busy ? `${T.rendering} ${busy}` : "";
   R.status.title = err;
 }
 
@@ -191,6 +198,7 @@ function renderSegs() {
 }
 
 function pick(id, scroll = false) {
+  if (S.play) return seekPlay(segById(id).start);
   S.cur = id;
   S.frame = segById(id).frame;
   S.sel = null;
@@ -214,7 +222,7 @@ function layoutStage() {
 function renderStage() {
   const seg = segById(S.cur);
   if (!seg) return R.stage.replaceChildren(el("div", { class: "note" }, "—"));
-  if (S.watching) return;
+  if (S.play) return;
   const st = stillOf(S.frame);
   const busy = S.p.busy.includes(S.frame);
   if ((!st || st.old) && !busy && !S.asked.has(`${S.frame}:${st?.at ?? ""}`)) {
@@ -238,6 +246,7 @@ function renderStage() {
   R.stage.replaceChildren(...kids);
   R.stage.classList.toggle("commenting", S.commenting);
   R.stage.onpointerdown = stageDown;
+  R.stage.ondblclick = stageDbl;
   layoutStage();
 }
 
@@ -346,6 +355,57 @@ function stagePoint(e) {
   return [(e.clientX - r.left) / scale, (e.clientY - r.top) / scale];
 }
 
+// Double-click a text in the picture: an input over it. Enter: written to the code (or sent to the agent).
+// A short message in the bar, kept for a while through renders.
+function say(text) {
+  S.flash = { text, until: Date.now() + 8000 };
+  renderStatus();
+  setTimeout(renderStatus, 8100);
+}
+
+function stageDbl(e) {
+  if (S.commenting) return;
+  const [x, y] = stagePoint(e);
+  const t = (stillOf(S.frame)?.texts ?? []).filter((t) => x >= t.x - 4 && x <= t.x + t.w + 4 && y >= t.y - 4 && y <= t.y + t.h + 4).sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  if (!t) return;
+  e.preventDefault();
+  const seg = segById(S.cur);
+  if (t.line || seg.text.replace(/\s/g, "").includes(t.text.replace(/\s/g, ""))) {
+    say(T.textIsLine);
+    R.under.querySelector(".lineedit textarea")?.focus();
+    return;
+  }
+  R.stage.querySelector(".textedit")?.remove();
+  const input = el("input", { class: "textedit", value: t.text, style: `left:${t.x * scale - 6}px;top:${t.y * scale - 4}px;min-width:${t.w * scale + 12}px;height:${t.h * scale + 8}px;font-size:${Math.max(13, t.h * scale * 0.7)}px` });
+  input.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+  input.addEventListener("dblclick", (ev) => ev.stopPropagation());
+  let done = false;
+  const save = async () => {
+    if (done) return;
+    done = true;
+    input.remove();
+    const to = input.value.trim();
+    if (!to || to === t.text) return;
+    try {
+      const r = await api(`/api/text?id=${S.id}`, { segment: S.cur, frame: S.frame, from: t.text, to, rect: [t.x, t.y, t.w, t.h] });
+      say(r.changed ? T.textSaved(`${r.changed.file}:${r.changed.line}`) : T.textSent);
+      t.text = to; // until the still comes back
+      if (r.sent) loadComments();
+    } catch (err) {
+      alertLine(err.message);
+    }
+  };
+  input.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter" && !ev.isComposing) save();
+    if (ev.key === "Escape") ((done = true), input.remove());
+  });
+  input.addEventListener("blur", save);
+  R.stage.append(input);
+  input.focus();
+  input.select();
+}
+
 function stageDown(e) {
   if (e.button !== 0) return;
   if (!S.commenting) {
@@ -427,6 +487,7 @@ function renderPins() {
 function renderUnder() {
   const seg = segById(S.cur);
   if (!seg) return R.under.replaceChildren();
+  if (S.play) return R.under.replaceChildren(...playerUnder(seg));
   const range = el("input", { type: "range", min: seg.start, max: seg.end - 1, value: S.frame });
   const label = el("span", { class: "small dim" }, `${T.frame} ${S.frame}  (${(S.frame / S.p.fps).toFixed(2)}s)`);
   range.addEventListener("input", () => (label.textContent = `${T.frame} ${range.value}  (${(range.value / S.p.fps).toFixed(2)}s)`));
@@ -440,7 +501,7 @@ function renderUnder() {
     el("div", { class: "row scrub" }, el("strong", {}, seg.id), range, label, el("button", { onclick: () => ask([S.frame]) }, T.rerender)),
     el("div", { class: "row" },
       audio ? el("button", { onclick: () => (audio.paused ? audio.play() : (audio.pause(), (audio.currentTime = 0))) }, "▶ ", T.play, el("kbd", {}, "Space")) : null, audio,
-      S.p.video ? el("button", { onclick: () => watchVideo(seg) }, S.watching ? T.still : T.inVideo) : null,
+      S.p.video ? el("button", { onclick: () => startPlay("video", seg.start, seg) }, T.inVideo) : null,
       el("span", { class: "small dim" }, T.drag)),
   ];
   if (S.sel) {
@@ -487,21 +548,160 @@ function renderUnder() {
   R.audio = audio;
 }
 
-function watchVideo(seg) {
-  if (S.watching) {
-    S.watching = false;
+// ---- play: the made video, or each segment's still with its voice, the list following along ----
+
+const lastEnd = () => S.p.segments[S.p.segments.length - 1]?.end ?? 0;
+const segAt = (frame) => S.p.segments.findLast((s) => s.start <= frame) ?? S.p.segments[0];
+const clock = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+// The video when it is newer than every change, else the stills with their voices.
+const playMode = () => (S.p.video && !S.p.video.old ? "video" : "stills");
+
+/** Plays from `frame`; `only` (a segment): stops at its end. */
+function startPlay(mode, frame, only = null) {
+  if (S.play) stopPlay(false);
+  if (mode === "video" && !S.p.video) mode = "stills";
+  setCommenting(false);
+  S.sel = null;
+  const P = (S.play = { mode, only, paused: false, at: frame, seg: null, audios: new Map() });
+  R.stage.onpointerdown = null;
+  R.stage.ondblclick = null;
+  if (mode === "video") {
+    const v = (P.v = el("video", { src: fileUrl(S.p.video.file, S.p.video.v), controls: true, autoplay: true }));
+    v.addEventListener("loadedmetadata", () => (v.currentTime = frame / S.p.fps));
+    v.addEventListener("timeupdate", () => onPlayTime(v.currentTime * S.p.fps));
+    v.addEventListener("play", () => ((P.paused = false), renderUnder()));
+    v.addEventListener("pause", () => ((P.paused = true), renderUnder()));
+    R.stage.replaceChildren(v);
+  } else {
+    P.img = el("img", { class: "still", alt: "", draggable: "false" });
+    R.stage.replaceChildren(P.img);
+    P.t0 = performance.now() - (frame / S.p.fps) * 1000;
+    const tick = () => {
+      if (S.play !== P) return;
+      if (!P.paused) P.at = ((performance.now() - P.t0) / 1000) * S.p.fps;
+      onPlayTime(P.at);
+      P.raf = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+  onPlayTime(frame);
+}
+
+function stopPlay(edit = true) {
+  const P = S.play;
+  if (!P) return;
+  cancelAnimationFrame(P.raf);
+  P.v?.pause();
+  for (const a of P.audios.values()) a.pause();
+  S.play = null;
+  if (edit) {
+    S.frame = segById(S.cur)?.frame ?? S.frame;
     renderStage();
     renderUnder();
-    return;
   }
-  S.watching = true;
-  const v = el("video", { src: fileUrl(S.p.video.file, S.p.video.v), controls: true, autoplay: true });
-  v.addEventListener("loadedmetadata", () => (v.currentTime = seg.start / S.p.fps));
-  v.addEventListener("timeupdate", () => {
-    if (v.currentTime >= seg.end / S.p.fps) v.pause();
-  });
-  R.stage.replaceChildren(v);
+}
+
+function seekPlay(frame) {
+  const P = S.play;
+  if (P.mode === "video") return (P.v.currentTime = frame / S.p.fps + 0.001);
+  P.audio?.pause();
+  P.seg = null; // so the segment there starts its voice again
+  P.at = frame;
+  P.t0 = performance.now() - (frame / S.p.fps) * 1000;
+  onPlayTime(frame);
+}
+
+function togglePlay() {
+  const P = S.play;
+  if (P.mode === "video") return P.v.paused ? P.v.play() : P.v.pause();
+  if (P.paused) {
+    if (P.at >= lastEnd()) return startPlay("stills", 0);
+    P.paused = false;
+    P.t0 = performance.now() - (P.at / S.p.fps) * 1000;
+    if (P.audio && P.audio.currentTime < (P.audio.duration || 0)) P.audio.play().catch(() => {});
+  } else {
+    P.paused = true;
+    P.audio?.pause();
+  }
   renderUnder();
+}
+
+// A segment's voice, made once per play and loaded ahead.
+function voiceOf(seg) {
+  const P = S.play;
+  if (!seg?.audio) return null;
+  if (!P.audios.has(seg.id)) P.audios.set(seg.id, Object.assign(new Audio(fileUrl(seg.audio, S.p.audio[seg.id])), { preload: "auto" }));
+  return P.audios.get(seg.id);
+}
+
+function onPlayTime(frame) {
+  const P = S.play;
+  if (!P) return;
+  const end = P.only ? P.only.end : lastEnd();
+  if (frame >= end && !P.paused) {
+    if (P.mode === "video") P.v.pause();
+    else {
+      P.paused = true;
+      P.at = end;
+      P.audio?.pause();
+      renderUnder();
+    }
+  }
+  const seg = segAt(Math.min(frame, end - 1));
+  if (R.playTime) R.playTime.textContent = `${clock(frame / S.p.fps)} / ${clock(lastEnd() / S.p.fps)}`;
+  if (R.playRange && document.activeElement !== R.playRange) R.playRange.value = Math.round(frame);
+  if (P.seg?.id === seg.id) return;
+  P.seg = seg;
+  if (P.mode === "stills") {
+    const st = stillOf(seg.frame);
+    if (st?.file) P.img.src = `/f/${S.id}/${S.p.stillsRel}/${st.file}?v=${st.v}`;
+    else ask([seg.frame]);
+    P.audio?.pause();
+    P.audio = voiceOf(seg);
+    if (P.audio && !P.paused) {
+      const off = (frame - seg.start) / S.p.fps;
+      const go = () => ((P.audio.currentTime = off), P.audio.play().catch(() => {}));
+      P.audio.readyState >= 1 ? go() : P.audio.addEventListener("loadedmetadata", go, { once: true });
+    }
+    const next = S.p.segments[S.p.segments.indexOf(seg) + 1];
+    if (next) {
+      voiceOf(next);
+      const nst = stillOf(next.frame);
+      if (nst?.file) new Image().src = `/f/${S.id}/${S.p.stillsRel}/${nst.file}?v=${nst.v}`;
+    }
+  }
+  S.cur = seg.id;
+  S.frame = seg.frame;
+  history.replaceState(null, "", `/v/${S.id}?s=${encodeURIComponent(seg.id)}`);
+  renderSegs();
+  R.segs.querySelector(`[data-id="${CSS.escape(seg.id)}"]`)?.scrollIntoView({ block: "nearest" });
+  renderUnder();
+  renderSide();
+}
+
+function playerUnder(seg) {
+  const P = S.play;
+  R.playTime = el("span", { class: "small dim" });
+  R.playRange = null;
+  const src = (mode, label) => el("button", { class: P.mode === mode ? "on" : null, disabled: mode === "video" && !S.p.video, title: mode === "video" && !S.p.video ? T.noVideo : null, onclick: () => P.mode !== mode && startPlay(mode, P.mode === "video" ? P.v.currentTime * S.p.fps : P.at, P.only) }, label);
+  const rows = [
+    el("div", { class: "row" },
+      el("button", { class: "primary", onclick: togglePlay }, P.paused ? `▶ ${T.resume}` : `❚❚ ${T.pause}`, el("kbd", {}, "Space")),
+      el("strong", {}, seg.id), R.playTime,
+      el("span", { class: "row", style: "gap:4px" }, src("video", T.srcVideo), src("stills", T.srcStills)),
+      el("span", { class: "grow" }),
+      el("button", { onclick: () => stopPlay() }, T.stopEdit, el("kbd", {}, "Esc"))),
+  ];
+  if (P.mode === "stills") {
+    R.playRange = el("input", { type: "range", min: 0, max: lastEnd() - 1, value: Math.round(P.at), style: "width:100%" });
+    R.playRange.addEventListener("change", () => (seekPlay(Number(R.playRange.value)), R.playRange.blur()));
+    rows.push(R.playRange);
+  }
+  rows.push(el("div", { class: "small dim" }, P.mode === "video" ? (S.p.video.old ? T.videoOld : "") : T.stillsNote));
+  rows.push(el("div", { class: "playline" }, S.drafts[seg.id] ?? seg.text));
+  const frame = P.mode === "video" ? (P.v?.currentTime ?? 0) * S.p.fps : P.at;
+  R.playTime.textContent = `${clock(frame / S.p.fps)} / ${clock(lastEnd() / S.p.fps)}`;
+  return rows;
 }
 
 function alertLine(msg) {
@@ -513,7 +713,7 @@ function alertLine(msg) {
 
 function threadView(t) {
   const a = t.anchor;
-  const kind = a?.kind === "line" ? T.kindLine : a?.kind === "picture" ? T.kindPicture : a ? T.kindSegment : "";
+  const kind = a?.kind === "line" ? T.kindLine : a?.kind === "text" ? T.kindText : a?.kind === "picture" ? T.kindPicture : a ? T.kindSegment : "";
   const last = t.messages[t.messages.length - 1];
   const state = t.resolved ? "" : last.from === "agent" ? "" : t.taken ? T.waiting : t.sent ? T.sent : T.note;
   const reply = el("textarea", { rows: 1, placeholder: T.reply });
@@ -528,6 +728,7 @@ function threadView(t) {
   return el("div", { class: "thread" + (a?.segment === S.cur ? " here" : "") + (t.resolved ? " resolved" : ""), id: `t-${t.id}` },
     el("div", { class: "head" }, el("span", { class: "n" }, t.n), a ? el("a", { href: "#", onclick: (e) => (e.preventDefault(), pick(a.segment, true)) }, a.segment) : null, el("span", {}, kind), a?.element ? el("span", {}, a.element.id) : null, el("span", { class: "grow" }), el("span", {}, state)),
     a?.kind === "line" ? el("div", { class: "diff" }, el("del", {}, a.line.from), el("br"), el("ins", {}, a.line.to)) : null,
+    a?.kind === "text" ? el("div", { class: "diff" }, el("del", {}, a.text.from), el("br"), el("ins", {}, a.text.to)) : null,
     t.messages.map((m) => el("div", { class: "msg " + m.from }, el("div", { class: "who" }, m.from === "agent" ? "Agent" : "You"), m.text)),
     el("div", { style: "margin-top:6px" }, reply),
     el("div", { class: "row", style: "margin-top:4px" }, el("span", { class: "grow" }),
@@ -567,7 +768,11 @@ function onKey(e) {
     return;
   }
   const i = S.p.segments.findIndex((s) => s.id === S.cur);
-  if (e.key === "c" || e.key === "C") setCommenting(!S.commenting);
+  if (e.key === "p" || e.key === "P") S.play ? stopPlay() : startPlay(playMode(), 0);
+  else if (S.play && e.key === " ") togglePlay();
+  else if (S.play && e.key === "Escape") stopPlay();
+  else if (S.play && (e.key === "c" || e.key === "C")) return;
+  else if (e.key === "c" || e.key === "C") setCommenting(!S.commenting);
   else if (e.key === "Escape") {
     setCommenting(false);
     S.sel = null;
