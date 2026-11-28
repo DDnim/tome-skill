@@ -10,7 +10,9 @@ const T = ZH
       rerenderAll: "重画全部", frame: "帧", play: "听这句", inVideo: "在成片里看", still: "看静帧", line: "台词", lineChanged: "台词改了，还没发给 Agent",
       sendLine: "发给 Agent：改台词、重新生成语音", lineNote: "补充说明（可不填）", revert: "还原",
       element: "元素", reset: "复位", shared: (n) => `这个元素在 ${n} 段里出现，会一起动`, drag: "拖框移动元素；Alt + 滚轮缩放；方向键微调（Shift ×10）；双击画面上的字直接改",
-      textSaved: (f) => `改好了（${f}），正在重画`, textSent: "这段字在代码里不是只写了一处，已发给 Agent 去改", textIsLine: "这是台词（字幕），在下面的台词框里改：改完会重新生成语音", kindText: "改字",
+      textSaved: (f) => `改好了（${f}），正在重画`,
+      versions: "版本", verN: (n) => `${n} 个，点一张看大图`, inUse: "在用", verLine: "台词：", newVer: "再做一个版本", newVerHint: "新版本想怎么改（发给 Agent）", newVerSent: "已发给 Agent，做好后会出现在这里",
+      useVer: (id) => `用版本 ${id}`, chosenMsg: (id) => `已换成版本 ${id}，正在重画`, chosenLine: (id) => `已换成版本 ${id}；台词不同，已发给 Agent 重新生成配音`, playVer: "听这一版", kindVersion: "新版本", viewing: (id) => `版本 ${id} · 还没选用`, textSent: "这段字在代码里不是只写了一处，已发给 Agent 去改", textIsLine: "这是台词（字幕），在下面的台词框里改：改完会重新生成语音", kindText: "改字",
       write: "写评论…", addNote: "先记下", send: "发给 Agent", cancel: "取消", reply: "回复…", resolve: "解决", reopen: "重新打开",
       comments: "评论", here: "这一段", others: "其他段", whole: "关于整个视频…", listening: "Agent 在听", notListening: "Agent 没在听（评论会先存着）",
       sent: "已发给 Agent", waiting: "Agent 处理中", note: "备注（未发送）", noComments: "还没有评论。按 C 在画面上点一下或拖一块。",
@@ -24,7 +26,9 @@ const T = ZH
       rerenderAll: "Draw all again", frame: "frame", play: "Play line", inVideo: "Watch in the video", still: "Back to still", line: "Line", lineChanged: "The line changed and is not sent yet",
       sendLine: "Send to Agent: change the line, make the voice again", lineNote: "Anything to add (optional)", revert: "Revert",
       element: "Element", reset: "Reset", shared: (n) => `This element is in ${n} segments; they move together`, drag: "Drag a box to move it; Alt + wheel to scale; arrow keys nudge (Shift ×10); double-click a text to change it",
-      textSaved: (f) => `Changed (${f}); drawing again`, textSent: "The code does not have this text in exactly one place; sent to the agent", textIsLine: "This is the line (subtitle): change it in the line box below, and its voice is made again", kindText: "Text",
+      textSaved: (f) => `Changed (${f}); drawing again`,
+      versions: "Versions", verN: (n) => `${n}; click one to see it large`, inUse: "in use", verLine: "Line: ", newVer: "Make another version", newVerHint: "What the new version should change (to the agent)", newVerSent: "Sent to the agent; it shows up here when made",
+      useVer: (id) => `Use version ${id}`, chosenMsg: (id) => `Version ${id} is in use; drawing again`, chosenLine: (id) => `Version ${id} is in use; its line differs, sent to the agent to make the voice again`, playVer: "Play this version", kindVersion: "New version", viewing: (id) => `Version ${id} · not in use`, textSent: "The code does not have this text in exactly one place; sent to the agent", textIsLine: "This is the line (subtitle): change it in the line box below, and its voice is made again", kindText: "Text",
       write: "Write a comment…", addNote: "Add note", send: "Send to Agent", cancel: "Cancel", reply: "Reply…", resolve: "Resolve", reopen: "Reopen",
       comments: "Comments", here: "This segment", others: "Other segments", whole: "About the whole video…", listening: "The agent is listening", notListening: "No agent is listening (comments are kept)",
       sent: "Sent to the agent", waiting: "The agent is on it", note: "Note (not sent)", noComments: "No comments. Press C, then click or drag on the picture.",
@@ -74,6 +78,14 @@ const S = {
 const segById = (id) => S.p?.segments.find((s) => s.id === id);
 const fileUrl = (rel, v) => `/f/${S.id}/${rel.split("/").map(encodeURIComponent).join("/")}${v ? `?v=${v}` : ""}`;
 const stillOf = (frame) => S.p?.stills[String(frame)] ?? null;
+const versionsOf = (seg) => S.p?.versions?.[seg] ?? null;
+// The version on screen when it is not the chosen one (S.view), else null.
+const viewing = () => {
+  const e = versionsOf(S.cur);
+  return S.view && e && S.view !== e.chosen && e.list.some((v) => v.id === S.view) ? S.view : null;
+};
+const stillKey = (frame = S.frame, seg = S.cur, ver = viewing()) => (ver ? `${frame}~${seg}~${ver}` : String(frame));
+const curStill = () => S.p?.stills[stillKey()] ?? null;
 
 async function showProject(id) {
   S.id = id;
@@ -129,8 +141,14 @@ async function loadComments() {
   }
 }
 
+function askVersion(frame, segment, version) {
+  const key = `${frame}~${segment}~${version}`;
+  if (S.p.busy.includes(key)) return;
+  api(`/api/stills?id=${S.id}`, { frames: [], versions: [{ frame, segment, version }] }).catch(() => {});
+}
+
 function ask(frames) {
-  const want = frames.filter((f) => f !== null && !S.p.busy.includes(f));
+  const want = frames.filter((f) => f !== null && !S.p.busy.includes(String(f)));
   if (!want.length) return;
   for (const f of want) S.asked.add(f);
   api(`/api/stills?id=${S.id}`, { frames: want }).catch(() => {});
@@ -188,7 +206,7 @@ function renderSegs() {
     kids.push(
       el("div", { class: "seg" + (s.id === S.cur ? " cur" : ""), "data-id": s.id, onclick: () => pick(s.id) },
         st?.file ? el("img", { class: "thumb" + (st.old ? " old" : ""), src: `/f/${S.id}/${S.p.stillsRel}/${st.file}?v=${st.v}`, loading: "lazy", alt: "" }) : el("div", { class: "thumb" }),
-        el("div", {}, el("div", { class: "t" }, S.drafts[s.id] ?? s.text), el("div", { class: "meta" }, `${s.id} · ${dur}s`, S.drafts[s.id] !== undefined ? " · ✎" : "", open[s.id] ? el("span", { class: "c" }, ` · ●${open[s.id]}`) : null)),
+        el("div", {}, el("div", { class: "t" }, S.drafts[s.id] ?? s.text), el("div", { class: "meta" }, `${s.id} · ${dur}s`, S.drafts[s.id] !== undefined ? " · ✎" : "", versionsOf(s.id) ? ` · ${T.versions} ${versionsOf(s.id).list.length}` : "", open[s.id] ? el("span", { class: "c" }, ` · ●${open[s.id]}`) : null)),
       ),
     );
   }
@@ -199,6 +217,7 @@ function renderSegs() {
 
 function pick(id, scroll = false) {
   if (S.play) return seekPlay(segById(id).start);
+  S.view = null;
   S.cur = id;
   S.frame = segById(id).frame;
   S.sel = null;
@@ -223,15 +242,18 @@ function renderStage() {
   const seg = segById(S.cur);
   if (!seg) return R.stage.replaceChildren(el("div", { class: "note" }, "—"));
   if (S.play) return;
-  const st = stillOf(S.frame);
-  const busy = S.p.busy.includes(S.frame);
-  if ((!st || st.old) && !busy && !S.asked.has(`${S.frame}:${st?.at ?? ""}`)) {
-    S.asked.add(`${S.frame}:${st?.at ?? ""}`);
+  const key = stillKey();
+  const st = curStill();
+  const busy = S.p.busy.includes(key);
+  if ((!st || st.old) && !busy && !S.asked.has(`${key}:${st?.at ?? ""}`)) {
+    S.asked.add(`${key}:${st?.at ?? ""}`);
+    if (viewing()) askVersion(S.frame, S.cur, viewing());
+    else
     ask([S.frame]);
   }
   const kids = [];
   if (st?.file) kids.push(el("img", { class: "still" + (st.old ? " old" : ""), src: `/f/${S.id}/${S.p.stillsRel}/${st.file}?v=${st.v}`, alt: "", draggable: "false" }));
-  const note = busy ? T.rendering : st?.error ? st.error : !st?.file ? T.noStill : st.old ? T.old : "";
+  const note = [viewing() ? T.viewing(viewing()) : "", busy ? T.rendering : st?.error ? st.error : !st?.file ? T.noStill : st.old ? T.old : ""].filter(Boolean).join(" · ");
   if (note) kids.push(el("div", { class: "note" + (st?.error && !busy ? " err" : "") }, note));
   R.boxes = (st?.file && !st.error ? st.boxes : []).map((b) => {
     const d = el("div", { class: "box" + (S.sel === b.id ? " sel" : ""), "data-id": b.id }, el("span", { class: "lab" }, b.id));
@@ -276,7 +298,7 @@ function boxDown(e, d) {
   const b = d._b;
   S.sel = b.id;
   for (const x of R.boxes) x.classList.toggle("sel", x === d);
-  const st = stillOf(S.frame);
+  const st = curStill();
   // The box carries the pixels it covers, so they move with the pointer.
   d.style.backgroundImage = `url("/f/${S.id}/${S.p.stillsRel}/${st.file}?v=${st.v}")`;
   d.style.backgroundSize = `${S.p.width * scale}px ${S.p.height * scale}px`;
@@ -318,7 +340,7 @@ function boxWheel(e, d) {
   m.s = Math.max(0.1, Math.min(10, Math.round(m.s * (e.deltaY < 0 ? 1.05 : 1 / 1.05) * 1000) / 1000));
   S.p.layout[b.id] = m;
   S.sel = b.id;
-  d.style.transform = `scale(${m.s / (stillOf(S.frame).moves?.[b.id]?.s ?? 1)})`;
+  d.style.transform = `scale(${m.s / (curStill().moves?.[b.id]?.s ?? 1)})`;
   renderUnder();
   clearTimeout(wheelTimer);
   wheelTimer = setTimeout(() => saveMove(b.id, m), 350);
@@ -335,8 +357,8 @@ function nudge(dx, dy) {
   S.p.layout[id] = m;
   const d = R.boxes.find((x) => x._b.id === id);
   d.style.outlineColor = "var(--pin)";
-  d.style.left = `${(b.x + (m.dx - (stillOf(S.frame).moves?.[id]?.dx ?? 0)) * b.k) * scale}px`;
-  d.style.top = `${(b.y + (m.dy - (stillOf(S.frame).moves?.[id]?.dy ?? 0)) * b.k) * scale}px`;
+  d.style.left = `${(b.x + (m.dx - (curStill().moves?.[id]?.dx ?? 0)) * b.k) * scale}px`;
+  d.style.top = `${(b.y + (m.dy - (curStill().moves?.[id]?.dy ?? 0)) * b.k) * scale}px`;
   renderUnder();
   clearTimeout(nudgeTimer);
   nudgeTimer = setTimeout(() => saveMove(id, m), 500);
@@ -366,7 +388,7 @@ function say(text) {
 function stageDbl(e) {
   if (S.commenting) return;
   const [x, y] = stagePoint(e);
-  const t = (stillOf(S.frame)?.texts ?? []).filter((t) => x >= t.x - 4 && x <= t.x + t.w + 4 && y >= t.y - 4 && y <= t.y + t.h + 4).sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  const t = (curStill()?.texts ?? []).filter((t) => x >= t.x - 4 && x <= t.x + t.w + 4 && y >= t.y - 4 && y <= t.y + t.h + 4).sort((a, b) => a.w * a.h - b.w * b.h)[0];
   if (!t) return;
   e.preventDefault();
   const seg = segById(S.cur);
@@ -433,7 +455,7 @@ function stageDown(e) {
     let element = null;
     if (rect[2] < 6 && rect[3] < 6) {
       // A click: the smallest element under it, and a small mark around the point.
-      const hits = (stillOf(S.frame)?.boxes ?? []).filter((b) => x0 >= b.x && x0 <= b.x + b.w && y0 >= b.y && y0 <= b.y + b.h).sort((a, b) => a.w * a.h - b.w * b.h);
+      const hits = (curStill()?.boxes ?? []).filter((b) => x0 >= b.x && x0 <= b.x + b.w && y0 >= b.y && y0 <= b.y + b.h).sort((a, b) => a.w * a.h - b.w * b.h);
       if (hits[0]) element = { id: hits[0].id, box: [hits[0].x, hits[0].y, hits[0].w, hits[0].h] };
       rect = element ? element.box : [x0 - 20, y0 - 20, 40, 40];
       Object.assign(area.style, { left: `${rect[0] * scale}px`, top: `${rect[1] * scale}px`, width: `${rect[2] * scale}px`, height: `${rect[3] * scale}px` });
@@ -452,7 +474,7 @@ function popover(rect, element, area) {
   };
   const go = async (send) => {
     if (!ta.value.trim()) return ta.focus();
-    await api(`/api/comments?id=${S.id}`, { op: "new", send, text: ta.value, anchor: { segment: S.cur, frame: S.frame, kind: "picture", rect: rect.map(Math.round), element } });
+    await api(`/api/comments?id=${S.id}`, { op: "new", send, text: ta.value, anchor: { segment: S.cur, frame: S.frame, kind: "picture", rect: rect.map(Math.round), element, version: viewing() } });
     close();
     loadComments();
   };
@@ -498,7 +520,8 @@ function renderUnder() {
   });
   const audio = seg.audio ? el("audio", { src: fileUrl(seg.audio, S.p.audio[seg.id]), preload: "none" }) : null;
   const kids = [
-    el("div", { class: "row scrub" }, el("strong", {}, seg.id), range, label, el("button", { onclick: () => ask([S.frame]) }, T.rerender)),
+    el("div", { class: "row scrub" }, el("strong", {}, seg.id), range, label, el("button", { onclick: () => (viewing() ? askVersion(S.frame, seg.id, viewing()) : ask([S.frame])) }, T.rerender)),
+    versionsRow(seg),
     el("div", { class: "row" },
       audio ? el("button", { onclick: () => (audio.paused ? audio.play() : (audio.pause(), (audio.currentTime = 0))) }, "▶ ", T.play, el("kbd", {}, "Space")) : null, audio,
       S.p.video ? el("button", { onclick: () => startPlay("video", seg.start, seg) }, T.inVideo) : null,
@@ -546,6 +569,61 @@ function renderUnder() {
   kids.push(box);
   R.under.replaceChildren(...kids);
   R.audio = audio;
+}
+
+// ---- versions of a segment: side by side, one looked at large, one chosen ----
+
+function showVersion(id) {
+  const e = versionsOf(S.cur);
+  S.view = !e || id === e.chosen ? null : id;
+  S.sel = null;
+  renderStage();
+  renderUnder();
+}
+
+function versionsRow(seg) {
+  if (!S.p.versionsOn) return null;
+  const e = versionsOf(seg.id);
+  const cur = viewing() ?? e?.chosen;
+  const cards = (e?.list ?? []).map((v) => {
+    const key = v.id === e.chosen ? String(seg.frame) : `${seg.frame}~${seg.id}~${v.id}`;
+    const st = S.p.stills[key];
+    if ((!st || st.old) && !S.p.busy.includes(key) && !S.asked.has(`${key}:${st?.at ?? ""}`)) {
+      S.asked.add(`${key}:${st?.at ?? ""}`);
+      v.id === e.chosen ? ask([seg.frame]) : askVersion(seg.frame, seg.id, v.id);
+    }
+    return el("div", { class: "ver" + (v.id === cur ? " on" : ""), onclick: () => showVersion(v.id) },
+      st?.file ? el("img", { class: st.old ? "old" : "", src: `/f/${S.id}/${S.p.stillsRel}/${st.file}?v=${st.v}`, alt: "", draggable: "false" }) : el("div", { class: "ph" }),
+      el("div", { class: "vl" }, el("strong", {}, v.id), " ", v.label, v.id === e.chosen ? el("span", { class: "tag" }, T.inUse) : null),
+      v.note ? el("div", { class: "small dim" }, v.note) : null,
+      v.line && v.line !== seg.text ? el("div", { class: "small" }, T.verLine, v.line) : null);
+  });
+  const want = el("input", { placeholder: T.newVerHint, style: "flex:1;min-width:200px" });
+  const send = async () => {
+    await api(`/api/comments?id=${S.id}`, { op: "new", send: true, text: want.value, anchor: { segment: seg.id, frame: S.frame, kind: "version", version: viewing() } });
+    want.value = "";
+    say(T.newVerSent);
+    loadComments();
+  };
+  want.addEventListener("keydown", (ev) => ev.key === "Enter" && !ev.isComposing && send());
+  const actions = el("div", { class: "row", style: "margin-top:8px" }, want, el("button", { onclick: send }, T.newVer));
+  const v = viewing() ? e.list.find((x) => x.id === viewing()) : null;
+  if (v?.audio) {
+    const a = el("audio", { src: fileUrl(v.audio, S.p.audio[`${seg.id}~${v.id}`]), preload: "none" });
+    actions.prepend(el("button", { onclick: () => (a.paused ? a.play() : (a.pause(), (a.currentTime = 0))) }, "▶ ", T.playVer), a);
+  }
+  if (v)
+    actions.prepend(el("button", { class: "primary", onclick: async () => {
+      const r = await api(`/api/version?id=${S.id}`, { segment: seg.id, chosen: v.id, frame: S.frame });
+      S.p.versions = r.versions;
+      S.view = null;
+      say(r.sent ? T.chosenLine(v.id) : T.chosenMsg(v.id));
+      if (r.sent) loadComments();
+      renderStage();
+      renderUnder();
+      renderSegs();
+    } }, T.useVer(v.id), el("kbd", {}, "Enter")));
+  return el("div", { class: "versions" }, el("div", { class: "small dim" }, T.versions, e ? ` · ${T.verN(e.list.length)}` : "", e ? el("kbd", {}, "V") : null), cards.length ? el("div", { class: "vers" }, cards) : null, actions);
 }
 
 // ---- play: the made video, or each segment's still with its voice, the list following along ----
@@ -713,7 +791,7 @@ function alertLine(msg) {
 
 function threadView(t) {
   const a = t.anchor;
-  const kind = a?.kind === "line" ? T.kindLine : a?.kind === "text" ? T.kindText : a?.kind === "picture" ? T.kindPicture : a ? T.kindSegment : "";
+  const kind = a?.kind === "version" ? T.kindVersion : a?.kind === "line" ? T.kindLine : a?.kind === "text" ? T.kindText : a?.kind === "picture" ? T.kindPicture : a ? T.kindSegment : "";
   const last = t.messages[t.messages.length - 1];
   const state = t.resolved ? "" : last.from === "agent" ? "" : t.taken ? T.waiting : t.sent ? T.sent : T.note;
   const reply = el("textarea", { rows: 1, placeholder: T.reply });
@@ -726,7 +804,7 @@ function threadView(t) {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) say(true);
   });
   return el("div", { class: "thread" + (a?.segment === S.cur ? " here" : "") + (t.resolved ? " resolved" : ""), id: `t-${t.id}` },
-    el("div", { class: "head" }, el("span", { class: "n" }, t.n), a ? el("a", { href: "#", onclick: (e) => (e.preventDefault(), pick(a.segment, true)) }, a.segment) : null, el("span", {}, kind), a?.element ? el("span", {}, a.element.id) : null, el("span", { class: "grow" }), el("span", {}, state)),
+    el("div", { class: "head" }, el("span", { class: "n" }, t.n), a ? el("a", { href: "#", onclick: (e) => (e.preventDefault(), pick(a.segment, true)) }, a.segment) : null, el("span", {}, kind), a?.version ? el("span", {}, `v ${a.version}`) : null, a?.element ? el("span", {}, a.element.id) : null, el("span", { class: "grow" }), el("span", {}, state)),
     a?.kind === "line" ? el("div", { class: "diff" }, el("del", {}, a.line.from), el("br"), el("ins", {}, a.line.to)) : null,
     a?.kind === "text" ? el("div", { class: "diff" }, el("del", {}, a.text.from), el("br"), el("ins", {}, a.text.to)) : null,
     t.messages.map((m) => el("div", { class: "msg " + m.from }, el("div", { class: "who" }, m.from === "agent" ? "Agent" : "You"), m.text)),
@@ -742,7 +820,7 @@ function renderSide() {
   const whole = el("textarea", { rows: 2, placeholder: T.whole });
   const sendWhole = async (send) => {
     if (!whole.value.trim()) return;
-    await api(`/api/comments?id=${S.id}`, { op: "new", send, text: whole.value, anchor: { segment: S.cur, frame: S.frame, kind: "segment" } });
+    await api(`/api/comments?id=${S.id}`, { op: "new", send, text: whole.value, anchor: { segment: S.cur, frame: S.frame, kind: "segment", version: viewing() } });
     loadComments();
   };
   const open = S.threads.filter((t) => !t.resolved);
@@ -773,6 +851,11 @@ function onKey(e) {
   else if (S.play && e.key === "Escape") stopPlay();
   else if (S.play && (e.key === "c" || e.key === "C")) return;
   else if (e.key === "c" || e.key === "C") setCommenting(!S.commenting);
+  else if ((e.key === "v" || e.key === "V") && versionsOf(S.cur)) {
+    const list = versionsOf(S.cur).list;
+    const at = list.findIndex((v) => v.id === (viewing() ?? versionsOf(S.cur).chosen));
+    showVersion(list[(at + (e.shiftKey ? list.length - 1 : 1)) % list.length].id);
+  } else if (e.key === "Enter" && viewing()) R.under.querySelector(".versions button.primary")?.click();
   else if (e.key === "Escape") {
     setCommenting(false);
     S.sel = null;

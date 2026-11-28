@@ -27,6 +27,11 @@ A **text in the picture** is changed by double-clicking it on the still: when th
 text in one place, the page writes it there itself and the stills are drawn again; otherwise it comes to you as a
 `text` thread. Double-clicking the subtitle takes the user to the line instead (a line needs its voice made again).
 
+A segment can have **versions**: the page shows them side by side under the still, one is looked at large
+(V steps through them), and "use this version" (Enter) makes it the one the video draws. A version whose line
+differs from the segment's goes to you as a `line` thread when chosen. "Make another version" sends you a
+`version` thread.
+
 **Play from the start** (P) plays the whole video with the segment list following along: the rendered video when
 it is newer than every change, else each segment's still with its voice (no motion, but every change is in it).
 Clicking a segment while playing jumps there; Esc stops on the segment playing, to edit it.
@@ -46,7 +51,7 @@ layout file and comments. Pass that file wherever a project is asked for.
   `--segment <id>`: the address of that segment. Give the user the `url` once. It opens on this computer only.
 - `check "<project>"` → `{problems, issues}`: what is wrong with `tome-video.json`, its segments command and
   its layout file. Exits 1 while there are problems.
-- `stills "<project>" [S03-02,S07-05]` → draws the stills of those segments again (none: every segment), waits,
+- `stills "<project>" [S03-02,S07-05] [--version b]` → draws the stills of those segments again (none: every segment; `--version`: that version of them), waits,
   and prints each one's `file` (a PNG you can look at), `error` and the movable `elements` in it. Run it after
   you change the picture's code or the voice (the timing moves), then look at the PNG before you reply.
 - `list`, `close "<project>"`, `stop`.
@@ -78,6 +83,10 @@ layout file and comments. Pass that file wherever a project is asked for.
   failed), then `{"done": true}`. A box is a movable element as it shows in the frame, in video px; `k` is video
   px per unit of the element's own coordinates (a camera zoom makes it more than 1). `texts` (optional) are the
   texts drawn in the frame, for double-click editing; `line: true` marks the subtitle.
+- `versions` (optional): the file of versions, `{"<segment>": {"chosen": "a", "list": [{id, label, note?, line?,
+  audio?}]}}`, that the project's code reads (`useVersion("<segment>")` returns the chosen id, or the one in
+  `inputProps.tomeVersions` while a still of another version is drawn). `line`: that version's line, when it is
+  not the segment's; `audio`: a voice of it to listen to before choosing. The page writes `chosen` only.
 - `layout`: the file of moves, `{"<element id>": {"dx": 0, "dy": 0, "s": 1}}`, that the project's code reads.
   Write `{}` there to start.
 - `watch`: files whose change means the segments changed (else the command runs every 3 s). `code`: folders
@@ -100,6 +109,11 @@ component, not at module level. A working set is in the chinese-explainer-video 
 
 - `comments ["<project>"]` → the open threads: `id`, `n`, `kind`, `segment` ({id, text, start, end, frame,
   audio}), `frame`, and by kind:
+  - `version`: the user wants another version of the segment (the text says how; `version` is the one they
+    were looking at, null for the chosen one; `versions` has the file and the segment's list). Add an entry to
+    the list (the next letter; a label that says how it differs; while there is none, write the current one as
+    `a` first), draw it in the code behind `useVersion`, leave `chosen` alone, run
+    `stills "<project>" <segment> --version <id>`, look at it, reply.
   - `text`: `text: {from, to, places}`, `rect`: the user changed a text in the picture, and the code does not
     have it in exactly one place (`places`: `file:line (×n)`, empty when it is computed). Change it where it
     belongs (a shared label may be meant to change everywhere, or only here: ask in the reply when unclear),

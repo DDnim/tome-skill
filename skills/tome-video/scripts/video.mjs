@@ -109,6 +109,12 @@ function inside(root, rel) {
 // another video made from the same code, e.g. a trial cut). Its key is the folder, or that file.
 const OTHER_CONFIG = /^tome-video\.[^/]+\.json$/;
 /** {root, file} of a project key. */
+/** A stills key back to what want() takes: "180" → 180, "180~S01-02~b" → {frame, segment, version}. */
+const itemOf = (key) => {
+  const [f, segment, version] = key.split("~");
+  return version === undefined ? Number(f) : { frame: Number(f), segment, version };
+};
+
 export function spot(key) {
   return isFile(key) ? { root: path.dirname(key), file: key } : { root: key, file: path.join(key, CONFIG) };
 }
@@ -123,6 +129,7 @@ export function readConfig(key) {
     segments: c.segments,
     stills: c.stills,
     layout: c.layout,
+    versions: typeof c.versions === "string" && c.versions.trim() ? c.versions : null,
     video: typeof c.video === "string" ? c.video : null,
     stillsDir: typeof c.stillsDir === "string" ? c.stillsDir : "out/tome-video",
     watch: Array.isArray(c.watch) ? c.watch.filter((s) => typeof s === "string") : [],
@@ -166,7 +173,7 @@ function newest(root, rels, skip) {
       return;
     }
     if (st.isFile()) {
-      if (p !== skip) best = Math.max(best, st.mtimeMs);
+      if (!skip.has(p)) best = Math.max(best, st.mtimeMs);
       return;
     }
     if (!st.isDirectory() || depth > 8) return;
@@ -200,6 +207,44 @@ class Project {
 
   get layoutFile() {
     return path.join(this.root, this.config.layout);
+  }
+
+  get versionsFile() {
+    return this.config.versions ? path.join(this.root, this.config.versions) : null;
+  }
+
+  /** The versions of segments: {"<segment>": {chosen, list: [{id, label, note?, line?, audio?}]}}. */
+  versions() {
+    const v = this.versionsFile ? readJson(this.versionsFile) : null;
+    const out = {};
+    if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+    for (const [seg, e] of Object.entries(v)) {
+      const list = Array.isArray(e?.list) ? e.list.filter((x) => x && typeof x.id === "string" && x.id).map((x) => ({ id: x.id, label: typeof x.label === "string" ? x.label : x.id, ...(typeof x.note === "string" ? { note: x.note } : {}), ...(typeof x.line === "string" ? { line: x.line } : {}), ...(typeof x.audio === "string" ? { audio: x.audio } : {}) })) : [];
+      if (!list.length) continue;
+      out[seg] = { chosen: list.some((x) => x.id === e.chosen) ? e.chosen : list[0].id, list };
+    }
+    return out;
+  }
+
+  /** {segment: chosen version}: what the code draws. */
+  chosen() {
+    return Object.fromEntries(Object.entries(this.versions()).map(([k, v]) => [k, v.chosen]));
+  }
+
+  choose(segment, id) {
+    if (!this.versionsFile) throw new Fail("Invalid", "this project has no versions file (\"versions\" in its config)");
+    const raw = readJson(this.versionsFile) ?? {};
+    const e = raw[segment];
+    if (!e || !Array.isArray(e.list) || !e.list.some((x) => x?.id === id)) throw new Fail("NotFound", `no version ${id} of ${segment}`);
+    e.chosen = id;
+    atomicWrite(this.versionsFile, Buffer.from(JSON.stringify(raw, null, 1) + "\n"));
+    return this.versions();
+  }
+
+  /** The segment a frame is in. */
+  segmentAt(frame) {
+    const segs = this.segments();
+    return segs.filter((s) => s.start <= frame).pop() ?? segs[0] ?? null;
   }
 
   reload() {
@@ -249,7 +294,7 @@ class Project {
   }
 
   codeStamp() {
-    return newest(this.root, this.config.code, this.layoutFile);
+    return newest(this.root, this.config.code, new Set([this.layoutFile, this.versionsFile].filter(Boolean)));
   }
 
   /** Each still's state: fresh, or old (the code or a move it shows changed since). */
@@ -257,16 +302,26 @@ class Project {
     const idx = this.index();
     const code = this.codeStamp();
     const layout = this.layout();
+    const chosen = this.chosen();
     const out = {};
     for (const [frame, s] of Object.entries(idx.frames)) {
       const moved = (s.boxes ?? []).some((b) => JSON.stringify(layout[b.id] ?? {}) !== JSON.stringify(s.moves?.[b.id] ?? {}));
-      out[frame] = { file: s.file, boxes: s.boxes ?? [], texts: s.texts ?? [], at: s.at, error: s.error ?? null, old: !s.error && (s.code < code || moved), v: Math.floor(mtime(path.join(this.stillsDir, s.file ?? "")) || 0).toString(36) };
+      // A still of the chosen version (key = frame) is old when another version was chosen since.
+      const swapped = !frame.includes("~") && s.seg !== undefined && (chosen[s.seg] ?? null) !== (s.ver ?? null);
+      out[frame] = { file: s.file, boxes: s.boxes ?? [], texts: s.texts ?? [], at: s.at, error: s.error ?? null, old: !s.error && (s.code < code || moved || swapped), v: Math.floor(mtime(path.join(this.stillsDir, s.file ?? "")) || 0).toString(36) };
     }
     return out;
   }
 
-  want(frames) {
-    for (const f of frames) if (num(f) && f >= 0) this.queue.set(Math.round(f), true);
+  /** Draw these: frame numbers (as the chosen versions are), or {frame, segment, version} (that version of it). */
+  want(items) {
+    for (const it of items) {
+      if (num(it) && it >= 0) this.queue.set(String(Math.round(it)), { frame: Math.round(it) });
+      else if (it && num(it.frame) && it.frame >= 0 && typeof it.segment === "string" && typeof it.version === "string") {
+        const f = Math.round(it.frame);
+        this.queue.set(`${f}~${it.segment}~${it.version}`, { frame: f, segment: it.segment, version: it.version });
+      }
+    }
     this.pump();
   }
 
@@ -305,15 +360,22 @@ class Project {
     this.pumping = true;
     try {
       while (this.queue.size) {
-        const frames = [...this.queue.keys()].slice(0, 24);
-        for (const f of frames) {
-          this.queue.delete(f);
-          this.busy.add(f);
+        const items = [...this.queue.entries()].slice(0, 24);
+        const frames = items.map(([k]) => k);
+        for (const k of frames) {
+          this.queue.delete(k);
+          this.busy.add(k);
         }
         const code = this.codeStamp();
         const layout = this.layout();
+        const chosen = this.chosen();
         fs.mkdirSync(this.stillsDir, { recursive: true });
-        const jobs = frames.map((f) => ({ key: String(f), frame: f, out: path.join(this.stillsDir, `f${f}.png`) }));
+        const jobs = items.map(([key, it]) =>
+          it.version
+            ? { key, frame: it.frame, out: path.join(this.stillsDir, `v${it.frame}-${shortHash(`${it.segment}~${it.version}`)}.png`), versions: { [it.segment]: it.version }, seg: it.segment, ver: it.version }
+            : { key, frame: it.frame, out: path.join(this.stillsDir, `f${it.frame}.png`), seg: this.segmentAt(it.frame)?.id, ver: null },
+        );
+        for (const j of jobs) if (!j.versions) j.ver = j.seg ? chosen[j.seg] ?? null : null;
         const w = this.worker?.alive ? this.worker : this.startWorker();
         const results = await new Promise((resolve) => {
           const got = [];
@@ -326,7 +388,7 @@ class Project {
               resolve(got);
             }
           };
-          w.child.stdin.write(JSON.stringify({ jobs, layout }) + "\n");
+          w.child.stdin.write(JSON.stringify({ jobs: jobs.map(({ key, frame, out, versions }) => ({ key, frame, out, ...(versions ? { versions } : {}) })), layout, versions: chosen }) + "\n");
         });
         const idx = this.index();
         const done = new Set();
@@ -337,6 +399,7 @@ class Project {
           }
           if (typeof r.key !== "string") continue;
           done.add(r.key);
+          const job = jobs.find((j) => j.key === r.key);
           const boxes = Array.isArray(r.boxes)
             ? r.boxes.filter((b) => b && typeof b.id === "string" && [b.x, b.y, b.w, b.h].every(num)).map((b) => ({ id: b.id, x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h), k: num(b.k) && b.k > 0 ? b.k : 1 }))
             : [];
@@ -344,7 +407,7 @@ class Project {
             ? r.texts.filter((t) => t && typeof t.text === "string" && t.text.trim() && [t.x, t.y, t.w, t.h].every(num)).slice(0, 300).map((t) => ({ text: t.text.slice(0, 500), x: Math.round(t.x), y: Math.round(t.y), w: Math.round(t.w), h: Math.round(t.h), ...(t.line === true ? { line: true } : {}) }))
             : [];
           const moves = Object.fromEntries(boxes.map((b) => [b.id, layout[b.id] ?? {}]));
-          idx.frames[r.key] = r.error ? { file: idx.frames[r.key]?.file ?? null, boxes: idx.frames[r.key]?.boxes ?? [], at: now(), code, moves, error: String(r.error).slice(0, 1000) } : { file: path.basename(r.out ?? `f${r.key}.png`), boxes, texts, at: now(), code, moves };
+          idx.frames[r.key] = r.error ? { file: idx.frames[r.key]?.file ?? null, boxes: idx.frames[r.key]?.boxes ?? [], at: now(), code, moves, error: String(r.error).slice(0, 1000) } : { file: path.basename(r.out ?? `f${r.key}.png`), boxes, texts, at: now(), code, moves, seg: job?.seg ?? null, ver: job?.ver ?? null };
         }
         for (const j of jobs) if (!done.has(j.key)) idx.frames[j.key] = { ...(idx.frames[j.key] ?? {}), at: now(), code, error: this.workerError ?? "no still came back" };
         atomicWrite(path.join(this.stillsDir, "index.json"), Buffer.from(JSON.stringify(idx)));
@@ -415,6 +478,7 @@ class Project {
     const layout = this.layout();
     const audio = {};
     for (const s of segments) if (s.audio) audio[s.id] = Math.floor(mtime(path.join(this.root, s.audio))).toString(36);
+    for (const [seg, e] of Object.entries(this.versions())) for (const x of e.list) if (x.audio) audio[`${seg}~${x.id}`] = Math.floor(mtime(path.join(this.root, x.audio))).toString(36);
     const c = this.config;
     const body = {
       id: this.id,
@@ -430,6 +494,8 @@ class Project {
       stills,
       layout,
       audio,
+      versionsOn: Boolean(this.versionsFile),
+      versions: this.versions(),
       busy: [...this.busy, ...this.queue.keys()],
       stillsError: this.workerError,
     };
@@ -509,8 +575,10 @@ function commentText(v) {
 function cleanAnchor(a) {
   if (a === null || a === undefined) return null;
   if (typeof a !== "object" || typeof a.segment !== "string" || !a.segment) throw new Fail("Invalid", "anchor.segment");
-  const kind = ["picture", "line", "text", "segment"].includes(a.kind) ? a.kind : "segment";
+  const kind = ["picture", "line", "text", "version", "segment"].includes(a.kind) ? a.kind : "segment";
   const out = { segment: a.segment.slice(0, 200), frame: num(a.frame) ? Math.round(a.frame) : null, kind };
+  // Which version of the segment the person was looking at (null: the chosen one).
+  if (typeof a.version === "string" && a.version) out.version = a.version.slice(0, 100);
   if (kind === "picture") {
     out.rect = Array.isArray(a.rect) && a.rect.length === 4 && a.rect.every(num) ? a.rect.map((n) => Math.round(n)) : null;
     const e = a.element;
@@ -569,7 +637,7 @@ class Comments {
   add(root, { anchor, text, send }) {
     const where = cleanAnchor(anchor);
     const empty = !(typeof text === "string" && text.trim());
-    const body = where?.kind === "line" && empty ? "改这句台词，重新生成语音" : where?.kind === "text" && empty ? `把画面上的「${where.text.from}」改成「${where.text.to}」` : commentText(text);
+    const body = where?.kind === "version" && empty ? "再做一个版本" : where?.kind === "line" && empty ? "改这句台词，重新生成语音" : where?.kind === "text" && empty ? `把画面上的「${where.text.from}」改成「${where.text.to}」` : commentText(text);
     const data = this.load(root);
     const at = now();
     const thread = { id: crypto.randomBytes(5).toString("hex"), n: data.next, at, anchor: where, messages: [{ from: "user", text: body, at }], sent: send ? at : null, taken: null, resolved: false };
@@ -630,10 +698,14 @@ function describeThread(root, thread) {
   let seg = null;
   let still = null;
   let layoutFile = null;
+  let versionsFile = null;
+  let segVersions = null;
   try {
     config = readConfig(root);
     const p = new Project(root);
     layoutFile = p.layoutFile;
+    versionsFile = p.versionsFile;
+    if (a) segVersions = p.versions()[a.segment] ?? null;
     seg = a ? p.segments(true).find((s) => s.id === a.segment) ?? null : null;
     const f = a?.frame ?? seg?.frame;
     const s = f !== undefined && f !== null ? p.index().frames[String(f)] : null;
@@ -654,6 +726,8 @@ function describeThread(root, thread) {
     text: a?.text ?? null,
     still,
     layout: layoutFile,
+    version: a?.version ?? null,
+    versions: versionsFile ? { file: versionsFile, ...(segVersions ?? { chosen: null, list: [] }) } : null,
     howto: config?.howto ?? "",
     messages: thread.messages,
     sent: Boolean(thread.sent),
@@ -759,6 +833,7 @@ export async function handle(ctx, req) {
       const b = body();
       if (!b || !Array.isArray(b.frames)) return bad("frames");
       p.want(b.frames.slice(0, 500));
+      if (Array.isArray(b.versions)) p.want(b.versions.slice(0, 200));
       return json(200, { queued: b.frames.length });
     }
     if (route === "POST /api/move") {
@@ -767,10 +842,26 @@ export async function handle(ctx, req) {
       const b = body();
       if (!b || typeof b.element !== "string") return bad("element");
       const layout = p.setMove(b.element, b.reset ? null : b);
-      const frames = Object.entries(p.index().frames).filter(([, s]) => (s.boxes ?? []).some((x) => x.id === b.element)).map(([f]) => Number(f));
+      const frames = Object.entries(p.index().frames).filter(([, s]) => (s.boxes ?? []).some((x) => x.id === b.element)).map(([k]) => itemOf(k));
       const first = num(b.frame) ? [b.frame] : [];
       p.want([...first, ...frames.filter((f) => f !== b.frame)]);
       return json(200, { layout });
+    }
+    if (route === "POST /api/version") {
+      // {segment, chosen, frame}: that version is the one the video uses; its stills are drawn again. A version
+      // whose line is not the segment's line goes to the agent as a line change (its voice must be made again).
+      const p = projects.get(req.query.get("id") ?? "");
+      const b = body();
+      if (!b || typeof b.segment !== "string" || typeof b.chosen !== "string") return bad("segment, chosen");
+      const versions = p.choose(b.segment, b.chosen);
+      const seg = p.segments().find((s) => s.id === b.segment);
+      // The code may draw other segments by this choice too (a thing that carries over): those are drawn again after it.
+      if (seg) p.want([...(num(b.frame) ? [b.frame] : []), seg.frame, ...p.segments().filter((x) => x.id !== seg.id).map((x) => x.frame)]);
+      const v = versions[b.segment].list.find((x) => x.id === b.chosen);
+      let thread = null;
+      if (seg && v.line && v.line.trim() && v.line !== seg.text)
+        thread = comments.add(p.key, { anchor: { segment: seg.id, frame: seg.frame, kind: "line", version: v.id, line: { from: seg.text, to: v.line } }, text: `选了版本 ${v.id}「${v.label}」：台词换成这一版的，重新生成语音${v.audio ? `（试听的声音在 ${v.audio}）` : ""}`, send: true });
+      return json(200, { versions, sent: thread?.id ?? null });
     }
     if (route === "POST /api/text") {
       // {segment, frame, from, to, rect}: a text in the picture. Written once in the code: changed there and
@@ -781,7 +872,7 @@ export async function handle(ctx, req) {
       if (b.from === b.to) return json(200, { same: true });
       const r = p.setText(b.from, b.to);
       if (r.changed) {
-        const frames = Object.entries(p.index().frames).filter(([, s]) => (s.texts ?? []).some((t) => t.text.includes(b.from))).map(([f]) => Number(f));
+        const frames = Object.entries(p.index().frames).filter(([, s]) => (s.texts ?? []).some((t) => t.text.includes(b.from))).map(([k]) => itemOf(k));
         p.want([...(num(b.frame) ? [b.frame] : []), ...frames.filter((f) => f !== b.frame)]);
         return json(200, { changed: r.changed });
       }
@@ -1015,6 +1106,7 @@ video.mjs open [FOLDER]            start it if needed and open the project in FO
 video.mjs list                     the opened projects
 video.mjs check FOLDER             what is wrong with its ${CONFIG} and commands: {problems, issues}; exits 1 while there are any
 video.mjs stills FOLDER [IDS]      draw the stills of these segments again (comma-separated ids; none: every segment)
+                                   --version X: draw version X of them (from the versions file) instead of the chosen one
 video.mjs close FOLDER             take it off the list (the files stay)
 video.mjs stop                     end it
 video.mjs serve                    run it here, in the foreground
@@ -1032,6 +1124,7 @@ async function main(argv) {
   if (!command || ["help", "--help", "-h"].includes(command)) return void process.stdout.write(USAGE);
   let port = DEFAULT_PORT;
   let segment = null;
+  let version = null;
   const words = [];
   const flags = new Set();
   for (let i = 0; i < rest.length; i++) {
@@ -1047,6 +1140,7 @@ async function main(argv) {
       if (!/^\d+$/.test(v)) fail("--port is a number");
       port = Number(v);
     } else if (a === "--segment") segment = value(a);
+    else if (a === "--version") version = value(a);
     else if (a.startsWith("--")) fail(`unknown option ${a}`);
     else words.push(a);
   }
@@ -1098,17 +1192,22 @@ async function main(argv) {
       const want = words[1] ? new Set(words[1].split(",").map((s) => s.trim())) : null;
       const segs = p.segments(true).filter((s) => !want || want.has(s.id));
       if (want && segs.length !== want.size) fail(`no segment ${[...want].filter((w) => !segs.some((s) => s.id === w)).join(", ")}`);
-      const frames = segs.map((s) => s.frame);
-      await call(state, `api/stills?id=${d.id}`, { frames });
+      // --version X: that version of each segment (as if it were chosen), not the chosen one.
+      const keyOf = (s) => (version ? `${s.frame}~${s.id}~${version}` : String(s.frame));
+      const frames = segs.map(keyOf);
+      await call(state, `api/stills?id=${d.id}`, version ? { frames: [], versions: segs.map((s) => ({ frame: s.frame, segment: s.id, version })) } : { frames: segs.map((s) => s.frame) });
       // Wait until they are drawn, so the agent can look at them.
       const end = Date.now() + 600000;
       for (;;) {
         const res = await fetch(`${state.url}api/project?id=${d.id}`);
         const v = await res.json();
-        const pending = frames.filter((f) => v.busy.includes(f));
+        const pending = frames.filter((k) => v.busy.includes(k));
         if (!pending.length || Date.now() > end) {
           return print({
-            stills: segs.map((s) => ({ segment: s.id, frame: s.frame, file: v.stills[s.frame]?.file ? path.join(p.stillsDir, v.stills[s.frame].file) : null, error: v.stills[s.frame]?.error ?? null, elements: (v.stills[s.frame]?.boxes ?? []).map((b) => b.id) })),
+            stills: segs.map((s) => {
+              const st = v.stills[keyOf(s)];
+              return { segment: s.id, frame: s.frame, ...(version ? { version } : {}), file: st?.file ? path.join(p.stillsDir, st.file) : null, error: st?.error ?? null, elements: (st?.boxes ?? []).map((b) => b.id) };
+            }),
             ...(v.stillsError ? { error: v.stillsError } : {}),
           });
         }
