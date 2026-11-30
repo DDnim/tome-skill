@@ -14,7 +14,7 @@ process.env.TOME_ETL_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir()
 delete process.env.TOME_ETL_DBT;
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const scripts = path.join(dir, "../../../skills/tome-etl/scripts");
-const { cleanAnchor, dbtCommand, dbtParse, detail, drawing, findNode, fromDbt, handle, layout, loadProject, MAX_DRAW, neighbourhood, parseAge, parseSelect, Projects, readPlans, relParts, reviewGraph, rootOf, scaffold, scaffoldFiles, staleness, summary, yaml } = await import(path.join(scripts, "etl.mjs"));
+const { cleanAnchor, Comments, dbtCommand, dbtParse, detail, drawing, findNode, fromDbt, handle, layout, loadProject, MAX_DRAW, neighbourhood, parseAge, parseSelect, Projects, readPlans, relParts, reviewGraph, rootOf, scaffold, scaffoldFiles, staleness, summary, threadState, yaml } = await import(path.join(scripts, "etl.mjs"));
 
 const fixture = (v) => JSON.parse(fs.readFileSync(path.join(dir, "fixtures", `manifest-dbt-${v}.json`), "utf8"));
 const M = "model.jaffle_shop.";
@@ -437,11 +437,14 @@ test("comments: on a model or a column, saved, sent, taken by a waiting agent, a
   assert.ok(whole.sent);
 
   const taken = json(await handle(ctx, req("POST", `/api/comments/take?id=${d.id}&ms=0`)));
-  // The note went out with the one sent; the agent gets the files to change.
-  assert.deepEqual([taken.thread.n, ...taken.also.map((x) => x.n)], [1, 2]);
-  assert.deepEqual([taken.thread.name, taken.thread.column, taken.thread.file, taken.thread.patchFile], ["orders", "amount", path.join(root, "models/orders.sql"), path.join(root, "models/schema.yml")]);
-  assert.equal(taken.also[0].node, null);
+  // Only the one sent goes; the pending one stays.
+  assert.deepEqual([taken.thread.n, ...taken.also.map((x) => x.n)], [2]);
+  assert.equal(taken.thread.node, null);
   assert.equal(json(await handle(ctx, req("POST", `/api/comments/take?id=${d.id}&ms=0`))).thread, null);
+  // Sent alone, it goes with the files to change.
+  await post({ op: "send", id: note.id });
+  const got = json(await handle(ctx, req("POST", `/api/comments/take?id=${d.id}&ms=0`))).thread;
+  assert.deepEqual([got.id, got.name, got.column, got.file, got.patchFile, got.state], [note.id, "orders", "amount", path.join(root, "models/orders.sql"), path.join(root, "models/schema.yml"), "taken"]);
 
   assert.equal(json(await post({ op: "say", id: note.id, text: "and the currency?", send: true })).thread.taken, null);
   assert.equal(json(await handle(ctx, req("POST", "/api/comments/take?ms=0"))).thread.id, note.id);
@@ -451,6 +454,67 @@ test("comments: on a model or a column, saved, sent, taken by a waiting agent, a
   assert.equal(r.listening, true); // an agent asked a moment ago
   for (const bad of [{ op: "new", text: "" }, { op: "new", anchor: { node: "model.p.nothing" }, text: "x" }, { op: "new", anchor: { node: M + "orders", column: "nothing" }, text: "x" }, { op: "new", anchor: "orders", text: "x" }, { op: "nothing", id: note.id }]) assert.equal((await post(bad)).status, 400, JSON.stringify(bad));
   assert.deepEqual(cleanAnchor(root, { node: M + "orders" }), { node: M + "orders", name: "orders", column: null });
+});
+
+test("review: pending ones change, go together, queue in order, and come back", async () => {
+  const a = new Projects().add(project());
+  const c = new Projects().add(project());
+  const ctx = {};
+  const post = (d, body) => handle(ctx, req("POST", `/api/comments?id=${d.id}`, body));
+  const threads = async (d) => json(await handle(ctx, req("GET", `/api/comments?id=${d.id}`))).threads;
+  const take = async (ms) => json(await handle(ctx, req("POST", `/api/comments/take?ms=${ms}`)));
+  const said = (x) => x.messages.at(-1).text;
+  const mk = async (d, text, send = false, anchor = null) => json(await post(d, { op: "new", anchor, text, send })).thread;
+
+  // Kept pending: changed, deleted; only a pending one can be.
+  const p1 = await mk(c, "first", false, { node: M + "orders" });
+  const p2 = await mk(c, "second, to delete");
+  const p3 = await mk(c, "third");
+  assert.equal(threadState(p1), "pending");
+  assert.equal(json(await post(c, { op: "edit", id: p1.id, text: " first, changed " })).thread.messages[0].text, "first, changed");
+  assert.equal(json(await post(c, { op: "drop", id: p2.id })).thread, null);
+  assert.deepEqual((await threads(c)).map(said), ["first, changed", "third"]);
+  assert.equal((await post(c, { op: "edit", id: p1.id, text: "" })).status, 400);
+
+  // A single one sent before them; then all pending go together, one batch, in the order written.
+  const single = await mk(a, "alone, first in line", true);
+  assert.equal((await post(a, { op: "edit", id: single.id, text: "x" })).status, 400);
+  assert.equal((await post(a, { op: "drop", id: single.id })).status, 400);
+  const all = json(await post(c, { op: "send-all" }));
+  assert.deepEqual(all.threads.map(said), ["first, changed", "third"]);
+  assert.match(all.batch, /^[0-9a-f]{8}$/);
+  assert.deepEqual((await threads(c)).map((x) => [threadState(x), x.batch]), [["queued", all.batch], ["queued", all.batch]]);
+  assert.deepEqual(json(await post(c, { op: "send-all" })), { threads: [], batch: null });
+
+  // One of the batch withdrawn goes back to pending, alone; sent again it is no longer in the batch.
+  assert.equal(threadState(json(await post(c, { op: "unsend", id: p3.id })).thread), "pending");
+  assert.equal((await threads(c)).find((x) => x.id === p3.id).batch, null);
+  assert.equal((await post(c, { op: "unsend", id: p3.id })).status, 400);
+  await post(c, { op: "send", id: p3.id });
+  assert.equal((await post(c, { op: "send", id: p3.id })).status, 400);
+
+  // An agent comes back: everything queued, of every project, in the order sent; each says what it is.
+  const got = await take(1000);
+  const list = [got.thread, ...got.also];
+  assert.deepEqual(list.map(said), ["alone, first in line", "first, changed", "third"]);
+  assert.deepEqual(list.map((x) => x.batch), [null, all.batch, null]);
+  assert.deepEqual(list.map((x) => x.state), ["taken", "taken", "taken"]);
+  assert.deepEqual(Object.keys(got.thread), ["id", "n", "project", "node", "name", "column", "messages", "state", "sent", "batch", "resolved"]);
+  assert.equal((await take(1)).thread, null);
+  assert.equal((await post(c, { op: "unsend", id: p1.id })).status, 400);
+
+  // Answered; a reply kept pending, then deleted: the thread is answered again. One the agent answered is not taken again.
+  const comments = new Comments();
+  comments.say(p1.id, "agent", "changed it");
+  assert.equal(threadState((await threads(c))[0]), "answered");
+  await post(c, { op: "say", id: p1.id, text: "and the title too" });
+  assert.equal(threadState((await threads(c))[0]), "pending");
+  assert.equal(json(await post(c, { op: "drop", id: p1.id })).thread.messages.length, 2);
+  assert.equal(threadState((await threads(c))[0]), "answered");
+  const queued = await mk(c, "answered before it was taken", true);
+  comments.say(queued.id, "agent", "answered from the list");
+  assert.equal((await take(1)).thread, null);
+  assert.deepEqual(json(await post(c, { op: "send-all" })).threads, []);
 });
 
 test("every word the page says has its 中文 and 日本語", () => {
