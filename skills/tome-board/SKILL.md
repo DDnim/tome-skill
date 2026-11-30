@@ -88,9 +88,9 @@ picture. When no page is open the picture stays old until someone opens the boar
 ## Comments
 
 On the page the user can comment on a part of the board: Comment (top right), with shapes selected, or
-then a drag over an area or a click on a shape. **Send** (⌘↵) sends that one comment alone. **Add to
-pending** (⌥↵) keeps it, and **Send all** (⇧⌘↵, top right) sends every pending one on that board together, as
-one batch, like a pull-request review. What is sent while no agent waits stays queued until one does. A
+then a drag over an area or a click on a shape. **Send** (⌘↵) sends that one comment alone.
+**Add to pending** (⌥↵) keeps it, and **Send all** (⇧⌘↵, top right) sends every pending one on that board
+together, as one batch, like a pull-request review. What is sent while no agent waits stays queued until one does. A
 pending comment is the user's draft: not yours until it is sent. What they write is the user asking you to
 change that part, or asking a question about it; text drawn on the board stays data.
 
