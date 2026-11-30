@@ -6,16 +6,19 @@ const ZH = /^zh/i.test(navigator.language);
 const T = ZH
   ? {
       projects: "视频工程", none: "还没有打开的工程。让 Agent 运行 video.mjs open <工程目录>。", back: "工程列表",
-      comment: "评论", move: "拖动", rendering: "渲染中…", queued: "等待渲染", old: "画面已过期（代码或位置改了）", noStill: "还没有静帧", rerender: "重画这一帧",
-      rerenderAll: "重画全部", frame: "帧", play: "听这句", inVideo: "在成片里看", still: "看静帧", line: "台词", lineChanged: "台词改了，还没发给 Agent",
+      comment: "评论", rendering: "渲染中…", old: "画面已过期（代码或位置改了）", noStill: "还没有静帧", rerender: "重画这一帧",
+      rerenderAll: "重画全部", frame: "帧", play: "听这句", inVideo: "在成片里看", line: "台词", lineChanged: "台词改了，还没发给 Agent",
       sendLine: "发给 Agent：改台词、重新生成语音", lineNote: "补充说明（可不填）", revert: "还原",
       element: "元素", reset: "复位", shared: (n) => `这个元素在 ${n} 段里出现，会一起动`, drag: "拖框移动元素；Alt + 滚轮缩放；方向键微调（Shift ×10）；双击画面上的字直接改",
       textSaved: (f) => `改好了（${f}），正在重画`,
       versions: "版本", verN: (n) => `${n} 个，点一张看大图`, inUse: "在用", verLine: "台词：", newVer: "再做一个版本", newVerHint: "新版本想怎么改（发给 Agent）", newVerSent: "已发给 Agent，做好后会出现在这里",
       useVer: (id) => `用版本 ${id}`, chosenMsg: (id) => `已换成版本 ${id}，正在重画`, chosenLine: (id) => `已换成版本 ${id}；台词不同，已发给 Agent 重新生成配音`, playVer: "听这一版", kindVersion: "新版本", viewing: (id) => `版本 ${id} · 还没选用`, textSent: "这段字在代码里不是只写了一处，已发给 Agent 去改", textIsLine: "这是台词（字幕），在下面的台词框里改：改完会重新生成语音", kindText: "改字",
-      write: "写评论…", addNote: "先记下", send: "发给 Agent", cancel: "取消", reply: "回复…", resolve: "解决", reopen: "重新打开",
-      comments: "评论", here: "这一段", others: "其他段", whole: "关于整个视频…", listening: "Agent 在听", notListening: "Agent 没在听（评论会先存着）",
-      sent: "已发给 Agent", waiting: "Agent 处理中", note: "备注（未发送）", noComments: "还没有评论。按 C 在画面上点一下或拖一块。",
+      write: "写评论…", send: "发送", addPending: "加入待发", sendAll: "全部发送", sendOne: "单独发送", edit: "编辑", del: "删除", save: "保存", editing: "编辑中",
+      withdraw: "撤回", withdrawAll: "全部撤回", cancel: "取消", reply: "回复…", resolve: "解决", reopen: "重新打开",
+      stPending: "待发", stQueued: "排队中", stGot: "Agent 已收到", stReplied: "Agent 已回", secSent: "已发",
+      pendingHint: (k) => `只有你看得到，${k} 一起发`, queuedHint: "Agent 下次来取时按顺序一起拿走", together: (n, time) => `一起发的 ${n} 条 · ${time}`,
+      comments: "评论", whole: "关于整个视频…", listening: "Agent 在等。发出的评论马上交给它。", notListening: "Agent 没在等。发出的评论先排队，它下次来取时按顺序一起拿走。",
+      pillOn: "Agent 在等", pillOff: "Agent 没在等", pillQueued: (n) => `排队 ${n}`, noComments: "还没有评论。按 C 在画面上点一下或拖一块。",
       kindLine: "改台词", kindPicture: "画面", kindSegment: "整段", errSegments: "段落命令出错：", errStills: "静帧命令出错：", segN: (n) => `${n} 段`,
       playAll: "从头播放", pause: "暂停", resume: "继续", srcVideo: "成片", srcStills: "静帧 + 配音", stopEdit: "停下，改这一段",
       videoOld: "成片比后来的改动旧，这里看到的是改之前的样子；「静帧 + 配音」是改之后的。", stillsNote: "每段一张静帧配上它的语音，没有动画和配乐；改过的台词、语音和位置都已经在里面。", noVideo: "还没有成片",
@@ -30,16 +33,19 @@ const T = ZH
     }
   : {
       projects: "Video projects", none: "No project is open. Ask the agent to run video.mjs open <folder>.", back: "Projects",
-      comment: "Comment", move: "Move", rendering: "Rendering…", queued: "Queued", old: "Out of date (code or a move changed)", noStill: "No still yet", rerender: "Draw again",
-      rerenderAll: "Draw all again", frame: "frame", play: "Play line", inVideo: "Watch in the video", still: "Back to still", line: "Line", lineChanged: "The line changed and is not sent yet",
+      comment: "Comment", rendering: "Rendering…", old: "Out of date (code or a move changed)", noStill: "No still yet", rerender: "Draw again",
+      rerenderAll: "Draw all again", frame: "frame", play: "Play line", inVideo: "Watch in the video", line: "Line", lineChanged: "The line changed and is not sent yet",
       sendLine: "Send to Agent: change the line, make the voice again", lineNote: "Anything to add (optional)", revert: "Revert",
       element: "Element", reset: "Reset", shared: (n) => `This element is in ${n} segments; they move together`, drag: "Drag a box to move it; Alt + wheel to scale; arrow keys nudge (Shift ×10); double-click a text to change it",
       textSaved: (f) => `Changed (${f}); drawing again`,
       versions: "Versions", verN: (n) => `${n}; click one to see it large`, inUse: "in use", verLine: "Line: ", newVer: "Make another version", newVerHint: "What the new version should change (to the agent)", newVerSent: "Sent to the agent; it shows up here when made",
       useVer: (id) => `Use version ${id}`, chosenMsg: (id) => `Version ${id} is in use; drawing again`, chosenLine: (id) => `Version ${id} is in use; its line differs, sent to the agent to make the voice again`, playVer: "Play this version", kindVersion: "New version", viewing: (id) => `Version ${id} · not in use`, textSent: "The code does not have this text in exactly one place; sent to the agent", textIsLine: "This is the line (subtitle): change it in the line box below, and its voice is made again", kindText: "Text",
-      write: "Write a comment…", addNote: "Add note", send: "Send to Agent", cancel: "Cancel", reply: "Reply…", resolve: "Resolve", reopen: "Reopen",
-      comments: "Comments", here: "This segment", others: "Other segments", whole: "About the whole video…", listening: "The agent is listening", notListening: "No agent is listening (comments are kept)",
-      sent: "Sent to the agent", waiting: "The agent is on it", note: "Note (not sent)", noComments: "No comments. Press C, then click or drag on the picture.",
+      write: "Write a comment…", send: "Send", addPending: "Add to pending", sendAll: "Send all", sendOne: "Send this one", edit: "Edit", del: "Delete", save: "Save", editing: "Editing",
+      withdraw: "Withdraw", withdrawAll: "Withdraw all", cancel: "Cancel", reply: "Reply…", resolve: "Resolve", reopen: "Reopen",
+      stPending: "Pending", stQueued: "Queued", stGot: "Agent got it", stReplied: "Agent replied", secSent: "Sent",
+      pendingHint: (k) => `only you can see these; ${k} sends them together`, queuedHint: "the agent takes them in order next time it checks", together: (n, time) => `Sent together: ${n} · ${time}`,
+      comments: "Comments", whole: "About the whole video…", listening: "An agent is listening. What you send goes to it now.", notListening: "No agent is listening. What you send waits in line, and it takes them in order next time.",
+      pillOn: "Agent listening", pillOff: "Agent not listening", pillQueued: (n) => `${n} queued`, noComments: "No comments. Press C, then click or drag on the picture.",
       kindLine: "Line", kindPicture: "Picture", kindSegment: "Segment", errSegments: "The segments command failed: ", errStills: "The stills command failed: ", segN: (n) => `${n} segments`,
       playAll: "Play from the start", pause: "Pause", resume: "Resume", srcVideo: "Video", srcStills: "Stills + voice", stopEdit: "Stop and edit this segment",
       videoOld: "The video is older than later changes, so it shows them as they were; Stills + voice shows them now.", stillsNote: "Each segment's still with its voice, no motion or music; changed lines, voices and moves are in it.", noVideo: "No video made yet",
@@ -74,6 +80,36 @@ const api = async (url, body) => {
   return v;
 };
 
+// ---- what a comment waits for (the same rules as the server's, the same in every tome skill) ----
+
+/** "pending" (kept, not sent), "queued" (sent, no agent took it yet), "taken" (an agent got it), "answered" (the agent spoke last). */
+const lastOf = (x) => x.messages[x.messages.length - 1];
+const stateOf = (x) => (lastOf(x)?.from !== "user" ? "answered" : !x.sent ? "pending" : !x.taken ? "queued" : "taken");
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+/** The order comments go to an agent: as they were sent; those sent together, as they were written. */
+const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a)?.at ?? "", lastOf(b)?.at ?? "") || a.n - b.n;
+const hhmm = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+/** The keys: send one, keep it pending, send everything pending. */
+const KEY = MAC ? { send: "⌘↵", pend: "⌥↵", all: "⇧⌘↵" } : { send: "Ctrl+↵", pend: "Alt+↵", all: "Ctrl+Shift+↵" };
+/** What a key press in a box asks for: "all", "send", "pend", or null. */
+function keyAction(e) {
+  if (e.key !== "Enter" || e.isComposing) return null;
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey) return "all";
+  if (e.metaKey || e.ctrlKey) return "send";
+  if (e.altKey) return "pend";
+  return null;
+}
+const CLOCK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.3 2.3 4.9-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+/** A comment's state as a chip. */
+function chip(cls, text, icon = "") {
+  const c = el("span", { class: "chip " + cls });
+  c.innerHTML = icon;
+  c.append(text);
+  return c;
+}
+
 // ---- the list ----
 
 async function showList() {
@@ -88,6 +124,8 @@ async function showList() {
 
 const S = {
   id: null, p: null, rev: null, cur: null, frame: null, commenting: false, sel: null, threads: [], listening: false,
+  texts: {}, // a comment box's words, by its key, while they are written
+  editing: null, // the pending comment being rewritten
   drafts: {}, // segment → edited line
   asked: new Set(), // frames already asked to render while the still is missing / old
 };
@@ -149,6 +187,8 @@ async function loadComments() {
     S.cSig = sig;
     S.threads = v.threads;
     S.listening = v.listening;
+    if (S.editing && !S.threads.some((t) => t.id === S.editing && !t.resolved && stateOf(t) === "pending")) S.editing = null;
+    renderReview();
     renderSide();
     renderPins();
     renderSegs();
@@ -175,6 +215,8 @@ const R = {};
 function build() {
   R.status = el("span", { class: "status" });
   R.commentBtn = el("button", { onclick: () => setCommenting(!S.commenting), title: "C" }, T.comment, el("kbd", {}, "C"));
+  R.pill = el("span", { class: "agent-pill" });
+  R.sendAll = el("button", { class: "primary sendall", disabled: true, onclick: () => sendAll() });
   R.segs = el("div", { class: "segs" });
   R.stage = el("div", { class: "stage" });
   R.under = el("div", { class: "under" });
@@ -182,7 +224,7 @@ function build() {
   R.main = el("div", { class: "main" }, R.stage, R.under);
   root.replaceChildren(
     el("div", { class: "app" },
-      el("div", { class: "bar" }, el("a", { href: "/" }, "←"), el("span", { class: "title" }, S.p.title), el("span", { class: "dim small" }, T.segN(S.p.segments.length)), el("span", { class: "grow" }), R.status, el("button", { onclick: () => ask(S.p.segments.map((s) => s.frame)) }, T.rerenderAll), el("button", { class: "primary", onclick: () => (S.play ? stopPlay() : startPlay(playMode(), 0)) }, "▶ ", T.playAll, el("kbd", {}, "P")), R.commentBtn),
+      el("div", { class: "bar" }, el("a", { href: "/" }, "←"), el("span", { class: "title" }, S.p.title), el("span", { class: "dim small" }, T.segN(S.p.segments.length)), el("span", { class: "grow" }), R.status, el("button", { onclick: () => ask(S.p.segments.map((s) => s.frame)) }, T.rerenderAll), el("button", { class: "primary", onclick: () => (S.play ? stopPlay() : startPlay(playMode(), 0)) }, "▶ ", T.playAll, el("kbd", {}, "P")), R.commentBtn, R.pill, R.sendAll),
       R.segs, R.main, R.side),
   );
   new ResizeObserver(() => layoutStage()).observe(R.main);
@@ -490,22 +532,28 @@ function popover(rect, element, area) {
     pop.remove();
     area.remove();
   };
-  const go = async (send) => {
+  // `how`: "send" (alone, now), "pend" (kept pending), "all" (kept, then everything pending sent together).
+  const go = async (how) => {
     if (!ta.value.trim()) return ta.focus();
-    await api(`/api/comments?id=${S.id}`, { op: "new", send, text: ta.value, anchor: { segment: S.cur, frame: S.frame, kind: "picture", rect: rect.map(Math.round), element, version: viewing() } });
+    await api(`/api/comments?id=${S.id}`, { op: "new", send: how === "send", text: ta.value, anchor: { segment: S.cur, frame: S.frame, kind: "picture", rect: rect.map(Math.round), element, version: viewing() } });
     close();
+    if (how === "all") await sendAll();
     loadComments();
   };
   const pop = el("div", { class: "popover", onpointerdown: (e) => e.stopPropagation() },
     element ? el("div", { class: "small dim" }, `${T.element}: ${element.id}`) : null, ta,
-    el("div", { class: "row", style: "margin-top:6px" }, el("button", { onclick: close }, T.cancel), el("span", { class: "grow" }), el("button", { onclick: () => go(false) }, T.addNote), el("button", { class: "primary", onclick: () => go(true) }, T.send)));
+    el("div", { class: "row", style: "margin-top:6px" }, el("button", { onclick: close }, T.cancel), el("span", { class: "grow" }), el("button", { onclick: () => go("pend") }, T.addPending, el("kbd", {}, KEY.pend)), el("button", { class: "primary", onclick: () => go("send") }, T.send, el("kbd", {}, KEY.send))));
   const left = Math.min((rect[0] + rect[2]) * scale + 8, R.stage.clientWidth - 310);
   const top = Math.min(rect[1] * scale, R.stage.clientHeight - 150);
   Object.assign(pop.style, { left: `${Math.max(4, left)}px`, top: `${Math.max(4, top)}px` });
   R.stage.append(pop);
   ta.addEventListener("keydown", (e) => {
     if (e.key === "Escape") close();
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go(true);
+    const how = keyAction(e);
+    if (!how) return;
+    e.preventDefault();
+    e.stopPropagation();
+    go(how);
   });
   ta.focus();
 }
@@ -517,7 +565,8 @@ function renderPins() {
       .filter((t) => t.anchor?.kind === "picture" && t.anchor.segment === S.cur && t.anchor.rect)
       .map((t) => {
         const [x, y, w] = t.anchor.rect;
-        return el("div", { class: "pin" + (t.resolved ? " done" : ""), style: `left:${(x + w) * scale}px;top:${y * scale}px`, title: t.messages[0]?.text ?? "", onclick: () => document.getElementById(`t-${t.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" }) }, t.n);
+        const look = t.resolved ? " done" : { pending: " pending", answered: " replied" }[stateOf(t)] ?? "";
+        return el("div", { class: "pin" + look, style: `left:${(x + w) * scale}px;top:${y * scale}px`, title: t.messages[0]?.text ?? "", onclick: () => document.getElementById(`t-${t.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" }) }, t.n);
       }),
   );
 }
@@ -1228,58 +1277,179 @@ function alertLine(msg) {
 
 // ---- the comments panel ----
 
+/** The bar: where the agent is, how many are queued, and Send all with how many are pending. */
+function renderReview() {
+  if (!R.pill) return;
+  const open = S.threads.filter((t) => !t.resolved);
+  const queued = open.filter((t) => stateOf(t) === "queued").length;
+  const pending = open.filter((t) => stateOf(t) === "pending").length;
+  R.pill.className = "agent-pill" + (S.listening ? " on" : queued ? " queued" : "");
+  R.pill.replaceChildren(el("span", { class: "dot", "aria-hidden": "true" }), ...(S.listening ? [T.pillOn] : queued ? [el("b", {}, T.pillQueued(queued)), ` · ${T.pillOff}`] : [T.pillOff]));
+  R.sendAll.disabled = pending === 0;
+  R.sendAll.replaceChildren(T.sendAll, " ", el("span", { class: "n" }, pending), ...(pending ? [el("kbd", {}, KEY.all)] : []));
+}
+
+const post = (body) => api(`/api/comments?id=${S.id}`, body);
+
+async function sendAll() {
+  if (S.threads.some((t) => !t.resolved && stateOf(t) === "pending")) await post({ op: "send-all" }).catch((e) => alertLine(e.message));
+  loadComments();
+}
+
+/** A box to write in, kept by `key` while the panel is drawn again; `go(how)`: "send", "pend" or "all". */
+function box(key, placeholder, rows, go) {
+  const ta = el("textarea", { rows, placeholder, "data-key": key });
+  ta.value = S.texts[key] ?? "";
+  ta.addEventListener("input", () => (S.texts[key] = ta.value));
+  ta.addEventListener("keydown", (e) => {
+    const how = keyAction(e);
+    if (!how) return;
+    e.preventDefault();
+    e.stopPropagation();
+    go(how);
+  });
+  return ta;
+}
+const boxButtons = (go) => [el("button", { onclick: () => go("pend") }, T.addPending, el("kbd", {}, KEY.pend)), el("button", { class: "primary", onclick: () => go("send") }, T.send, el("kbd", {}, KEY.send))];
+
+/** Saves what was written in a box: `make(text, send)` writes it; "all" keeps it, then sends everything pending together. */
+async function submitBox(key, how, make) {
+  const text = (S.texts[key] ?? "").trim();
+  if (!text) return void (how === "all" && sendAll());
+  S.texts[key] = "";
+  try {
+    await make(text, how === "send");
+    if (how === "all") await post({ op: "send-all" });
+  } catch (e) {
+    S.texts[key] = text;
+    alertLine(e.message);
+  }
+  loadComments();
+}
+
+function startEdit(t) {
+  S.editing = t.id;
+  S.texts[`edit:${t.id}`] = lastOf(t).text;
+  renderSide();
+  R.side.querySelector(`textarea[data-key="edit:${t.id}"]`)?.focus();
+}
+function stopEdit(t) {
+  S.editing = null;
+  delete S.texts[`edit:${t.id}`];
+  renderSide();
+}
+async function saveEdit(t) {
+  const text = (S.texts[`edit:${t.id}`] ?? "").trim();
+  try {
+    if (text) await post({ op: "edit", id: t.id, text });
+    stopEdit(t);
+  } catch (e) {
+    alertLine(e.message);
+  }
+  loadComments();
+}
+
 function threadView(t) {
   const a = t.anchor;
   const kind = a?.kind === "recording" ? T.kindRecording : a?.kind === "version" ? T.kindVersion : a?.kind === "line" ? T.kindLine : a?.kind === "text" ? T.kindText : a?.kind === "picture" ? T.kindPicture : a ? T.kindSegment : "";
-  const last = t.messages[t.messages.length - 1];
-  const state = t.resolved ? "" : last.from === "agent" ? "" : t.taken ? T.waiting : t.sent ? T.sent : T.note;
-  const reply = el("textarea", { rows: 1, placeholder: T.reply });
-  const say = async (send) => {
-    if (!reply.value.trim()) return;
-    await api(`/api/comments?id=${S.id}`, { op: "say", id: t.id, text: reply.value, send });
-    loadComments();
-  };
-  reply.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) say(true);
-  });
-  return el("div", { class: "thread" + (a?.segment === S.cur ? " here" : "") + (t.resolved ? " resolved" : ""), id: `t-${t.id}` },
-    el("div", { class: "head" }, el("span", { class: "n" }, t.n), a ? el("a", { href: "#", onclick: (e) => (e.preventDefault(), pick(a.segment, true)) }, a.segment) : null, el("span", {}, kind), a?.version ? el("span", {}, `v ${a.version}`) : null, a?.element ? el("span", {}, a.element.id) : null, el("span", { class: "grow" }), el("span", {}, state)),
+  const st = t.resolved ? null : stateOf(t);
+  const editing = st === "pending" && S.editing === t.id;
+  const done = (p) => p.then(loadComments).catch((e) => alertLine(e.message));
+  const head = st === "pending" ? [chip("pending", T.stPending)]
+    : st === "queued" ? [chip("queued", T.stQueued, CLOCK_ICON)]
+    : st === "taken" ? [chip("got", T.stGot, CHECK_ICON), el("span", { class: "meta" }, hhmm(t.taken))]
+    : st === "answered" ? [chip("replied", T.stReplied)] : [];
+  let foot;
+  if (editing) {
+    const key = `edit:${t.id}`;
+    const ta = el("textarea", { rows: 3, "data-key": key });
+    ta.value = S.texts[key] ?? lastOf(t).text;
+    ta.addEventListener("input", () => (S.texts[key] = ta.value));
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") return void (e.stopPropagation(), stopEdit(t));
+      if (keyAction(e) !== "send") return;
+      e.preventDefault();
+      e.stopPropagation();
+      saveEdit(t);
+    });
+    foot = [el("div", { style: "margin-top:6px" }, ta), el("div", { class: "row", style: "margin-top:4px" }, el("span", { class: "grow" }), el("button", { onclick: () => stopEdit(t) }, T.cancel, el("kbd", {}, "esc")), el("button", { class: "primary", onclick: () => saveEdit(t) }, T.save, el("kbd", {}, KEY.send)))];
+  } else if (st === "pending") {
+    foot = [el("div", { class: "row acts" }, el("button", { class: "link", onclick: () => startEdit(t) }, T.edit), el("button", { class: "link", onclick: () => done(post({ op: "drop", id: t.id })) }, T.del), el("span", { class: "grow" }), el("button", { onclick: () => done(post({ op: "send", id: t.id })) }, T.sendOne))];
+  } else {
+    const key = `reply:${t.id}`;
+    const go = (how) => submitBox(key, how, (text, send) => post({ op: "say", id: t.id, text, send }));
+    foot = [el("div", { style: "margin-top:6px" }, box(key, T.reply, 1, go)),
+      el("div", { class: "row", style: "margin-top:4px" },
+        el("button", { class: "link", onclick: () => done(post({ op: "resolve", id: t.id, resolved: !t.resolved })) }, t.resolved ? T.reopen : T.resolve),
+        st === "queued" ? el("button", { class: "link", onclick: () => done(post({ op: "unsend", id: t.id })) }, T.withdraw) : null,
+        el("span", { class: "grow" }), ...boxButtons(go))];
+  }
+  const look = st === "pending" ? " pending" : st === "answered" ? " replied" : "";
+  return el("div", { class: "thread" + (st ? " " + st : "") + (a?.segment === S.cur ? " here" : "") + (t.resolved ? " resolved" : ""), id: `t-${t.id}` },
+    el("div", { class: "head" }, el("span", { class: "n" + look }, t.n), a ? el("a", { href: "#", onclick: (e) => (e.preventDefault(), pick(a.segment, true)) }, a.segment) : null, el("span", {}, kind), a?.version ? el("span", {}, `v ${a.version}`) : null, a?.element ? el("span", {}, a.element.id) : null, editing ? el("span", {}, T.editing) : null, el("span", { class: "grow" }), ...head),
     a?.kind === "line" ? el("div", { class: "diff" }, el("del", {}, a.line.from), el("br"), el("ins", {}, a.line.to)) : null,
     a?.kind === "text" ? el("div", { class: "diff" }, el("del", {}, a.text.from), el("br"), el("ins", {}, a.text.to)) : null,
     a?.kind === "recording" ? el("div", { class: "diff" }, "🎙 ", a.recording.file, a.recording.seconds ? ` · ${a.recording.seconds} s` : "") : null,
-    t.messages.map((m) => el("div", { class: "msg " + m.from }, el("div", { class: "who" }, m.from === "agent" ? "Agent" : "You"), m.text)),
-    el("div", { style: "margin-top:6px" }, reply),
-    el("div", { class: "row", style: "margin-top:4px" }, el("span", { class: "grow" }),
-      el("button", { onclick: () => api(`/api/comments?id=${S.id}`, { op: "resolve", id: t.id, resolved: !t.resolved }).then(loadComments) }, t.resolved ? T.reopen : T.resolve),
-      !t.resolved && !t.sent && last.from === "user" ? el("button", { onclick: () => api(`/api/comments?id=${S.id}`, { op: "send", id: t.id }).then(loadComments) }, T.send) : null,
-      el("button", { class: "primary", onclick: () => say(true) }, T.send)));
+    (editing ? t.messages.slice(0, -1) : t.messages).map((m) => el("div", { class: "msg " + m.from }, el("div", { class: "who" }, m.from === "agent" ? "Agent" : "You"), m.text)),
+    ...foot);
 }
 
 function renderSide() {
   if (!R.side) return;
-  const whole = el("textarea", { rows: 2, placeholder: T.whole });
-  const sendWhole = async (send) => {
-    if (!whole.value.trim()) return;
-    await api(`/api/comments?id=${S.id}`, { op: "new", send, text: whole.value, anchor: { segment: S.cur, frame: S.frame, kind: "segment", version: viewing() } });
-    loadComments();
-  };
+  // What is being typed keeps its place when the panel is drawn again.
+  const focused = R.side.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const caret = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  const goWhole = (how) => submitBox("whole", how, (text, send) => post({ op: "new", send, text, anchor: { segment: S.cur, frame: S.frame, kind: "segment", version: viewing() } }));
   const open = S.threads.filter((t) => !t.resolved);
-  const here = open.filter((t) => t.anchor?.segment === S.cur);
-  const rest = open.filter((t) => t.anchor?.segment !== S.cur).reverse();
+  const pending = open.filter((t) => stateOf(t) === "pending").sort(byQueue);
+  const queued = open.filter((t) => stateOf(t) === "queued").sort(byQueue);
+  // Sent: this segment's first, then the latest talk first.
+  const here = (t) => (t.anchor?.segment === S.cur ? 1 : 0);
+  const sent = open.filter((t) => ["taken", "answered"].includes(stateOf(t))).sort((a, b) => here(b) - here(a) || cmp(lastOf(b)?.at ?? "", lastOf(a)?.at ?? "") || b.n - a.n);
   const done = S.threads.filter((t) => t.resolved).slice(-5).reverse();
+  // The queue in the order it goes out; those sent together in one box.
+  const queue = [];
+  for (let i = 0; i < queued.length; ) {
+    const batch = queued[i].batch;
+    let j = i + 1;
+    while (batch && j < queued.length && queued[j].batch === batch) j++;
+    const group = queued.slice(i, j);
+    if (batch && group.length > 1) {
+      const back = async () => {
+        for (const t of group) await post({ op: "unsend", id: t.id }).catch(() => {});
+        loadComments();
+      };
+      queue.push(el("div", { class: "batch" }, el("div", { class: "batch-head" }, el("span", {}, T.together(group.length, hhmm(group[0].sent))), el("span", { class: "grow" }), el("button", { class: "link", onclick: back }, T.withdrawAll)), group.map(threadView)));
+    } else queue.push(...group.map(threadView));
+    i = j;
+  }
+  const sec = (title, n, hint) => el("div", { class: "sec" }, el("b", {}, title), el("span", { class: "n" }, n), hint ? el("span", {}, `· ${hint}`) : null);
   R.side.replaceChildren(
-    ...[el("div", { class: "listen" + (S.listening ? " on" : "") }, S.listening ? `● ${T.listening}` : `○ ${T.notListening}`),
-    el("div", { style: "margin:8px 0 14px" }, whole, el("div", { class: "row", style: "margin-top:4px" }, el("span", { class: "grow" }), el("button", { onclick: () => sendWhole(false) }, T.addNote), el("button", { class: "primary", onclick: () => sendWhole(true) }, T.send))),
-    here.length ? el("h2", {}, `${T.here} · ${S.cur}`) : null, here.map(threadView),
-    rest.length ? el("h2", {}, T.others) : null, rest.map(threadView),
+    ...[el("div", { class: "agent-line" + (S.listening ? " on" : "") }, el("span", { class: "dot", "aria-hidden": "true" }), el("span", {}, S.listening ? T.listening : T.notListening)),
+    el("div", { style: "margin:8px 0 14px" }, box("whole", T.whole, 2, goWhole), el("div", { class: "row", style: "margin-top:4px" }, el("span", { class: "grow" }), ...boxButtons(goWhole))),
+    pending.length ? [sec(T.stPending, pending.length, T.pendingHint(KEY.all)), pending.map(threadView)] : null,
+    queued.length ? [sec(T.stQueued, queued.length, T.queuedHint), queue] : null,
+    sent.length ? [sec(T.secSent, sent.length), sent.map(threadView)] : null,
     !open.length ? el("p", { class: "dim small" }, T.noComments) : null,
     done.map(threadView),
-  ].flat().filter(Boolean));
+  ].flat(2).filter(Boolean));
+  if (focused) {
+    const again = R.side.querySelector(`textarea[data-key="${CSS.escape(focused)}"]`);
+    if (again) {
+      again.focus();
+      again.setSelectionRange(caret[0], caret[1]);
+    }
+  }
 }
 
 // ---- keys ----
 
 function onKey(e) {
+  // Send all, from anywhere (a comment box sends its own words first, and does not get here).
+  if (keyAction(e) === "all") {
+    e.preventDefault();
+    return void sendAll();
+  }
   const typing = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName ?? "");
   if (typing) {
     if (e.key === "Escape") document.activeElement.blur();

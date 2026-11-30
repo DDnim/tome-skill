@@ -16,7 +16,7 @@ const tmp = (name) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name
 // Its notes go to a folder of the test's own (the commands it runs get it too).
 const home = (process.env.TOME_VIDEO_HOME = tmp("tome-video-home-"));
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-video/scripts/video.mjs");
-const { CONFIG, handle, readConfig, spot } = await import(script);
+const { CONFIG, handle, readConfig, spot, threadState } = await import(script);
 
 // One server of the test's own, on a free port: `open` and `comments --wait` find
 // it and use it, so they start none of their own.
@@ -466,13 +466,13 @@ test("comments: some kinds need no words", async () => {
   assert.equal(await words({ kind: "recording", recording: { file: "r.wav" } }), "用我录的这条（r.wav）替换这段的配音");
 });
 
-test("comments: sending one takes the project's notes with it (sendNotes)", async () => {
+test("comments: one sent alone goes alone; Send all sends the pending ones together", async () => {
   const a = await opened();
   const b = await opened();
   const add = async (p, text, send) => json(await p.post("/api/comments", { op: "new", anchor: null, text, send })).thread;
   const texts = (got) => [got.thread, ...got.also].map((t) => t.messages.at(-1).text);
 
-  // By a new comment sent. A resolved note and one the agent answered last stay; so do another project's.
+  // Kept pending; a resolved one and one the agent answered last are not pending; nor is another project's.
   await add(a, "note one");
   await add(a, "note two");
   const resolved = await add(a, "resolved note");
@@ -481,34 +481,121 @@ test("comments: sending one takes the project's notes with it (sendNotes)", asyn
   await cli("comment-reply", answered.id, "answer");
   await add(b, "the other project's note");
   assert.deepEqual(await a.take(1), { thread: null });
+
+  // Sent alone: a new comment, more words on a thread, a thread sent, a kind the page sends at once.
   await add(a, "now send", true);
-  assert.deepEqual(texts(await a.take()), ["note one", "note two", "now send"]);
+  assert.deepEqual(texts(await a.take()), ["now send"]);
+  const talk = await add(a, "talk");
+  await a.post("/api/comments", { op: "say", id: talk.id, text: "more", send: true });
+  assert.deepEqual(texts(await a.take()), ["more"]);
+  const one = await add(a, "to send");
+  await a.post("/api/comments", { op: "send", id: one.id });
+  assert.deepEqual(texts(await a.take()), ["to send"]);
+  await a.post("/api/comments", { op: "new", anchor: { segment: "S01", kind: "version" }, text: "", send: true });
+  assert.deepEqual(texts(await a.take()), ["再做一个版本"]);
+
+  // Send all: the pending ones of that project, as one batch, in the order written.
+  const all = json(await a.post("/api/comments", { op: "send-all" }));
+  assert.deepEqual(all.threads.map((t) => t.messages.at(-1).text), ["note one", "note two"]);
+  const got = await a.take();
+  assert.deepEqual(texts(got), ["note one", "note two"]);
+  assert.deepEqual([got.thread, ...got.also].map((t) => t.batch), [all.batch, all.batch]);
   assert.deepEqual((await a.threads()).filter((t) => !t.sent).map((t) => t.id), [resolved.id, answered.id]);
   assert.deepEqual(await b.take(1), { thread: null });
-
-  // By more words sent on a thread, and by sending a thread.
-  const first = await add(a, "talk");
-  await add(a, "note three");
-  await a.post("/api/comments", { op: "say", id: first.id, text: "more", send: true });
-  assert.deepEqual(texts(await a.take()), ["more", "note three"]);
-  const second = await add(a, "to send");
-  await add(a, "note four");
-  await a.post("/api/comments", { op: "send", id: second.id });
-  assert.deepEqual(texts(await a.take()), ["to send", "note four"]);
+  assert.deepEqual((await b.threads()).map((t) => t.sent), [null]);
 });
 
-test("comments --wait prints {…thread, also, next}", async () => {
+test("review: pending ones change, go together, queue in order, and come back", async () => {
   const p = await opened();
+  const post = (body) => p.post("/api/comments", body);
+  const said = (x) => x.messages.at(-1).text;
+  const mk = async (text, send = false) => json(await post({ op: "new", anchor: null, text, send })).thread;
+
+  // Kept pending: changed, deleted; only a pending one can be.
+  const p1 = await mk("first");
+  const p2 = await mk("second, to delete");
+  const p3 = await mk("third");
+  assert.equal(threadState(p1), "pending");
+  assert.equal(json(await post({ op: "edit", id: p1.id, text: " first, changed " })).thread.messages[0].text, "first, changed");
+  assert.equal(json(await post({ op: "drop", id: p2.id })).thread, null);
+  assert.deepEqual((await p.threads()).map(said), ["first, changed", "third"]);
+  assert.equal((await post({ op: "edit", id: p1.id, text: "" })).status, 400);
+
+  // A single one sent before them; then all pending go together, one batch, in the order written.
+  const single = await mk("alone, first in line", true);
+  assert.equal((await post({ op: "edit", id: single.id, text: "x" })).status, 400);
+  assert.equal((await post({ op: "drop", id: single.id })).status, 400);
+  const all = json(await post({ op: "send-all" }));
+  assert.deepEqual(all.threads.map(said), ["first, changed", "third"]);
+  assert.match(all.batch, /^[0-9a-f]{8}$/);
+  assert.deepEqual((await p.threads()).filter((x) => x.id !== single.id).map((x) => [threadState(x), x.batch]), [["queued", all.batch], ["queued", all.batch]]);
+  assert.deepEqual(json(await post({ op: "send-all" })), { threads: [], batch: null });
+
+  // One of the batch withdrawn goes back to pending, alone; sent again it is no longer in the batch.
+  assert.equal(threadState(json(await post({ op: "unsend", id: p3.id })).thread), "pending");
+  assert.equal((await p.threads()).find((x) => x.id === p3.id).batch, null);
+  assert.equal((await post({ op: "unsend", id: p3.id })).status, 400);
+  await post({ op: "send", id: p3.id });
+  assert.equal((await post({ op: "send", id: p3.id })).status, 400);
+
+  // An agent comes back: everything queued, in the order sent; each says what it is.
+  const got = await p.take();
+  const list = [got.thread, ...got.also];
+  assert.deepEqual(list.map(said), ["alone, first in line", "first, changed", "third"]);
+  assert.deepEqual(list.map((x) => x.batch), [null, all.batch, null]);
+  assert.deepEqual(list.map((x) => x.state), ["taken", "taken", "taken"]);
+  assert.deepEqual(Object.keys(got.thread), ["id", "n", "project", "kind", "segment", "frame", "rect", "element", "line", "text", "recording", "still", "layout", "version", "versions", "howto", "messages", "state", "sent", "batch", "resolved"]);
+  assert.deepEqual(await p.take(1), { thread: null });
+  assert.equal((await post({ op: "unsend", id: p1.id })).status, 400);
+
+  // Answered; a reply kept pending, then deleted: the thread is answered again. One the agent answered is not taken again.
+  await cli("comment-reply", p1.id, "changed it");
+  const of = async (id) => (await p.threads()).find((x) => x.id === id);
+  assert.equal(threadState(await of(p1.id)), "answered");
+  await post({ op: "say", id: p1.id, text: "and the title too" });
+  assert.equal(threadState(await of(p1.id)), "pending");
+  assert.equal(json(await post({ op: "drop", id: p1.id })).thread.messages.length, 2);
+  assert.equal(threadState(await of(p1.id)), "answered");
+  const queued = await mk("answered before it was taken", true);
+  await cli("comment-reply", queued.id, "answered from the list");
+  assert.deepEqual(await p.take(1), { thread: null });
+  assert.deepEqual(json(await post({ op: "send-all" })).threads, []);
+});
+
+test("comments --wait prints {…thread, also, next}: everything queued, in the order sent", async () => {
+  const p = await opened();
+  // Sent while no agent waits: they queue (one alone, then two together).
+  await p.post("/api/comments", { op: "new", anchor: null, text: "alone", send: true });
+  await p.post("/api/comments", { op: "new", anchor: null, text: "a note" });
+  await p.post("/api/comments", { op: "new", anchor: { segment: "S02", kind: "segment" }, text: "go" });
+  const { batch } = json(await p.post("/api/comments", { op: "send-all" }));
+  const got = await cli("comments", p.root, "--wait");
+  assert.deepEqual([got.messages[0].text, got.state, got.batch, got.also.map((t) => [t.messages[0].text, t.segment?.id ?? null, t.batch])], ["alone", "taken", null, [["a note", null, batch], ["go", "S02", batch]]]);
+  assert.equal(got.project, p.root);
+  assert.ok(got.next.endsWith(`comments ${JSON.stringify(p.root)} --wait`));
+
+  // One sent while an agent waits goes to it at once, alone.
   const waiting = cli("comments", p.root, "--wait");
   await until(async () => {
     const res = await fetch(`${state.url}api/comments?id=${p.id}`);
     return (await res.json()).listening;
   });
-  // Both are there before the one that sends them, so one take gets them together.
-  await p.post("/api/comments", { op: "new", anchor: null, text: "a note" });
-  await p.post("/api/comments", { op: "new", anchor: { segment: "S02", kind: "segment" }, text: "go", send: true });
-  const got = await waiting;
-  assert.deepEqual([got.messages[0].text, got.also.map((t) => [t.messages[0].text, t.segment.id])], ["a note", [["go", "S02"]]]);
-  assert.equal(got.project, p.root);
-  assert.ok(got.next.endsWith(`comments ${JSON.stringify(p.root)} --wait`));
+  await p.post("/api/comments", { op: "new", anchor: null, text: "now" });
+  await p.post("/api/comments", { op: "new", anchor: { segment: "S01", kind: "segment" }, text: "live", send: true });
+  const live = await waiting;
+  assert.deepEqual([live.messages[0].text, live.also], ["live", []]);
+});
+
+test("every word the page says has its 中文 and English", () => {
+  const src = fs.readFileSync(path.join(path.dirname(script), "page/page.js"), "utf8");
+  const zh = src.slice(src.indexOf("const T = ZH"), src.indexOf("\n  : {"));
+  const en = src.slice(src.indexOf("\n  : {"), src.indexOf("\n    };"));
+  // The names in a table: strings dropped first, so a colon in the words is not taken for one.
+  const names = (table) => new Set([...table.replace(/"(?:[^"\\]|\\.)*"|`[^`]*`/g, '""').matchAll(/(?:^|[{,])\s*([a-zA-Z]\w*):/gm)].map((m) => m[1]));
+  const said = new Set([...src.slice(src.indexOf("\n    };")).matchAll(/\bT\.(\w+)/g)].map((m) => m[1]));
+  assert.ok(said.size > 40);
+  for (const [name, table] of [["中文", names(zh)], ["English", names(en)]]) {
+    assert.deepEqual([...said].filter((s) => !table.has(s)), [], `missing in ${name}`);
+    assert.deepEqual([...table].filter((s) => !said.has(s)), [], `unused in ${name}`);
+  }
 });

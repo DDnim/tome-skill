@@ -23,6 +23,12 @@ element are drawn again (an element is one id, so it moves in every segment it i
 you: a changed **line** (the page sends the old and the new line, and you make the voice again), and
 **comments** on a place in the still, on a segment, or on the whole video.
 
+A comment goes out like a pull-request review: **Send** (⌘↵) sends that one alone, **Add to pending** (⌥↵)
+keeps it, and **Send all** (⇧⌘↵, the count in the bar) sends every pending one on that project together, as one
+batch. What is sent while no agent waits stays queued until one does. A pending comment is the user's draft: not
+yours until it is sent. A changed line, a text in the picture, another version and a recording are sent alone
+at once.
+
 A **text in the picture** is changed by double-clicking it on the still: when the project's code has that exact
 text in one place, the page writes it there itself and the stills are drawn again; otherwise it comes to you as a
 `text` thread. Double-clicking the subtitle takes the user to the line instead (a line needs its voice made again).
@@ -139,14 +145,20 @@ component, not at module level. A working set is in the chinese-explainer-video 
     it; do not rewrite the line or check the words unless asked), draw the stills again, reply with its length
     against the old one.
   - `segment`: about the segment as a whole; with no segment, about the whole video.
-  Also `still`, `layout` (the file), `howto`, `messages`.
+  Also `still`, `layout` (the file), `howto`, `messages`, `state` and `batch`. `state`: `pending` (kept by the
+  user, not sent: leave it), `queued` (sent, no agent has taken it yet), `taken` (an agent got it), `answered`
+  (you spoke last). `batch`: the same id on the threads sent together; null for one sent alone.
 - `comment-reply <id> "<text>"` (or `-` for stdin): your answer, shown on the page at once. Reply after the change
   is made and looked at, in a sentence or two: what changed, the check's numbers when there are any. `--resolve`
   closes it too; otherwise the user resolves it.
 - `comment-resolve <id>` (`--reopen`).
-- Live: run `comments "<project>" --wait` as a background command. It prints a thread when the user sends one
-  and ends; `also` holds others sent with it. Handle each, reply, then start the wait again (its `next`). While a
-  wait runs the page shows that the agent is listening.
+- Live: run `comments "<project>" --wait` as a background command. While it waits the page shows the agent
+  listening; when the user sends, it prints everything sent that no agent has taken yet, in the order sent, and
+  ends: the first thread, and `also` the rest. Threads that share a `batch` were sent together as one review:
+  read the whole batch before you change anything (one may change what another means), then make the changes
+  and reply to each, in order. Then start the wait again (its `next`). No background commands? What the user
+  sends then stays queued, and you read it with `comments` (`state: "queued"`) when asked or before you change
+  the project.
 
 Making a voice again takes minutes: start it detached when the project says so, reply "making the voice" in the
 thread at once, start the wait again, and reply again when it is done and checked.
