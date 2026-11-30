@@ -110,3 +110,5 @@ kbd { font-size: 11px; opacity: 0.6; margin-left: 4px; }
 .rechold { padding: 8px 18px; font-size: 14px; user-select: none; touch-action: none; }
 .rechold.live { background: var(--bad); border-color: var(--bad); color: #fff; }
 .rec .err { color: var(--bad); }
+.recrow.trimming { background: var(--sel-wash); border-radius: 6px; padding: 6px; margin: 0 -6px; }
+.recrow canvas.trim { cursor: ew-resize; height: 72px; touch-action: none; }

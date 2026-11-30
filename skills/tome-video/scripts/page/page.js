@@ -22,7 +22,11 @@ const T = ZH
       rec: "录音", recHold: "按住录音", recRelease: "松开结束", recHint: "按住按钮（或按住 R）念这一句，松开就存下来。几条波形用同一把时间尺：竖线是每一秒，点波形从那里听。",
       recNow: "现在的配音", recTake: "录音", recNew: "正在录…", recUse: "用这条替换配音", recUsed: "已发给 Agent", recDrop: "删掉", recSaving: "保存中…",
       recSaved: (s) => `存好了，${s} 秒`, recSilent: "没录到声音（太小声或太短）", recNoMic: "打不开麦克风：", recMicWait: "正在打开麦克风…",
-      recSentMsg: "已发给 Agent：用这条录音替换配音", kindRecording: "换成录音", recDiff: (d) => (Math.abs(d) < 0.05 ? "和现在差不多长" : d > 0 ? `比现在长 ${d.toFixed(1)} 秒` : `比现在短 ${(-d).toFixed(1)} 秒`),
+      recSentMsg: "已发给 Agent：用这条录音替换配音", kindRecording: "换成录音", around: "连着前后听", aroundTip: "从上一段听到下一段（中间是这一条），段与段之间的停顿和成片一样", aroundNow: (names) => `连播：${names}`, aroundThis: "这一段",
+      recTrim: "✂ 剪切", recTrimSave: "保存剪切", recTrimCancel: "取消", recTrimAll: "全部留下",
+      recTrimHint: "拖两条竖线定开头和结尾，或在波形上点一下，近的那条就移过去。灰色的部分会剪掉（原始录音一直留着，可以再改）。▶ 只听留下的部分。",
+      recTrimInfo: (a, b) => `留 ${a.toFixed(2)}–${b.toFixed(2)} 秒 · 共 ${(b - a).toFixed(2)} 秒`, recTrimmed: (s) => `剪好了，${s} 秒`,
+      recDiff: (d) => (Math.abs(d) < 0.05 ? "和现在差不多长" : d > 0 ? `比现在长 ${d.toFixed(1)} 秒` : `比现在短 ${(-d).toFixed(1)} 秒`),
     }
   : {
       projects: "Video projects", none: "No project is open. Ask the agent to run video.mjs open <folder>.", back: "Projects",
@@ -42,7 +46,11 @@ const T = ZH
       rec: "Record", recHold: "Hold to record", recRelease: "Release to stop", recHint: "Hold the button (or hold R), say the line, let go: it is kept. The waveforms share one time scale: a tick every second; click a waveform to listen from there.",
       recNow: "Current voice", recTake: "Take", recNew: "Recording…", recUse: "Use this as the voice", recUsed: "Sent to the agent", recDrop: "Delete", recSaving: "Saving…",
       recSaved: (s) => `Kept, ${s} s`, recSilent: "Nothing heard (too quiet or too short)", recNoMic: "Cannot open the microphone: ", recMicWait: "Opening the microphone…",
-      recSentMsg: "Sent to the agent: use this take as the voice", kindRecording: "Recorded voice", recDiff: (d) => (Math.abs(d) < 0.05 ? "about as long as now" : d > 0 ? `${d.toFixed(1)} s longer than now` : `${(-d).toFixed(1)} s shorter than now`),
+      recSentMsg: "Sent to the agent: use this take as the voice", kindRecording: "Recorded voice", around: "Play with neighbours", aroundTip: "Plays the segment before, this one (or this take) and the one after, with the same pauses as the video", aroundNow: (names) => `Playing: ${names}`, aroundThis: "this segment",
+      recTrim: "✂ Trim", recTrimSave: "Save trim", recTrimCancel: "Cancel", recTrimAll: "Keep all",
+      recTrimHint: "Drag the two lines to set the start and the end, or click the waveform to move the nearer one there. The grey parts are cut (the whole recording stays, so it can be changed again). ▶ plays only the part kept.",
+      recTrimInfo: (a, b) => `keep ${a.toFixed(2)}–${b.toFixed(2)} s · ${(b - a).toFixed(2)} s`, recTrimmed: (s) => `Trimmed, ${s} s`,
+      recDiff: (d) => (Math.abs(d) < 0.05 ? "about as long as now" : d > 0 ? `${d.toFixed(1)} s longer than now` : `${(-d).toFixed(1)} s shorter than now`),
     };
 
 const root = document.getElementById("root");
@@ -226,6 +234,7 @@ function renderSegs() {
 
 function pick(id, scroll = false) {
   if (S.play) return seekPlay(segById(id).start);
+  stopAround();
   S.view = null;
   S.cur = id;
   S.frame = segById(id).frame;
@@ -533,6 +542,7 @@ function renderUnder() {
     versionsRow(seg),
     el("div", { class: "row" },
       audio ? el("button", { onclick: () => (audio.paused ? audio.play() : (audio.pause(), (audio.currentTime = 0))) }, "▶ ", T.play, el("kbd", {}, "Space")) : null, audio,
+      audio ? el("button", { title: T.aroundTip, onclick: () => playAround(seg) }, "⇆ ", T.around, el("kbd", {}, "L")) : null,
       S.p.video ? el("button", { onclick: () => startPlay("video", seg.start, seg) }, T.inVideo) : null,
       el("button", { class: S.rec.on ? "on" : null, onclick: () => recEnable(!S.rec.on) }, "🎙 ", T.rec),
       el("span", { class: "small dim" }, T.drag)),
@@ -588,6 +598,7 @@ function renderUnder() {
 
 // ---- my own voice: hold to record; the takes' waveforms under the current voice, on one time scale ----
 
+S.trim = null; // {seg, take, a, b}: the take whose start and end are being set, in seconds of the whole recording
 S.rec = { on: false, ctx: null, stream: null, node: null, pre: [], preLen: 0, chunks: null, len: 0, seg: null, saving: false, msg: "" };
 const waves = new Map(); // url → Promise<{data, sr, dur} | null>
 function waveOf(url) {
@@ -638,7 +649,10 @@ function renderRec(seg = segById(S.cur)) {
   const rows = [];
   rows.push({ key: "now", label: T.recNow, url: seg.audio ? fileUrl(seg.audio, S.p.audio[seg.id]) : null, color: cssVar("--sel") });
   if (r.chunks && r.seg === seg.id) rows.push({ key: "live", label: T.recNew, live: true, color: cssVar("--bad") });
-  takes.forEach((t, i) => rows.push({ key: t.id, label: `${T.recTake} ${takes.length - i}`, url: fileUrl(t.file, t.v), color: cssVar("--accent"), take: t }));
+  takes.forEach((t, i) => {
+    const trimming = S.trim?.seg === seg.id && S.trim.take === t.id;
+    rows.push({ key: t.id, label: `${T.recTake} ${takes.length - i}`, url: trimming && t.full ? fileUrl(t.full.file, t.full.v) : fileUrl(t.file, t.v), color: cssVar("--accent"), take: t, trim: trimming });
+  });
   R.recRows = rows;
   const hold = el("button", { class: "rechold" + (r.chunks ? " live" : ""), disabled: !r.ctx || r.saving }, r.chunks ? `● ${T.recRelease}` : `● ${T.recHold}`, el("kbd", {}, "R"));
   hold.addEventListener("pointerdown", (e) => {
@@ -654,8 +668,9 @@ function renderRec(seg = segById(S.cur)) {
       row.canvas = el("canvas", { title: row.live ? null : "▶" });
       row.info = el("div", { class: "small dim" });
       const t = row.take;
-      const acts = row.live ? [] : [el("button", { onclick: () => playRow(row) }, "▶")];
-      if (t) acts.push(t.sent ? el("span", { class: "small dim" }, T.recUsed) : el("button", { class: "primary", onclick: () => useTake(seg, t) }, T.recUse), el("button", { onclick: () => dropTake(seg, t) }, T.recDrop));
+      if (row.trim) return trimRow(seg, row);
+      const acts = row.live ? [] : [el("button", { onclick: () => playRow(row) }, "▶"), el("button", { title: T.aroundTip, onclick: () => playAround(seg, t ? row.url : null, row.label) }, "⇆")];
+      if (t) acts.push(t.sent ? el("span", { class: "small dim" }, T.recUsed) : el("button", { class: "primary", onclick: () => useTake(seg, t) }, T.recUse), el("button", { title: T.recTrim, onclick: () => startTrim(seg, t) }, "✂"), el("button", { onclick: () => dropTake(seg, t) }, T.recDrop));
       row.canvas.addEventListener("click", (e) => {
         if (row.live || !row.wave) return;
         const b = row.canvas.getBoundingClientRect();
@@ -676,9 +691,13 @@ function renderRec(seg = segById(S.cur)) {
 function drawRows(liveWave = null) {
   const rows = R.recRows ?? [];
   const now = rows[0]?.wave?.dur ?? 0;
-  const span = Math.max(1, Math.ceil(Math.max(...rows.map((row) => (row.live ? liveWave?.dur ?? 0 : row.wave?.dur ?? 0))) * 2) / 2);
+  const span = Math.max(1, Math.ceil(Math.max(...rows.map((row) => (row.trim ? 0 : row.live ? liveWave?.dur ?? 0 : row.wave?.dur ?? 0))) * 2) / 2);
   R.recSpan = span;
   for (const row of rows) {
+    if (row.trim) {
+      drawTrim(row);
+      continue;
+    }
     const w = row.live ? liveWave : row.wave;
     drawWave(row.canvas, w, span, row.color, playing?.row === row ? playing.audio.currentTime : null);
     if (w) row.info.textContent = `${w.dur.toFixed(2)} s` + (row.key !== "now" && now ? ` · ${T.recDiff(w.dur - now)}` : "");
@@ -686,8 +705,8 @@ function drawRows(liveWave = null) {
 }
 
 let playing = null; // {audio, row}
-function playRow(row, from = 0) {
-  const again = playing?.row === row && from === 0;
+function playRow(row, from = 0, until = null) {
+  const again = playing?.row === row && (from === 0 || row.trim);
   if (playing) {
     playing.audio.pause();
     playing = null;
@@ -700,10 +719,144 @@ function playRow(row, from = 0) {
   a.addEventListener("ended", () => playing?.audio === a && ((playing = null), drawRows()));
   const tick = () => {
     if (playing?.audio !== a || !row.canvas.isConnected) return;
-    drawWave(row.canvas, row.wave, R.recSpan, row.color, a.currentTime);
+    if (until !== null && a.currentTime >= until) {
+      a.pause();
+      playing = null;
+      return drawRows();
+    }
+    row.trim ? drawTrim(row) : drawWave(row.canvas, row.wave, R.recSpan, row.color, a.currentTime);
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
+}
+
+// ---- the segment with its neighbours: the one before, this one (its voice or a take), the one after ----
+
+let chain = null; // {audio, timer, stopped}
+function stopAround() {
+  if (!chain) return false;
+  chain.stopped = true;
+  chain.audio?.pause();
+  clearTimeout(chain.timer);
+  chain.done?.();
+  chain = null;
+  return true;
+}
+
+/** `url`: what to play for this segment (a take); null: its voice. Pressed again while playing: stops. */
+async function playAround(seg, url = null, label = null) {
+  if (stopAround()) return;
+  if (playing) playRow(playing.row);
+  R.audio?.pause();
+  const i = S.p.segments.indexOf(seg);
+  const voice = (s) => (s?.audio ? fileUrl(s.audio, S.p.audio[s.id]) : null);
+  // The pause after a segment in the video: its length less its voice's.
+  const pause = async (s) => {
+    const w = voice(s) ? await waveOf(voice(s)) : null;
+    return w ? Math.max(0, (s.end - s.start) / S.p.fps - w.dur) : 0;
+  };
+  const prev = S.p.segments[i - 1];
+  const next = S.p.segments[i + 1];
+  const steps = [];
+  if (voice(prev)) steps.push({ url: voice(prev), after: await pause(prev), name: prev.id });
+  steps.push({ url: url ?? voice(seg), after: await pause(seg), name: label ?? T.aroundThis });
+  if (voice(next)) steps.push({ url: voice(next), after: 0, name: next.id });
+  const me = (chain = { audio: null, timer: null, stopped: false });
+  say(T.aroundNow(steps.map((x) => x.name).join(" → ")));
+  for (const st of steps) {
+    if (me.stopped || !st.url) continue;
+    await new Promise((done) => {
+      me.done = done;
+      me.audio = new Audio(st.url);
+      me.audio.addEventListener("ended", done, { once: true });
+      me.audio.addEventListener("error", done, { once: true });
+      me.audio.play().catch(done);
+    });
+    if (me.stopped) return;
+    await new Promise((done) => ((me.done = done), (me.timer = setTimeout(done, st.after * 1000))));
+  }
+  if (chain === me) chain = null;
+}
+
+// ---- trimming a take: two lines on the whole recording, the grey parts cut ----
+
+function startTrim(seg, t) {
+  if (playing) playRow(playing.row);
+  const dur = t.full ? null : t.seconds;
+  S.trim = { seg: seg.id, take: t.id, a: t.trim?.[0] ?? 0, b: t.trim?.[1] ?? dur ?? 0 };
+  renderRec(seg);
+}
+
+function trimRow(seg, row) {
+  const tr = S.trim;
+  const c = row.canvas;
+  c.classList.add("trim");
+  let drag = null;
+  const at = (e) => {
+    const b = c.getBoundingClientRect();
+    return Math.max(0, Math.min(row.wave?.dur ?? 0, ((e.clientX - b.left) / b.width) * (row.wave?.dur ?? 0)));
+  };
+  c.addEventListener("pointerdown", (e) => {
+    if (!row.wave) return;
+    const x = at(e);
+    drag = Math.abs(x - tr.a) <= Math.abs(x - tr.b) ? "a" : "b";
+    c.setPointerCapture(e.pointerId);
+    move(e);
+  });
+  const move = (e) => {
+    if (!drag) return;
+    const x = at(e);
+    if (drag === "a") tr.a = Math.min(x, tr.b - 0.1);
+    else tr.b = Math.max(x, tr.a + 0.1);
+    tr.a = Math.max(0, tr.a);
+    drawTrim(row);
+  };
+  c.addEventListener("pointermove", move);
+  c.addEventListener("pointerup", () => (drag = null));
+  c.addEventListener("pointercancel", () => (drag = null));
+  const save = async () => {
+    const v = await api(`/api/recording/trim?id=${S.id}`, { segment: seg.id, take: row.take.id, start: tr.a, end: tr.b });
+    S.p.recordings = v.recordings;
+    S.trim = null;
+    const t = v.recordings[seg.id]?.find((x) => x.id === row.take.id);
+    S.rec.msg = t ? T.recTrimmed(t.seconds.toFixed(2)) : "";
+    renderRec(seg);
+  };
+  return el("div", { class: "recrow trimming" },
+    el("div", {}, el("div", {}, row.label, " ✂"), row.info),
+    c,
+    el("div", { class: "row", style: "gap:4px" },
+      el("button", { onclick: () => playRow(row, tr.a, tr.b) }, "▶"),
+      el("button", { class: "primary", onclick: save }, T.recTrimSave),
+      el("button", { onclick: () => ((tr.a = 0), (tr.b = row.wave?.dur ?? tr.b), drawTrim(row)) }, T.recTrimAll),
+      el("button", { onclick: () => ((S.trim = null), renderRec(seg)) }, T.recTrimCancel)),
+    el("div", { class: "small dim", style: "grid-column:1 / -1" }, T.recTrimHint));
+}
+
+/** The whole recording on its own scale, the parts cut greyed, the two lines, and where it is playing. */
+function drawTrim(row) {
+  const tr = S.trim;
+  const w = row.wave;
+  if (!tr || !w) return;
+  if (!tr.b) tr.b = w.dur;
+  tr.b = Math.min(tr.b, w.dur);
+  const c = row.canvas;
+  drawWave(c, w, w.dur, row.color, playing?.row === row ? playing.audio.currentTime : null);
+  const g = c.getContext("2d");
+  const W = c.clientWidth || 600;
+  const H = c.clientHeight || 56;
+  const xa = (tr.a / w.dur) * W;
+  const xb = (tr.b / w.dur) * W;
+  g.fillStyle = "rgba(128,128,128,0.55)";
+  g.fillRect(0, 0, xa, H);
+  g.fillRect(xb, 0, W - xb, H);
+  g.fillStyle = cssVar("--sel");
+  for (const x of [xa, xb]) {
+    g.fillRect(Math.round(x) - 1, 0, 3, H);
+    g.fillRect(Math.round(x) - 5, 0, 11, 6);
+    g.fillRect(Math.round(x) - 5, H - 6, 11, 6);
+  }
+  row.info.textContent = T.recTrimInfo(tr.a, tr.b);
 }
 
 async function recEnable(on) {
@@ -753,6 +906,7 @@ function recStart() {
   const r = S.rec;
   if (!r.ctx || r.chunks || r.saving || S.play) return;
   r.ctx.resume();
+  stopAround();
   if (playing) playRow(playing.row);
   Object.assign(r, { chunks: r.pre, len: r.preLen, pre: [], preLen: 0, seg: S.cur, msg: "" });
   renderRec();
@@ -772,14 +926,15 @@ async function recStop() {
   r.chunks = null;
   const sr = r.ctx.sampleRate;
   const cut = trimSilence(x, sr);
-  if (!cut) {
+  if (!cut || x.length / sr > 290) {
     r.msg = T.recSilent;
     return renderRec();
   }
   Object.assign(r, { saving: true, msg: T.recSaving });
   renderRec();
   try {
-    const res = await fetch(`/api/recording?id=${S.id}&segment=${encodeURIComponent(seg)}`, { method: "POST", headers: { "x-tome-video": "1", "content-type": "audio/wav" }, body: toWav(cut, sr) });
+    // The whole recording goes up; the quiet before and after is cut there, so a trim can take it back.
+    const res = await fetch(`/api/recording?id=${S.id}&segment=${encodeURIComponent(seg)}&start=${cut[0] / sr}&end=${cut[1] / sr}`, { method: "POST", headers: { "x-tome-video": "1", "content-type": "audio/wav" }, body: toWav(x, sr) });
     const v = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(v.detail || `HTTP ${res.status}`);
     S.p.recordings = { ...S.p.recordings, [seg]: [v.take, ...(S.p.recordings?.[seg] ?? []).filter((t) => t.id !== v.take.id)] };
@@ -798,7 +953,7 @@ function joined(chunks, len) {
   return x;
 }
 
-// Cuts the quiet before and after the voice (10 ms windows against the take's own noise floor); null when no voice.
+// Where the voice starts and ends, in samples (10 ms windows against the take's own noise floor); null when no voice.
 function trimSilence(x, sr) {
   const w = Math.round(sr * 0.01);
   const n = Math.floor(x.length / w);
@@ -815,7 +970,7 @@ function trimSilence(x, sr) {
   let b = n - 1;
   while (b > 0 && e[b] <= th) b--;
   if (a < 0 || b - a < 15) return null;
-  return x.slice(Math.max(0, a * w - Math.round(0.06 * sr)), Math.min(x.length, (b + 1) * w + Math.round(0.12 * sr)));
+  return [Math.max(0, a * w - Math.round(0.06 * sr)), Math.min(x.length, (b + 1) * w + Math.round(0.12 * sr))];
 }
 
 function toWav(x, sr) {
@@ -920,6 +1075,7 @@ const playMode = () => (S.p.video && !S.p.video.old ? "video" : "stills");
 /** Plays from `frame`; `only` (a segment): stops at its end. */
 function startPlay(mode, frame, only = null) {
   if (S.play) stopPlay(false);
+  stopAround();
   if (mode === "video" && !S.p.video) mode = "stills";
   setCommenting(false);
   S.sel = null;
@@ -1134,6 +1290,7 @@ function onKey(e) {
   else if (S.play && e.key === " ") togglePlay();
   else if (S.play && e.key === "Escape") stopPlay();
   else if (S.play && (e.key === "c" || e.key === "C")) return;
+  else if ((e.key === "l" || e.key === "L") && !e.metaKey && !e.ctrlKey && segById(S.cur)?.audio) playAround(segById(S.cur));
   else if ((e.key === "r" || e.key === "R") && S.rec.on && !e.metaKey && !e.ctrlKey) {
     if (!e.repeat) recStart();
   }
@@ -1143,7 +1300,10 @@ function onKey(e) {
     const at = list.findIndex((v) => v.id === (viewing() ?? versionsOf(S.cur).chosen));
     showVersion(list[(at + (e.shiftKey ? list.length - 1 : 1)) % list.length].id);
   } else if (e.key === "Enter" && viewing()) R.under.querySelector(".versions button.primary")?.click();
-  else if (e.key === "Escape") {
+  else if (e.key === "Escape" && S.trim) {
+    S.trim = null;
+    renderRec();
+  } else if (e.key === "Escape") {
     setCommenting(false);
     S.sel = null;
     renderStage();

@@ -35,7 +35,13 @@ differs from the segment's goes to you as a `line` thread when chosen. "Make ano
 **Recording** the voice: "🎙 Record" under the still opens the microphone; the user holds the button (or holds R),
 says the line and lets go. The take is kept (quiet before and after cut) and drawn as a waveform under the current
 voice, on one time scale, so lengths and pauses compare at a glance; a click on a waveform plays from there.
-"Use this as the voice" sends you a `recording` thread; a take can also be deleted (put aside, not erased).
+A take can be trimmed (✂): two lines on the whole recording set its start and end; the whole recording is kept,
+so a trim can be changed again (the quiet cut when it was recorded can be taken back too). "Use this as the voice"
+sends you a `recording` thread (trimming a take sent already lets it be sent again); a take can also be deleted
+(put aside, not erased).
+
+**With its neighbours** (⇆, L): plays the segment before, this one (its voice, or a take from the recording panel)
+and the one after, with the pauses the video has between them.
 
 **Play from the start** (P) plays the whole video with the segment list following along: the rendered video when
 it is newer than every change, else each segment's still with its voice (no motion, but every change is in it).
@@ -155,5 +161,6 @@ thread at once, start the wait again, and reply again when it is done and checke
 ## Files this skill touches
 
 In a project: the layout file (moves) and the stills folder (`out/tome-video/`, or `stillsDir`); recorded takes
-are in its `recordings/<segment>/` (`<take>.wav` + `<take>.json`), deleted ones in `recordings/.deleted/`. Its own notes are
+are in its `recordings/<segment>/` (`<take>.wav`, the part kept, + `<take>.json`), each whole recording in
+`recordings-full/<segment>/`, deleted ones in `recordings/.deleted/`. Its own notes are
 in `~/.tome-video/` (`$TOME_VIDEO_HOME` moves it): the opened projects, the running process, the comments.

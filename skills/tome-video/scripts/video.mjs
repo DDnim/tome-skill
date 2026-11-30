@@ -184,6 +184,62 @@ function newest(root, rels, skip) {
   return best;
 }
 
+// ---- WAV (16-bit PCM): read, write, cut ----
+
+function readWav(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 12 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.toString("ascii", 8, 12) !== "WAVE") throw new Fail("Invalid", "not a WAV file");
+  let fmt = null;
+  let data = null;
+  for (let o = 12; o + 8 <= bytes.length; ) {
+    const id = bytes.toString("ascii", o, o + 4);
+    const n = bytes.readUInt32LE(o + 4);
+    const body = bytes.subarray(o + 8, Math.min(bytes.length, o + 8 + n));
+    if (id === "fmt ") fmt = body;
+    else if (id === "data") data = body;
+    o += 8 + n + (n & 1);
+  }
+  if (!fmt || !data || fmt.length < 16 || fmt.readUInt16LE(0) !== 1 || fmt.readUInt16LE(14) !== 16) throw new Fail("Invalid", "not a 16-bit PCM WAV");
+  const channels = fmt.readUInt16LE(2);
+  const rate = fmt.readUInt32LE(4);
+  if (!channels || !rate) throw new Fail("Invalid", "not a 16-bit PCM WAV");
+  return { rate, channels, align: channels * 2, data };
+}
+
+function writeWav({ rate, channels }, data) {
+  const h = Buffer.alloc(44);
+  h.write("RIFF", 0, "ascii");
+  h.writeUInt32LE(36 + data.length, 4);
+  h.write("WAVEfmt ", 8, "ascii");
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(channels, 22);
+  h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * channels * 2, 28);
+  h.writeUInt16LE(channels * 2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write("data", 36, "ascii");
+  h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
+/** The part [start, end) seconds of a WAV (all of it when they are not numbers), with 5 ms fades at the cuts. */
+function cutWav(bytes, start, end) {
+  const w = readWav(bytes);
+  const frames = Math.floor(w.data.length / w.align);
+  const a = num(start) ? Math.max(0, Math.min(frames, Math.round(start * w.rate))) : 0;
+  const b = num(end) ? Math.max(a, Math.min(frames, Math.round(end * w.rate))) : frames;
+  if ((b - a) / w.rate < 0.1) throw new Fail("Invalid", "the part kept is shorter than 0.1 s");
+  const out = Buffer.from(w.data.subarray(a * w.align, b * w.align));
+  const fade = a > 0 || b < frames ? Math.min(Math.round(w.rate * 0.005), (b - a) >> 1) : 0;
+  for (let i = 0; i < fade; i++)
+    for (let c = 0; c < w.channels; c++) {
+      const k = i / fade;
+      if (a > 0) out.writeInt16LE(Math.round(out.readInt16LE((i * w.channels + c) * 2) * k), (i * w.channels + c) * 2);
+      if (b < frames) out.writeInt16LE(Math.round(out.readInt16LE(((b - a - 1 - i) * w.channels + c) * 2) * k), ((b - a - 1 - i) * w.channels + c) * 2);
+    }
+  return { bytes: writeWav(w, out), seconds: Math.round(((b - a) / w.rate) * 1000) / 1000, trim: [Math.round((a / w.rate) * 1000) / 1000, Math.round((b / w.rate) * 1000) / 1000], full: Math.round((frames / w.rate) * 1000) / 1000, rate: w.rate };
+}
+
 /** The stills of one project: {frames: {"<frame>": {file, boxes, at, code, moves, error?}}} in <stillsDir>/index.json. */
 class Project {
   constructor(key) {
@@ -220,6 +276,11 @@ class Project {
     return path.join(this.stillsDir, "recordings");
   }
 
+  /** A take as it was recorded, before any cut (served to the page, so not in a dot folder). */
+  fullFile(segment, take) {
+    return path.join(this.stillsDir, "recordings-full", segment, `${take}.wav`);
+  }
+
   takeDir(segment) {
     if (typeof segment !== "string" || !/^[\w.-]{1,100}$/.test(segment)) throw new Fail("Invalid", "segment");
     return path.join(this.recordingsDir, segment);
@@ -244,30 +305,49 @@ class Project {
       const list = names.map((n) => {
         const id = n.slice(0, -4);
         const meta = readJson(path.join(this.recordingsDir, seg, `${id}.json`)) ?? {};
-        return { id, file: path.relative(this.root, path.join(this.recordingsDir, seg, n)), at: meta.at ?? null, seconds: num(meta.seconds) ? meta.seconds : null, sent: meta.sent ?? null, v: Math.floor(mtime(path.join(this.recordingsDir, seg, n))).toString(36) };
+        const full = this.fullFile(seg, id);
+        return {
+          id, file: path.relative(this.root, path.join(this.recordingsDir, seg, n)), at: meta.at ?? null, seconds: num(meta.seconds) ? meta.seconds : null, sent: meta.sent ?? null,
+          trim: Array.isArray(meta.trim) && meta.trim.length === 2 && meta.trim.every(num) ? meta.trim : null,
+          full: isFile(full) ? { file: path.relative(this.root, full), v: Math.floor(mtime(full)).toString(36) } : null,
+          v: Math.floor(mtime(path.join(this.recordingsDir, seg, n))).toString(36),
+        };
       });
       if (list.length) out[seg] = list.sort((a, b) => (a.id < b.id ? 1 : -1));
     }
     return out;
   }
 
-  /** A recorded WAV for `segment`: checked to be PCM WAV, kept as the next take. */
-  addRecording(segment, bytes) {
+  /** A recorded WAV for `segment` (16-bit PCM, as recorded): kept whole, and its part [start, end) is the next take. */
+  addRecording(segment, bytes, start, end) {
     const dir = this.takeDir(segment);
-    if (!Buffer.isBuffer(bytes) || bytes.length < 44 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.toString("ascii", 8, 12) !== "WAVE") throw new Fail("Invalid", "not a WAV file");
-    const rate = bytes.readUInt32LE(24);
-    const perSec = bytes.readUInt32LE(28);
-    if (bytes.readUInt16LE(20) !== 1 || !rate || !perSec) throw new Fail("Invalid", "not a PCM WAV");
-    const seconds = Math.round(((bytes.length - 44) / perSec) * 1000) / 1000;
+    const cut = cutWav(bytes, start, end);
     const d = new Date();
     const pad = (n) => String(n).padStart(2, "0");
     const id = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
     fs.mkdirSync(dir, { recursive: true });
     let take = id;
     for (let i = 2; fs.existsSync(path.join(dir, `${take}.wav`)); i++) take = `${id}-${i}`;
-    atomicWrite(path.join(dir, `${take}.wav`), bytes);
-    atomicWrite(path.join(dir, `${take}.json`), Buffer.from(JSON.stringify({ at: now(), seconds, rate }, null, 1) + "\n"));
+    fs.mkdirSync(path.dirname(this.fullFile(segment, take)), { recursive: true });
+    atomicWrite(this.fullFile(segment, take), bytes);
+    atomicWrite(path.join(dir, `${take}.wav`), cut.bytes);
+    atomicWrite(path.join(dir, `${take}.json`), Buffer.from(JSON.stringify({ at: now(), seconds: cut.seconds, rate: cut.rate, trim: cut.trim, full: cut.full }, null, 1) + "\n"));
     return this.recordings()[segment].find((t) => t.id === take);
+  }
+
+  /** Cuts a take again from what was recorded: [start, end) seconds of it. A take already sent can be sent again. */
+  trimRecording(segment, take, start, end) {
+    const file = this.takeFile(segment, take);
+    const full = this.fullFile(segment, take);
+    if (!isFile(full)) {
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.copyFileSync(file, full);
+    }
+    const cut = cutWav(fs.readFileSync(full), start, end);
+    atomicWrite(file, cut.bytes);
+    const meta = file.slice(0, -4) + ".json";
+    const { sent, ...old } = readJson(meta) ?? {};
+    atomicWrite(meta, Buffer.from(JSON.stringify({ ...old, seconds: cut.seconds, trim: cut.trim, full: cut.full }, null, 1) + "\n"));
   }
 
   takeFile(segment, take) {
@@ -285,6 +365,8 @@ class Project {
     fs.renameSync(file, path.join(away, path.basename(file)));
     const meta = file.slice(0, -4) + ".json";
     if (isFile(meta)) fs.renameSync(meta, path.join(away, path.basename(meta)));
+    const full = this.fullFile(segment, take);
+    if (isFile(full)) fs.renameSync(full, path.join(away, `${take}.full.wav`));
   }
 
   markRecording(segment, take, thread) {
@@ -953,8 +1035,18 @@ export async function handle(ctx, req) {
     }
     if (route === "POST /api/recording") {
       // The body is the WAV itself; ?segment= says whose voice it is. Kept as a take; nothing else changes.
+      // ?start= &end= (seconds): the part that is the take; the whole recording is kept too, to cut again later.
       const p = projects.get(req.query.get("id") ?? "");
-      return json(200, { take: p.addRecording(req.query.get("segment"), req.body) });
+      const sec = (k) => (req.query.get(k) === null ? null : Number(req.query.get(k)));
+      return json(200, { take: p.addRecording(req.query.get("segment"), req.body, sec("start"), sec("end")) });
+    }
+    if (route === "POST /api/recording/trim") {
+      // {segment, take, start, end}: the take is cut again from what was recorded.
+      const p = projects.get(req.query.get("id") ?? "");
+      const b = body();
+      if (!b || typeof b.segment !== "string" || typeof b.take !== "string" || !num(b.start) || !num(b.end)) return bad("segment, take, start, end");
+      p.trimRecording(b.segment, b.take, b.start, b.end);
+      return json(200, { recordings: p.recordings() });
     }
     if (route === "POST /api/recording/use" || route === "POST /api/recording/drop") {
       // {segment, take, frame}: use → a thread to the agent to make this take the segment's voice; drop → put it aside.
