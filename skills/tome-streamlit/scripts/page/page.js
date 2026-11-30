@@ -26,16 +26,34 @@ const zh = {
   "The app is not running. Ask the agent to open it again.": "应用没在运行。让 agent 再打开一次。",
   "Its last output:": "它最后的输出：",
   "Click a part of the app, or drag over an area. Alt: the block around it. Esc to stop.": "点应用的一部分，或者拖出一块区域。按住 Alt：外面那一块。Esc 退出。",
-  "An agent is listening. Sending one comment sends your notes with it.": "Agent 在等评论。发给它时，之前加的注释会一起发出去。",
-  "No agent is listening. Notes are saved for it to read.": "没有 Agent 在等。注释会存下来，等它来读。",
+  "An agent is listening. What you send goes to it now.": "Agent 在等。发出的评论马上交给它。",
+  "No agent is listening. What you send waits in line, and it takes them in order next time.": "Agent 没在等。发出的评论先排队，它下次来取时按顺序一起拿走。",
+  "Agent listening": "Agent 在等",
+  "Agent not listening": "Agent 没在等",
+  "{n} queued": "排队 {n}",
   "Ask about this app, or say what to change.": "对这个应用提问，或者说要怎么改。",
   "What about this part? Ask, or say what to change.": "这里怎么了？提问，或者说要怎么改。",
-  "Send to Agent": "发给 Agent",
-  "Add note": "添加注释",
-  "Note, not sent": "注释，还没发",
+  "Send": "发送",
+  "Add to pending": "加入待发",
+  "Send all": "全部发送",
+  "Send this one": "单独发送",
+  "Edit": "编辑",
+  "Delete": "删除",
+  "Cancel": "取消",
+  "Save": "保存",
+  "Withdraw": "撤回",
+  "Withdraw all": "全部撤回",
+  "Pending": "待发",
+  "Queued": "排队中",
+  "Agent got it": "Agent 已收到",
+  "Agent replied": "Agent 已回",
+  "Editing": "编辑中",
+  "Sent": "已发",
+  "Sent together: {n} · {time}": "一起发的 {n} 条 · {time}",
+  "only you can see these; {key} sends them together": "只有你看得到，{key} 一起发",
+  "the agent takes them in order next time it checks": "Agent 下次来取时按顺序一起拿走",
   "Reply": "回复",
   "Resolve": "解决",
-  "Sent to Agent": "已发给 Agent",
   "Agent": "Agent",
   "You": "你",
   "Whole app": "整个应用",
@@ -67,16 +85,34 @@ const ja = {
   "The app is not running. Ask the agent to open it again.": "アプリは動いていません。agent にもう一度開いてもらってください。",
   "Its last output:": "最後の出力：",
   "Click a part of the app, or drag over an area. Alt: the block around it. Esc to stop.": "アプリの一部をクリックするか、範囲をドラッグ。Alt：その外側のブロック。Esc でやめる。",
-  "An agent is listening. Sending one comment sends your notes with it.": "Agent がコメントを待っています。送ると、それまでのメモも一緒に送られます。",
-  "No agent is listening. Notes are saved for it to read.": "待っている Agent はいません。メモは保存され、あとで読まれます。",
+  "An agent is listening. What you send goes to it now.": "Agent が待っています。送ったコメントはすぐに届きます。",
+  "No agent is listening. What you send waits in line, and it takes them in order next time.": "待っている Agent はいません。送ったコメントは送信待ちになり、次に来たとき順番にまとめて届きます。",
+  "Agent listening": "Agent 待機中",
+  "Agent not listening": "Agent 不在",
+  "{n} queued": "送信待ち {n}",
   "Ask about this app, or say what to change.": "このアプリについて質問するか、どう変えるかを書く。",
   "What about this part? Ask, or say what to change.": "この部分について質問するか、どう変えるかを書く。",
-  "Send to Agent": "Agent に送る",
-  "Add note": "メモを追加",
-  "Note, not sent": "メモ（未送信）",
+  "Send": "送信",
+  "Add to pending": "保留に追加",
+  "Send all": "まとめて送信",
+  "Send this one": "これだけ送信",
+  "Edit": "編集",
+  "Delete": "削除",
+  "Cancel": "キャンセル",
+  "Save": "保存",
+  "Withdraw": "保留に戻す",
+  "Withdraw all": "すべて保留に戻す",
+  "Pending": "保留中",
+  "Queued": "送信待ち",
+  "Agent got it": "Agent 受信済み",
+  "Agent replied": "Agent 返信済み",
+  "Editing": "編集中",
+  "Sent": "送信済み",
+  "Sent together: {n} · {time}": "まとめて送信 {n} 件 · {time}",
+  "only you can see these; {key} sends them together": "あなたにだけ見えます。{key} でまとめて送信",
+  "the agent takes them in order next time it checks": "次に Agent が見に来たとき、順番にまとめて受け取ります",
   "Reply": "返信",
   "Resolve": "解決",
-  "Sent to Agent": "Agent に送信済み",
   "Agent": "Agent",
   "You": "あなた",
   "Whole app": "アプリ全体",
@@ -132,6 +168,29 @@ const root = document.getElementById("root");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const typing = (e) => e.target.closest?.("input, textarea, select, [contenteditable]");
 const base = (file) => String(file ?? "").split("/").pop();
+
+// ---- what a comment waits for (the same rules as the server's, the same in every tome skill) ----
+
+/** "pending" (kept, not sent), "queued" (sent, no agent took it yet), "taken" (an agent got it), "answered" (the agent spoke last). */
+const lastOf = (x) => x.messages[x.messages.length - 1];
+const stateOf = (x) => (lastOf(x)?.from !== "user" ? "answered" : !x.sent ? "pending" : !x.taken ? "queued" : "taken");
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+/** The order comments go to an agent: as they were sent; those sent together, as they were written. */
+const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a)?.at ?? "", lastOf(b)?.at ?? "") || a.n - b.n;
+const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+/** The keys: send one, keep it pending, send everything pending. */
+const KEY = MAC ? { send: "⌘↵", pend: "⌥↵", all: "⇧⌘↵" } : { send: "Ctrl+↵", pend: "Alt+↵", all: "Ctrl+Shift+↵" };
+/** What a key press in a box asks for: "all", "send", "pend", or null. */
+function keyAction(e) {
+  if (e.key !== "Enter" || e.isComposing) return null;
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey) return "all";
+  if (e.metaKey || e.ctrlKey) return "send";
+  if (e.altKey) return "pend";
+  return null;
+}
+const CLOCK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.3 2.3 4.9-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // ---- the list ----
 
@@ -192,6 +251,8 @@ async function showApp(id) {
         <span class="widths">${WIDTHS.map((w) => `<button data-w="${w.key}" title="${esc(t(w.label))}${w.w ? " · " + w.w : ""}">${esc(t(w.label))}</button>`).join("")}</span>
         <button class="reload">${esc(t("Reload"))}</button>
         <button class="pick">${esc(t("Comment"))}<kbd>C</kbd></button>
+        <span class="agent-pill"></span>
+        <button class="primary sendall" disabled></button>
         <button class="toggle"></button>
       </header>
       <div class="body">
@@ -208,10 +269,13 @@ async function showApp(id) {
   const down = page.querySelector(".down");
   const toggle = page.querySelector(".toggle");
   const pickButton = page.querySelector(".pick");
+  const pill = page.querySelector(".agent-pill");
+  const sendAllButton = page.querySelector(".sendall");
 
-  /** `draft`: the place of the comment being written (null: the whole app); `sources`: a part's line of code, by its path. */
-  const state = { app, width: "full", picking: false, threads: [], listening: false, active: null, draft: null, texts: {}, seen: "", sources: {} };
+  /** `draft`: the place of the comment being written (null: the whole app); `editing`: the pending comment being rewritten; `sources`: a part's line of code, by its path. */
+  const state = { app, width: "full", picking: false, threads: [], listening: false, active: null, draft: null, editing: null, texts: {}, seen: "", sources: {} };
   const openThreads = () => state.threads.filter((x) => !x.resolved);
+  const inState = (st) => openThreads().filter((x) => stateOf(x) === st);
   const toApp = (msg) => frame.contentWindow?.postMessage({ tome: 1, ...msg }, appOrigin);
 
   function load() {
@@ -230,7 +294,13 @@ async function showApp(id) {
     for (const b of page.querySelectorAll(".widths button")) b.classList.toggle("on", b.dataset.w === state.width);
     pickButton.classList.toggle("on", state.picking);
     const n = openThreads().length;
-    toggle.innerHTML = `${esc(t("Comments"))} ${n}${state.listening ? '<em class="listening"></em>' : ""}`;
+    toggle.textContent = `${t("Comments")} ${n}`;
+    const queued = inState("queued").length;
+    pill.className = "agent-pill" + (state.listening ? " on" : queued ? " queued" : "");
+    pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent listening")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent not listening"))}` : esc(t("Agent not listening")));
+    const pending = inState("pending").length;
+    sendAllButton.disabled = pending === 0;
+    sendAllButton.innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span>` + (pending ? `<kbd>${esc(KEY.all)}</kbd>` : "");
   }
 
   function layout() {
@@ -252,7 +322,7 @@ async function showApp(id) {
     const marks = [];
     for (const x of openThreads()) {
       const e = placeOf(x.anchor);
-      if (e?.path) marks.push({ n: x.n, kind: e.kind, path: e.path, on: x.id === state.active });
+      if (e?.path) marks.push({ n: x.n, kind: e.kind, path: e.path, on: x.id === state.active, look: { pending: "pending", answered: "replied" }[stateOf(x)] ?? null });
     }
     const active = state.threads.find((x) => x.id === state.active);
     const spot = placeOf(state.draft) ?? placeOf(active?.anchor);
@@ -322,45 +392,77 @@ async function showApp(id) {
     return `<b>${esc(t("Area"))}</b>${a.elements?.length ? " · " + esc(t("{n} elements", { n: a.elements.length })) : ""}` + (a.elements?.[0] ? `<div>${partHtml(a.elements[0])}</div>` : "");
   }
 
-  const composer = (k, placeholder) => `
-    <div class="composer" data-key="${esc(k)}">
-      <textarea rows="3" placeholder="${esc(placeholder)}">${esc(state.texts[k] ?? "")}</textarea>
-      <div class="actions"><button class="note">${esc(t("Add note"))}</button>${state.listening ? `<button class="primary submit">${esc(t("Send to Agent"))}</button>` : ""}</div>
+  /** A box to write in; what was typed outlives the panel being drawn again. */
+  const composer = (key, placeholder) => `
+    <div class="composer" data-key="${esc(key)}">
+      <textarea rows="3" placeholder="${esc(placeholder)}">${esc(state.texts[key] ?? "")}</textarea>
+      <div class="actions"><button class="pend">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button><button class="primary submit">${esc(t("Send"))} <kbd>${esc(KEY.send)}</kbd></button></div>
     </div>`;
+
+  /** One comment in the panel, as its state shows it. */
+  function card(x) {
+    const st = stateOf(x);
+    const on = x.id === state.active;
+    const editing = st === "pending" && state.editing === x.id;
+    const chip = {
+      pending: `<span class="chip pending">${esc(t("Pending"))}</span>`,
+      queued: `<span class="chip queued">${CLOCK_ICON}${esc(t("Queued"))}</span>`,
+      taken: `<span class="chip got">${CHECK_ICON}${esc(t("Agent got it"))}</span><span class="meta">${esc(clock(x.taken))}</span>`,
+      answered: `<span class="chip replied">${esc(t("Agent replied"))}</span>`,
+    }[st];
+    const right = st === "queued" ? `<button class="link unsend">${esc(t("Withdraw"))}</button>` : st === "pending" ? "" : `<button class="link resolve">${esc(t("Resolve"))}</button>`;
+    const messages = editing ? x.messages.slice(0, -1) : x.messages;
+    return (
+      `<div class="thread ${st}${on ? " on" : ""}" data-thread="${esc(x.id)}">` +
+      `<div class="thread-head"><span class="pin static${{ pending: " pending", answered: " replied" }[st] ?? ""}">${x.n}</span>${chip}` +
+      (x.anchor ? "" : `<span class="dim">${esc(t("Whole app"))}</span>`) +
+      (editing ? `<span class="dim">${esc(t("Editing"))}</span>` : "") +
+      `<span class="right">${right}</span></div>` +
+      (x.anchor ? `<div class="about">${aboutHtml(x.anchor)}</div>` : "") +
+      messages.map((m) => `<div class="message ${esc(m.from)}"><i>${esc(m.from === "agent" ? t("Agent") : t("You"))}</i><div>${esc(m.text)}</div></div>`).join("") +
+      (editing
+        ? `<div class="composer" data-key="edit:${esc(x.id)}"><textarea rows="3">${esc(state.texts["edit:" + x.id] ?? lastOf(x).text)}</textarea>` +
+          `<div class="actions"><button class="cancel">${esc(t("Cancel"))} <kbd>esc</kbd></button><button class="primary save">${esc(t("Save"))} <kbd>${esc(KEY.send)}</kbd></button></div></div>`
+        : st === "pending"
+          ? `<div class="acts"><button class="link edit">${esc(t("Edit"))}</button><button class="link drop-it">${esc(t("Delete"))}</button><span class="grow"></span><button class="small send">${esc(t("Send this one"))}</button></div>`
+          : on
+            ? composer("reply:" + x.id, t("Reply"))
+            : "") +
+      `</div>`
+    );
+  }
 
   function renderPanel() {
     const focused = document.activeElement?.closest?.(".composer")?.dataset.key;
     const caret = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
-    const threads = openThreads();
+    const pending = inState("pending").sort(byQueue);
+    const queued = inState("queued").sort(byQueue);
+    const sent = openThreads()
+      .filter((x) => ["taken", "answered"].includes(stateOf(x)))
+      .sort((a, b) => cmp(lastOf(b)?.at ?? "", lastOf(a)?.at ?? "") || b.n - a.n);
+    // The queue in the order it goes out; those sent together in one box.
+    let queue = "";
+    for (let i = 0; i < queued.length; ) {
+      const batch = queued[i].batch;
+      let j = i + 1;
+      while (batch && j < queued.length && queued[j].batch === batch) j++;
+      const group = queued.slice(i, j);
+      queue += batch && group.length > 1
+        ? `<div class="batch" data-batch="${esc(batch)}"><div class="batch-head"><span>${esc(t("Sent together: {n} · {time}", { n: group.length, time: clock(group[0].sent) }))}</span><span class="grow"></span><button class="link unsend-all">${esc(t("Withdraw all"))}</button></div>${group.map(card).join("")}</div>`
+        : group.map(card).join("");
+      i = j;
+    }
     panel.innerHTML =
-      `<div class="agent${state.listening ? " on" : ""}">${esc(state.listening ? t("An agent is listening. Sending one comment sends your notes with it.") : t("No agent is listening. Notes are saved for it to read."))}</div>` +
+      `<div class="agent-line${state.listening ? " on" : ""}"><span class="dot" aria-hidden="true"></span><span>${esc(state.listening ? t("An agent is listening. What you send goes to it now.") : t("No agent is listening. What you send waits in line, and it takes them in order next time."))}</span></div>` +
       `<div class="new">` +
       (state.draft
         ? `<div class="about">${aboutHtml(state.draft)}<button class="drop" title="${esc(t("Drop this place"))}">×</button></div>` + composer("new", t("What about this part? Ask, or say what to change."))
         : composer("new", t("Ask about this app, or say what to change."))) +
       `</div>` +
-      (threads.length === 0 ? `<p class="dim empty">${esc(t("No comments yet. Press Comment, then click a part of the app."))}</p>` : "") +
-      threads
-        .slice()
-        .reverse()
-        .map((x) => {
-          const last = x.messages[x.messages.length - 1];
-          const mine = last?.from === "user";
-          const on = x.id === state.active;
-          return (
-            `<div class="thread${on ? " on" : ""}" data-thread="${esc(x.id)}">` +
-            `<div class="thread-head"><span class="pin static">${x.n}</span>` +
-            (x.anchor ? "" : `<span class="dim">${esc(t("Whole app"))}</span>`) +
-            (mine ? `<span class="dim">${esc(x.sent ? t("Sent to Agent") : t("Note, not sent"))}</span>` : "") +
-            `<button class="resolve">${esc(t("Resolve"))}</button></div>` +
-            (x.anchor ? `<div class="about">${aboutHtml(x.anchor)}</div>` : "") +
-            x.messages.map((m) => `<div class="message ${esc(m.from)}"><i>${esc(m.from === "agent" ? t("Agent") : t("You"))}</i><div>${esc(m.text)}</div></div>`).join("") +
-            (on && mine && !x.sent && state.listening ? `<div class="actions"><button class="primary send">${esc(t("Send to Agent"))}</button></div>` : "") +
-            (on ? composer("reply:" + x.id, t("Reply")) : "") +
-            `</div>`
-          );
-        })
-        .join("");
+      (openThreads().length === 0 ? `<p class="dim empty">${esc(t("No comments yet. Press Comment, then click a part of the app."))}</p>` : "") +
+      (pending.length ? `<div class="sec"><b>${esc(t("Pending"))}</b><span class="n">${pending.length}</span><span>· ${esc(t("only you can see these; {key} sends them together", { key: KEY.all }))}</span></div>` + pending.map(card).join("") : "") +
+      (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
+      (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map(card).join("") : "");
     if (focused) {
       const again = panel.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
       if (again) {
@@ -375,22 +477,43 @@ async function showApp(id) {
     await loadComments();
   }
 
-  async function submit(k, send) {
-    const text = (state.texts[k] ?? "").trim();
-    if (!text) return;
-    state.texts[k] = "";
+  /** Saves what was written in a box. `how`: "send" (alone, now), "pend" (kept pending), "all" (kept, then everything pending sent together). */
+  async function submit(key, how) {
+    const text = (state.texts[key] ?? "").trim();
+    if (!text) return void (how === "all" && sendAll());
+    state.texts[key] = "";
+    const send = how === "send";
     try {
-      if (k === "new") {
+      if (key === "new") {
         const anchor = state.draft;
         state.draft = null;
         await act({ op: "new", anchor, text, send });
-      } else await act({ op: "say", id: k.slice("reply:".length), text, send });
+      } else await act({ op: "say", id: key.slice("reply:".length), text, send });
+      if (how === "all") await sendAll();
     } catch (e) {
-      state.texts[k] = text;
+      state.texts[key] = text;
       console.error(e);
       renderPanel();
     }
     sendMarks();
+  }
+
+  async function sendAll() {
+    if (inState("pending").length) await act({ op: "send-all" });
+  }
+
+  /** Saves a pending comment's new words. */
+  async function saveEdit(threadId) {
+    const key = "edit:" + threadId;
+    const text = (state.texts[key] ?? "").trim();
+    try {
+      if (text) await act({ op: "edit", id: threadId, text });
+      delete state.texts[key];
+      state.editing = null;
+      renderPanel();
+    } catch (e) {
+      console.error(e);
+    }
   }
 
   function show(threadId) {
@@ -405,26 +528,66 @@ async function showApp(id) {
   }
 
   panel.addEventListener("input", (e) => {
-    const k = e.target.closest(".composer")?.dataset.key;
-    if (k) state.texts[k] = e.target.value;
+    const key = e.target.closest(".composer")?.dataset.key;
+    if (key) state.texts[key] = e.target.value;
   });
   panel.addEventListener("keydown", (e) => {
-    const k = e.target.closest(".composer")?.dataset.key;
-    if (k && e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(k, state.listening);
+    const key = e.target.closest(".composer")?.dataset.key;
+    if (!key) return;
+    if (key.startsWith("edit:")) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        state.editing = null;
+        delete state.texts[key];
+        return void renderPanel();
+      }
+      if (keyAction(e) === "send") {
+        e.preventDefault();
+        saveEdit(key.slice("edit:".length));
+      }
+      return;
+    }
+    const how = keyAction(e);
+    if (!how) return;
+    e.preventDefault();
+    e.stopPropagation();
+    submit(key, how);
   });
   panel.addEventListener("click", (e) => {
     const thread = e.target.closest(".thread")?.dataset.thread;
-    if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, true);
-    if (e.target.closest(".note")) return void submit(e.target.closest(".composer").dataset.key, false);
+    if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
+    if (e.target.closest(".pend")) return void submit(e.target.closest(".composer").dataset.key, "pend");
     if (e.target.closest(".drop")) {
       state.draft = null;
       sendMarks();
       return void renderPanel();
     }
     if (e.target.closest(".resolve")) return void act({ op: "resolve", id: thread }).then(sendMarks);
-    if (e.target.closest(".send")) return void act({ op: "send", id: thread });
+    if (e.target.closest(".send")) return void act({ op: "send", id: thread }).then(sendMarks);
+    if (e.target.closest(".unsend")) return void act({ op: "unsend", id: thread }).then(sendMarks);
+    if (e.target.closest(".unsend-all")) {
+      const batch = e.target.closest(".batch").dataset.batch;
+      return void (async () => {
+        for (const x of inState("queued").filter((y) => y.batch === batch)) await api.comment(id, { op: "unsend", id: x.id }).catch(() => {});
+        await loadComments();
+      })();
+    }
+    if (e.target.closest(".drop-it")) return void act({ op: "drop", id: thread }).then(sendMarks);
+    if (e.target.closest(".edit")) {
+      state.editing = thread;
+      state.texts["edit:" + thread] = lastOf(state.threads.find((x) => x.id === thread)).text;
+      renderPanel();
+      return void panel.querySelector(`.composer[data-key="edit:${CSS.escape(thread)}"] textarea`)?.focus();
+    }
+    if (e.target.closest(".cancel")) {
+      state.editing = null;
+      delete state.texts["edit:" + thread];
+      return void renderPanel();
+    }
+    if (e.target.closest(".save")) return void saveEdit(thread);
     if (thread && thread !== state.active) show(thread);
   });
+  sendAllButton.addEventListener("click", () => sendAll());
 
   // -- the bar's buttons and the keys --
 
@@ -454,6 +617,11 @@ async function showApp(id) {
   });
 
   function key(e) {
+    // Send all, from anywhere on the page but a box (a box sends its own words first).
+    if (keyAction(e) === "all" && !e.target.closest?.(".composer")) {
+      e.preventDefault();
+      return void sendAll();
+    }
     if (typing(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "Escape") {
@@ -483,6 +651,7 @@ async function showApp(id) {
       state.threads = r.threads;
       state.listening = r.listening;
       if (state.active && !openThreads().some((x) => x.id === state.active)) state.active = null;
+      if (state.editing && !inState("pending").some((x) => x.id === state.editing)) state.editing = null;
       sendMarks();
       renderPanel();
       renderBar();

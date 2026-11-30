@@ -175,7 +175,11 @@
       }
       pin.dataset.n = String(m.n);
       pin.textContent = String(m.n);
-      pin.style.background = m.on ? "#b7600f" : "#e0892b";
+      // A pending comment's pin is hollow and dashed; one the agent answered is green.
+      pin.style.background = m.look === "pending" ? "#ffffff" : m.look === "replied" ? (m.on ? "#1f5c41" : "#2f7d5b") : m.on ? "#b7600f" : "#e0892b";
+      pin.style.color = m.look === "pending" ? "#98520e" : "#fff";
+      pin.style.border = m.look === "pending" ? "1.5px dashed #e0892b" : "0";
+      pin.style.lineHeight = m.look === "pending" ? "19px" : "22px";
       const off = r.height === 0 || r.bottom < 0 || r.top > innerHeight;
       pin.style.display = off ? "none" : "block";
       pin.style.left = Math.min(Math.max(r.right - 6, 4), innerWidth - 26) + "px";

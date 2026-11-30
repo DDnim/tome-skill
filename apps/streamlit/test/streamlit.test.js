@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 // Its notes go to a folder of the test's own.
 process.env.TOME_STREAMLIT_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-streamlit-home-")));
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-streamlit/scripts");
-const { Apps, appFolder, cleanAnchor, Comments, handle, pythonCandidates, serve, sourceOf, startApp, stopApp, withProbe } = await import(path.join(scripts, "app.mjs"));
+const { Apps, appFolder, cleanAnchor, Comments, handle, pythonCandidates, serve, sourceOf, startApp, stopApp, threadState, withProbe } = await import(path.join(scripts, "app.mjs"));
 
 const APP = `import streamlit as st
 
@@ -123,13 +123,14 @@ test("comments: saved with the line of the part, sent, taken by a waiting agent,
   const src = json(await handle(ctx, req("GET", `/api/source?id=${app.id}&path=${encodeURIComponent("[0,2,1,0]")}&type=button`)));
   assert.equal(src.source.line, 10);
 
-  // A note is not taken; sending a later one sends it too.
+  // A pending one is not taken; one sent alone goes alone; Send all sends the pending one after it.
   const take = (ms) => handle(ctx, req("POST", `/api/comments/take?id=${app.id}&ms=${ms}`));
   assert.equal(json(await take(0)).thread, null);
   await handle(ctx, req("POST", `/api/comments?id=${app.id}`, { op: "new", anchor: null, text: "and the title", send: true }));
+  await handle(ctx, req("POST", `/api/comments?id=${app.id}`, { op: "send-all" }));
   const got = json(await take(0));
   const all = [got.thread, ...got.also];
-  assert.equal(all.length, 2);
+  assert.deepEqual(all.map((x) => x.messages[0].text), ["and the title", "rename it"]);
   const onButton = all.find((x) => x.id === thread.id);
   assert.deepEqual([onButton.file, onButton.line, onButton.element.source.code], [file, 10, "st.button()"]);
   const whole = all.find((x) => x.id !== thread.id);
@@ -140,6 +141,69 @@ test("comments: saved with the line of the part, sent, taken by a waiting agent,
   comments.say(thread.id, "agent", "renamed", { resolve: true });
   assert.equal(comments.find(thread.id).thread.resolved, true);
   assert.equal(json(await handle(ctx, req("GET", `/api/comments?id=${app.id}`))).threads.find((x) => x.id === thread.id).messages[1].text, "renamed");
+});
+
+test("review: pending ones change, go together, queue in order, and come back", async () => {
+  const dir = appDir();
+  const file = path.join(dir, "app.py");
+  const app = new Apps().put({ id: Apps.idOf(file), file, cwd: dir, title: "r", python: "python3", streamlit: "1", args: [], at: "" });
+  const ctx = { build: "t", proxy: 4811 };
+  const post = (body) => handle(ctx, req("POST", `/api/comments?id=${app.id}`, body));
+  const threads = async () => json(await handle(ctx, req("GET", `/api/comments?id=${app.id}`))).threads;
+  const take = async (ms) => json(await handle(ctx, req("POST", `/api/comments/take?id=${app.id}&ms=${ms}`)));
+  const said = (x) => x.messages.at(-1).text;
+  const mk = async (text, send = false) => json(await post({ op: "new", anchor: null, text, send })).thread;
+
+  // Kept pending: changed, deleted; only a pending one can be.
+  const p1 = await mk("first");
+  const p2 = await mk("second, to delete");
+  const p3 = await mk("third");
+  assert.equal(threadState(p1), "pending");
+  assert.equal(json(await post({ op: "edit", id: p1.id, text: " first, changed " })).thread.messages[0].text, "first, changed");
+  assert.equal(json(await post({ op: "drop", id: p2.id })).thread, null);
+  assert.deepEqual((await threads()).map(said), ["first, changed", "third"]);
+  assert.equal((await post({ op: "edit", id: p1.id, text: "" })).status, 400);
+
+  // A single one sent before them; then all pending go together, one batch, in the order written.
+  const single = await mk("alone, first in line", true);
+  assert.equal((await post({ op: "edit", id: single.id, text: "x" })).status, 400);
+  assert.equal((await post({ op: "drop", id: single.id })).status, 400);
+  const all = json(await post({ op: "send-all" }));
+  assert.deepEqual(all.threads.map(said), ["first, changed", "third"]);
+  assert.match(all.batch, /^[0-9a-f]{8}$/);
+  assert.deepEqual((await threads()).filter((x) => x.id !== single.id).map((x) => [threadState(x), x.batch]), [["queued", all.batch], ["queued", all.batch]]);
+  assert.deepEqual(json(await post({ op: "send-all" })), { threads: [], batch: null });
+
+  // One of the batch withdrawn goes back to pending, alone; sent again it is no longer in the batch.
+  assert.equal(threadState(json(await post({ op: "unsend", id: p3.id })).thread), "pending");
+  assert.equal((await threads()).find((x) => x.id === p3.id).batch, null);
+  assert.equal((await post({ op: "unsend", id: p3.id })).status, 400);
+  await post({ op: "send", id: p3.id });
+  assert.equal((await post({ op: "send", id: p3.id })).status, 400);
+
+  // An agent comes back: everything queued, in the order sent; each says what it is.
+  const got = await take(1000);
+  const list = [got.thread, ...got.also];
+  assert.deepEqual(list.map(said), ["alone, first in line", "first, changed", "third"]);
+  assert.deepEqual(list.map((x) => x.batch), [null, all.batch, null]);
+  assert.deepEqual(list.map((x) => x.state), ["taken", "taken", "taken"]);
+  assert.deepEqual(Object.keys(got.thread), ["id", "n", "app", "cwd", "file", "line", "element", "elements", "rect", "width", "messages", "state", "sent", "batch", "resolved"]);
+  assert.equal((await take(1)).thread, null);
+  assert.equal((await post({ op: "unsend", id: p1.id })).status, 400);
+
+  // Answered; a reply kept pending, then deleted: the thread is answered again. One the agent answered is not taken again.
+  const comments = new Comments();
+  comments.say(p1.id, "agent", "changed it");
+  const first = async () => (await threads()).find((x) => x.id === p1.id);
+  assert.equal(threadState(await first()), "answered");
+  await post({ op: "say", id: p1.id, text: "and the title too" });
+  assert.equal(threadState(await first()), "pending");
+  assert.equal(json(await post({ op: "drop", id: p1.id })).thread.messages.length, 2);
+  assert.equal(threadState(await first()), "answered");
+  const queued = await mk("answered before it was taken", true);
+  comments.say(queued.id, "agent", "answered from the list");
+  assert.equal((await take(1)).thread, null);
+  assert.deepEqual(json(await post({ op: "send-all" })).threads, []);
 });
 
 test("every word the page says has its 中文 and 日本語", () => {
