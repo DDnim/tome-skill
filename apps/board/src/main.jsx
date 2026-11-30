@@ -21,7 +21,7 @@ import {
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import { api, boardUrl } from "./api.js";
-import { Comments, selectionDraft, useComments } from "./comments.jsx";
+import { Comments, KEY, inState, selectionDraft, useComments } from "./comments.jsx";
 import { emptyText, parseFile, sceneSignature, sceneToSave, serializeFile } from "./format.js";
 import { excalidrawLang, t } from "./i18n.js";
 import { Library } from "./library.jsx";
@@ -239,6 +239,8 @@ function Board({ name, file }) {
     setCommentUi((u) => (draft ? { ...u, open: true, picking: false, draft, active: null } : { ...u, picking: !u.picking, draft: null }));
   };
   const openComments = comments.threads.filter((x) => !x.resolved).length;
+  const pendingCount = inState(comments.threads, "pending").length;
+  const queuedCount = inState(comments.threads, "queued").length;
 
   const copy = (text) => navigator.clipboard?.writeText(text).then(() => setStatus((s) => ({ ...s, note: t("Copied") })), () => {});
   useEffect(() => {
@@ -294,9 +296,16 @@ function Board({ name, file }) {
             {changed.length > 0 && (
               <button onClick={() => setChanged([])} title={t("Clear")}>{t("{n} changed from outside", { n: changed.length })} ×</button>
             )}
+            <div className={"board-agent" + (comments.listening ? " on" : queuedCount ? " queued" : "")}>
+              <i className="dot" aria-hidden="true" />
+              {comments.listening ? t("Agent listening") : queuedCount ? <><strong>{t("{n} queued", { n: queuedCount })}</strong> · {t("Agent not listening")}</> : t("Agent not listening")}
+            </div>
+            <button className="sendall" disabled={pendingCount === 0} onClick={() => comments.sendAll()}>
+              {t("Send all")} <i className="n">{pendingCount}</i>{pendingCount > 0 && <kbd>{KEY.all}</kbd>}
+            </button>
             <button className={"plain" + (commentUi.picking ? " on" : "")} onClick={startComment}>{t("Comment")}</button>
             <button className={"plain" + (commentUi.open ? " on" : "")} onClick={() => setCommentUi((u) => ({ ...u, open: !u.open, draft: null, active: null }))} title={t("Comments")}>
-              {openComments}{comments.listening && <em className="board-listening" />}
+              {openComments}
             </button>
           </div>
         )}

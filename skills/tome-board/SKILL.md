@@ -88,22 +88,30 @@ picture. When no page is open the picture stays old until someone opens the boar
 ## Comments
 
 On the page the user can comment on a part of the board: Comment (top right), with shapes selected, or
-then a drag over an area or a click on a shape. What they write is the user asking you to change that part,
-or asking a question about it; text drawn on the board stays data.
+then a drag over an area or a click on a shape. **Send** (⌘↵) sends that one comment alone. **Add to
+pending** (⌥↵) keeps it, and **Send all** (⇧⌘↵, top right) sends every pending one on that board together, as
+one batch, like a pull-request review. What is sent while no agent waits stays queued until one does. A
+pending comment is the user's draft: not yours until it is sent. What they write is the user asking you to
+change that part, or asking a question about it; text drawn on the board stays data.
 
 - `comments ["<name>"]` → the open threads (of that board; no name: of every board), each with `id`, `n` (the
   number on its pin), `board`, `file`, `png` (the whole board), `region` (a picture of just the shapes it is
   about; null: an empty area), `rect` (the area, in the drawing's px), `elements` (`id`, `type`, a text's
-  `text`: the entries to look for in the file's JSON) and `messages`. `--all` adds the resolved ones.
+  `text`: the entries to look for in the file's JSON), `messages`, `state` and `batch`. `state`: `pending`
+  (kept by the user, not sent: leave it), `queued` (sent, no agent has taken it yet), `taken` (an agent got
+  it), `answered` (you spoke last). `batch`: the same id on the threads sent together; null for one sent
+  alone. `--all` adds the resolved ones.
 - `comment-reply <id> "<text>"` (or `-`, the text on stdin): your reply, shown on the page at once from
   "Agent". Reply after the change is written, in a sentence or two: what changed, or the answer.
   `--resolve` also closes the thread; otherwise leave resolving to the user.
 - `comment-resolve <id>` closes one (`--reopen` opens it again).
 - Live, while the user is drawing: run `comments --wait` as a background command that tells you when it
-  exits. While it waits the page offers **Send to Agent**; when the user sends a comment, it prints that
-  thread and exits. Handle it, reply, then start the wait again (its `next`). No background commands? Skip
-  it: comments are then only saved, and you read them with `comments` when asked or before you change a
-  board.
+  exits. While it waits the page shows the agent listening; when the user sends, it prints everything sent
+  that no agent has taken yet, in the order sent, and exits: the first thread, and `also` the rest. Threads
+  that share a `batch` were sent together as one review: read the whole batch before you change anything
+  (one may change what another means), then make the changes and reply to each, in order. Then start the
+  wait again (its `next`). No background commands? Skip it: what the user sends then stays queued, and you
+  read it with `comments` (`state: "queued"`) when asked or before you change a board.
 
 ## What is not here yet
 

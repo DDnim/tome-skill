@@ -244,8 +244,9 @@ export class Boards {
 // holds `comments.json` ({path, next, threads}) and a picture of each
 // region (`<thread id>.png`). A thread: {id, n, at, rect, elements,
 // region, messages: [{from: "user" | "agent", text, at}], sent, taken,
-// resolved}. `sent`: the person handed it to an agent; `taken`: a waiting
-// agent got it.
+// batch, resolved}. `sent`: when the person handed it to an agent; `taken`:
+// when an agent got it; `batch`: the threads the person sent together (Send
+// all) share one, null for one sent alone.
 
 const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
 const now = () => new Date().toISOString();
@@ -256,6 +257,19 @@ function commentText(v) {
   if (text.length > MAX_COMMENT) throw new Fail("Invalid", "the comment is too long");
   return text;
 }
+
+// What a thread waits for, read from it (the same in every tome skill):
+// "pending" (the person's last words, kept and not sent), "queued" (sent; no
+// agent has taken them yet), "taken" (an agent got them), "answered" (the
+// agent spoke last).
+const lastOf = (t) => t.messages[t.messages.length - 1];
+export function threadState(t) {
+  if (lastOf(t)?.from !== "user") return "answered";
+  return !t.sent ? "pending" : !t.taken ? "queued" : "taken";
+}
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+/** The order threads go to an agent: as they were sent; those sent together, as they were written. */
+const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a)?.at ?? "", lastOf(b)?.at ?? "") || a.n - b.n;
 
 /** The comments on one vault's drawings. */
 export class Comments {
@@ -318,6 +332,13 @@ export class Comments {
     return thread.region ? path.join(this.dir(rel), `${thread.id}.png`) : null;
   }
 
+  /** The thread of that id, when it waits for the person to send it (pending): {data, thread}. */
+  pending(id) {
+    const got = this.find(id);
+    if (got.thread.resolved || threadState(got.thread) !== "pending") throw new Fail("Invalid", "the comment is not waiting to be sent");
+    return got;
+  }
+
   /** A new thread on `rel`. `png`: a picture of the region (a Buffer) or null. */
   add(rel, { rect, elements, text, png, send }) {
     const body = commentText(text);
@@ -340,6 +361,7 @@ export class Comments {
       messages: [{ from: "user", text: body, at }],
       sent: send ? at : null,
       taken: null,
+      batch: null,
       resolved: false,
     };
     data.next += 1;
@@ -352,7 +374,7 @@ export class Comments {
     return thread;
   }
 
-  /** One more message in a thread. The person's opens it again and may send it; an agent's may resolve it. */
+  /** One more message in a thread. The person's opens it again, sent alone or kept pending; an agent's may resolve it. */
   say(id, from, text, { send = false, resolve = false } = {}) {
     const { data, thread } = this.find(id);
     const at = now();
@@ -360,20 +382,63 @@ export class Comments {
     if (from === "user") {
       thread.sent = send ? at : null;
       thread.taken = null;
+      thread.batch = null;
       thread.resolved = false;
     } else if (resolve) thread.resolved = true;
     this.store(data);
     return { data, thread };
   }
 
-  /** Hands a thread to the agent that waits (or will). */
+  /** Sends one pending thread, alone. */
   send(id) {
-    const { data, thread } = this.find(id);
+    const { data, thread } = this.pending(id);
     thread.sent = now();
     thread.taken = null;
-    thread.resolved = false;
+    thread.batch = null;
     this.store(data);
     return { data, thread };
+  }
+
+  /** Sends every pending thread of the drawing together, as one batch: {data, threads (in the order written), batch}. */
+  sendAll(rel) {
+    const data = this.load(rel);
+    const threads = data.threads.filter((t) => !t.resolved && threadState(t) === "pending").sort(byQueue);
+    const at = now();
+    const batch = threads.length > 1 ? crypto.randomBytes(4).toString("hex") : null;
+    for (const t of threads) Object.assign(t, { sent: at, taken: null, batch });
+    if (threads.length) this.store(data);
+    return { data, threads, batch };
+  }
+
+  /** Takes a sent thread no agent has taken yet back to pending. */
+  unsend(id) {
+    const { data, thread } = this.find(id);
+    if (thread.resolved || threadState(thread) !== "queued") throw new Fail("Invalid", "the comment is not waiting for an agent");
+    thread.sent = null;
+    thread.batch = null;
+    this.store(data);
+    return { data, thread };
+  }
+
+  /** Rewrites a pending thread's last words. */
+  edit(id, text) {
+    const { data, thread } = this.pending(id);
+    lastOf(thread).text = commentText(text);
+    this.store(data);
+    return { data, thread };
+  }
+
+  /** Deletes a pending thread's last words; the whole thread (and its region's picture) when they were all it held. */
+  drop(id) {
+    const { data, thread } = this.pending(id);
+    const whole = thread.messages.length === 1;
+    if (whole) {
+      data.threads = data.threads.filter((t) => t !== thread);
+      const png = this.regionPng(data.path, thread);
+      if (png) fs.rmSync(png, { force: true });
+    } else thread.messages.pop();
+    this.store(data);
+    return { data, thread: whole ? null : thread };
   }
 
   resolve(id, resolved) {
@@ -383,18 +448,20 @@ export class Comments {
     return { data, thread };
   }
 
-  /** The oldest thread sent and not yet taken (of `rel`; null: of any drawing), marked taken; null: none. */
+  /** Every thread sent and not yet taken (of `rel`; null: of any drawing), marked taken: [{data, thread}], in the order they were sent. */
   take(rel) {
-    let first = null;
+    const out = [];
+    const at = now();
     for (const data of rel === null ? this.all() : [this.load(rel)]) {
-      for (const thread of data.threads) {
-        if (thread.sent && !thread.taken && !thread.resolved && (!first || thread.sent < first.thread.sent)) first = { data, thread };
+      const mine = data.threads.filter((t) => !t.resolved && threadState(t) === "queued");
+      if (mine.length === 0) continue;
+      for (const thread of mine) {
+        thread.taken = at;
+        out.push({ data, thread });
       }
+      this.store(data);
     }
-    if (!first) return null;
-    first.thread.taken = now();
-    this.store(first.data);
-    return first;
+    return out.sort((a, b) => byQueue(a.thread, b.thread));
   }
 }
 
@@ -411,7 +478,9 @@ function describeThread(boards, comments, rel, thread) {
     rect: thread.rect,
     elements: thread.elements,
     messages: thread.messages,
+    state: threadState(thread),
     sent: Boolean(thread.sent),
+    batch: thread.batch ?? null,
     resolved: thread.resolved,
     ...(isFile(file) ? {} : { note: "this drawing's file is gone" }),
   };
@@ -549,8 +618,9 @@ export async function handle(ctx, req) {
       return json(200, { threads: comments.load(rel).threads, listening: listening(rel) });
     }
     if (route === "POST /api/comments") {
-      // What the page does: {op: "new", rect, elements, text, png?, send?}, {op: "say", id, text, send?},
-      // {op: "send", id}, {op: "resolve", id, resolved}.
+      // What the page does: {op: "new", rect, elements, text, png?, send?}, {op: "say", id, text, send?} (send:
+      // alone, now; else it waits, pending), {op: "send", id}, {op: "send-all"}, {op: "unsend", id},
+      // {op: "edit", id, text}, {op: "drop", id}, {op: "resolve", id, resolved}.
       const rel = req.query.get("path");
       if (rel === null) return bad("path");
       boards.resolve(rel, false);
@@ -564,16 +634,23 @@ export async function handle(ctx, req) {
         }
         return json(200, { thread: comments.add(rel, { rect: b.rect, elements: b.elements, text: b.text, png, send: b.send === true }) });
       }
+      if (b.op === "send-all") {
+        const r = comments.sendAll(rel);
+        return json(200, { threads: r.threads, batch: r.batch });
+      }
       if (typeof b.id !== "string") return bad("id");
       if (comments.find(b.id).data.path !== rel) throw new Fail("NotFound", `no comment ${b.id}`);
       if (b.op === "say") return json(200, { thread: comments.say(b.id, "user", b.text, { send: b.send === true }).thread });
       if (b.op === "send") return json(200, { thread: comments.send(b.id).thread });
+      if (b.op === "unsend") return json(200, { thread: comments.unsend(b.id).thread });
+      if (b.op === "edit") return json(200, { thread: comments.edit(b.id, b.text).thread });
+      if (b.op === "drop") return json(200, { thread: comments.drop(b.id).thread });
       if (b.op === "resolve") return json(200, { thread: comments.resolve(b.id, b.resolved !== false).thread });
       return bad("op");
     }
     if (route === "POST /api/comments/take") {
-      // An agent's wait: answers with the next thread the person sent ({thread}), or {thread: null} after a while.
-      // While it waits the page offers "Send to Agent".
+      // An agent's wait: everything the person sent that no agent has taken, in the order sent ({thread: the
+      // first, also: the rest}), or {thread: null} after a while. While it waits the page shows it listening.
       const rel = req.query.get("path");
       if (rel !== null) boards.resolve(rel, false);
       const ms = Number(req.query.get("ms"));
@@ -582,8 +659,8 @@ export async function handle(ctx, req) {
       waiters.set(key, { rel, until: until + LISTEN_GRACE_MS });
       try {
         for (;;) {
-          const got = comments.take(rel);
-          if (got) return json(200, { thread: describeThread(boards, comments, got.data.path, got.thread) });
+          const [first, ...rest] = comments.take(rel).map((g) => describeThread(boards, comments, g.data.path, g.thread));
+          if (first) return json(200, { thread: first, also: rest });
           if (Date.now() >= until || req.gone?.()) return json(200, { thread: null });
           await new Promise((r) => setTimeout(r, TAKE_STEP_MS));
         }
@@ -803,7 +880,7 @@ board.mjs stop          end it
 board.mjs serve         run it here, in the foreground
 
 board.mjs comments [NAME]             the open comments (of that drawing; none: of every drawing); --all: the resolved ones too
-board.mjs comments [NAME] --wait      wait until the person sends a comment to the agent; prints that thread and ends
+board.mjs comments [NAME] --wait      wait until the person sends comments; prints them (the first, and also: the rest, in order) and ends
 board.mjs comment-reply ID TEXT       reply to a comment (TEXT "-": from stdin); --resolve also closes it
 board.mjs comment-resolve ID          close a comment; --reopen opens it again
 
@@ -899,8 +976,8 @@ async function main(argv) {
         const query = new URLSearchParams(rel === null ? {} : { path: rel });
         const res = await fetch(`${state.url}api/comments/take?${query}`, { method: "POST", headers: { [WRITE_HEADER]: "1" }, signal: AbortSignal.timeout(WAIT_MS + 15000) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const { thread } = await res.json();
-        if (thread) return print({ ...thread, next: again });
+        const { thread, also } = await res.json();
+        if (thread) return print({ ...thread, also: also ?? [], next: again });
       } catch {
         await new Promise((r) => setTimeout(r, 2000));
       }

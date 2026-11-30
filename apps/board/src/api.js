@@ -34,7 +34,7 @@ export const api = {
   wait: (path, rev, signal) => call("/api/wait?" + q({ path, rev }), { signal }),
   /** A drawing's comments: {threads, listening (an agent waits for one)}. */
   comments: (path) => call("/api/comments?" + q({ path })),
-  /** What the person does to them: {op: "new" | "say" | "send" | "resolve", …} → {thread}. */
+  /** What the person does to them: {op: "new" | "say" | "send" | "unsend" | "edit" | "drop" | "resolve", …} → {thread}; {op: "send-all"} → {threads, batch}. */
   comment: (path, body) => call("/api/comments?" + q({ path }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
   pngUrl: (path, mtime) => "/api/png?" + q({ path, t: mtime }),
 };

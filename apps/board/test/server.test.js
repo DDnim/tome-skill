@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { emptyText } from "../src/format.js";
-import { Boards, Comments, EMPTY_TEXT, boardFileStem, handle, isBoard, pngPath } from "../../../skills/tome-board/scripts/board.mjs";
+import { Boards, Comments, EMPTY_TEXT, boardFileStem, handle, isBoard, pngPath, threadState } from "../../../skills/tome-board/scripts/board.mjs";
 
 // Comments and process notes go to a folder of the test's own.
 process.env.TOME_BOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "tome-board-home-"));
@@ -211,4 +211,72 @@ test("comments: saved, sent, taken by a waiting agent, answered", async () => {
   }
   assert.equal((await post("Task/card.md", { op: "new", rect, text: "x" })).status, 403);
   assert.equal((await handle(ctx, req("POST", at(a), { op: "send", id }, { "x-tome-board": null }))).status, 403);
+});
+
+test("review: pending ones change, go together, queue in order, and come back", async () => {
+  const { ctx } = vault();
+  await handle(ctx, req("POST", "/api/boards", { title: "a", text: "v1" }));
+  await handle(ctx, req("POST", "/api/boards", { title: "c", text: "v1" }));
+  const a = "Excalidraw/a.excalidraw.md";
+  const c = "Excalidraw/c.excalidraw.md";
+  const at = (rel) => "/api/comments?path=" + encodeURIComponent(rel);
+  const post = (rel, body) => handle(ctx, req("POST", at(rel), body));
+  const threads = async (rel) => json(await handle(ctx, req("GET", at(rel)))).threads;
+  const take = async (ms) => json(await handle(ctx, req("POST", `/api/comments/take?ms=${ms}`)));
+  const said = (x) => x.messages.at(-1).text;
+  const rect = { x: 1, y: 2, width: 30, height: 40 };
+  const mk = async (rel, text, send = false, png = "") => json(await post(rel, { op: "new", rect, elements: [], text, png, send })).thread;
+
+  // Kept pending: changed, deleted (with its region's picture); only a pending one can be.
+  const p1 = await mk(c, "first");
+  const p2 = await mk(c, "second, to delete", false, PNG.toString("base64"));
+  const p3 = await mk(c, "third");
+  assert.equal(threadState(p1), "pending");
+  const picture = new Comments(ctx.boards.root).regionPng(c, p2);
+  assert.ok(fs.existsSync(picture));
+  assert.equal(json(await post(c, { op: "edit", id: p1.id, text: " first, changed " })).thread.messages[0].text, "first, changed");
+  assert.equal(json(await post(c, { op: "drop", id: p2.id })).thread, null);
+  assert.equal(fs.existsSync(picture), false);
+  assert.deepEqual((await threads(c)).map(said), ["first, changed", "third"]);
+  assert.equal((await post(c, { op: "edit", id: p1.id, text: "" })).status, 400);
+
+  // A single one sent before them; then all pending go together, one batch, in the order written.
+  const single = await mk(a, "alone, first in line", true);
+  assert.equal((await post(a, { op: "edit", id: single.id, text: "x" })).status, 400);
+  assert.equal((await post(a, { op: "drop", id: single.id })).status, 400);
+  const all = json(await post(c, { op: "send-all" }));
+  assert.deepEqual(all.threads.map(said), ["first, changed", "third"]);
+  assert.match(all.batch, /^[0-9a-f]{8}$/);
+  assert.deepEqual((await threads(c)).map((x) => [threadState(x), x.batch]), [["queued", all.batch], ["queued", all.batch]]);
+  assert.deepEqual(json(await post(c, { op: "send-all" })), { threads: [], batch: null });
+
+  // One of the batch withdrawn goes back to pending, alone; sent again it is no longer in the batch.
+  assert.equal(threadState(json(await post(c, { op: "unsend", id: p3.id })).thread), "pending");
+  assert.equal((await threads(c)).find((x) => x.id === p3.id).batch, null);
+  assert.equal((await post(c, { op: "unsend", id: p3.id })).status, 400);
+  await post(c, { op: "send", id: p3.id });
+  assert.equal((await post(c, { op: "send", id: p3.id })).status, 400);
+
+  // An agent comes back: everything queued, of every drawing, in the order sent; each says what it is.
+  const got = await take(1000);
+  const list = [got.thread, ...got.also];
+  assert.deepEqual(list.map(said), ["alone, first in line", "first, changed", "third"]);
+  assert.deepEqual(list.map((x) => x.batch), [null, all.batch, null]);
+  assert.deepEqual(list.map((x) => x.state), ["taken", "taken", "taken"]);
+  assert.deepEqual(Object.keys(got.thread), ["id", "n", "board", "file", "png", "region", "rect", "elements", "messages", "state", "sent", "batch", "resolved"]);
+  assert.equal((await take(1)).thread, null);
+  assert.equal((await post(c, { op: "unsend", id: p1.id })).status, 400);
+
+  // Answered; a reply kept pending, then deleted: the thread is answered again. One the agent answered is not taken again.
+  const comments = new Comments(ctx.boards.root);
+  comments.say(p1.id, "agent", "changed it");
+  assert.equal(threadState((await threads(c))[0]), "answered");
+  await post(c, { op: "say", id: p1.id, text: "and the title too" });
+  assert.equal(threadState((await threads(c))[0]), "pending");
+  assert.equal(json(await post(c, { op: "drop", id: p1.id })).thread.messages.length, 2);
+  assert.equal(threadState((await threads(c))[0]), "answered");
+  const queued = await mk(c, "answered before it was taken", true);
+  comments.say(queued.id, "agent", "answered from the list");
+  assert.equal((await take(1)).thread, null);
+  assert.deepEqual(json(await post(c, { op: "send-all" })).threads, []);
 });
