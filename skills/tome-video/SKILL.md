@@ -32,6 +32,11 @@ A segment can have **versions**: the page shows them side by side under the stil
 differs from the segment's goes to you as a `line` thread when chosen. "Make another version" sends you a
 `version` thread.
 
+**Recording** the voice: "🎙 Record" under the still opens the microphone; the user holds the button (or holds R),
+says the line and lets go. The take is kept (quiet before and after cut) and drawn as a waveform under the current
+voice, on one time scale, so lengths and pauses compare at a glance; a click on a waveform plays from there.
+"Use this as the voice" sends you a `recording` thread; a take can also be deleted (put aside, not erased).
+
 **Play from the start** (P) plays the whole video with the segment list following along: the rendered video when
 it is newer than every change, else each segment's still with its voice (no motion, but every change is in it).
 Clicking a segment while playing jumps there; Esc stops on the segment playing, to edit it.
@@ -122,6 +127,11 @@ component, not at module level. A working set is in the chinese-explainer-video 
     keeping the project's rules for lines; make its voice again; check what the check says; reply.
   - `picture`: `rect` [x, y, w, h] in video px on the still of `frame`, `element` (the movable element clicked:
     `{id, box}`) or null for an area. Look at `still` (the PNG) to see the place.
+  - `recording`: `recording: {file, seconds, path}`: the user recorded the segment's voice (a mono 16-bit WAV
+    at the microphone's rate, quiet trimmed) and wants it used instead of the made one. Make it the segment's voice
+    the way `howto` says (the timing follows its length), keep the line as it is (what was said may differ from
+    it; do not rewrite the line or check the words unless asked), draw the stills again, reply with its length
+    against the old one.
   - `segment`: about the segment as a whole; with no segment, about the whole video.
   Also `still`, `layout` (the file), `howto`, `messages`.
 - `comment-reply <id> "<text>"` (or `-` for stdin): your answer, shown on the page at once. Reply after the change
@@ -144,5 +154,6 @@ thread at once, start the wait again, and reply again when it is done and checke
 
 ## Files this skill touches
 
-In a project: the layout file (moves) and the stills folder (`out/tome-video/`, or `stillsDir`). Its own notes are
+In a project: the layout file (moves) and the stills folder (`out/tome-video/`, or `stillsDir`); recorded takes
+are in its `recordings/<segment>/` (`<take>.wav` + `<take>.json`), deleted ones in `recordings/.deleted/`. Its own notes are
 in `~/.tome-video/` (`$TOME_VIDEO_HOME` moves it): the opened projects, the running process, the comments.

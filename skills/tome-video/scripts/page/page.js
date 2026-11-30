@@ -19,6 +19,10 @@ const T = ZH
       kindLine: "改台词", kindPicture: "画面", kindSegment: "整段", errSegments: "段落命令出错：", errStills: "静帧命令出错：", segN: (n) => `${n} 段`,
       playAll: "从头播放", pause: "暂停", resume: "继续", srcVideo: "成片", srcStills: "静帧 + 配音", stopEdit: "停下，改这一段",
       videoOld: "成片比后来的改动旧，这里看到的是改之前的样子；「静帧 + 配音」是改之后的。", stillsNote: "每段一张静帧配上它的语音，没有动画和配乐；改过的台词、语音和位置都已经在里面。", noVideo: "还没有成片",
+      rec: "录音", recHold: "按住录音", recRelease: "松开结束", recHint: "按住按钮（或按住 R）念这一句，松开就存下来。几条波形用同一把时间尺：竖线是每一秒，点波形从那里听。",
+      recNow: "现在的配音", recTake: "录音", recNew: "正在录…", recUse: "用这条替换配音", recUsed: "已发给 Agent", recDrop: "删掉", recSaving: "保存中…",
+      recSaved: (s) => `存好了，${s} 秒`, recSilent: "没录到声音（太小声或太短）", recNoMic: "打不开麦克风：", recMicWait: "正在打开麦克风…",
+      recSentMsg: "已发给 Agent：用这条录音替换配音", kindRecording: "换成录音", recDiff: (d) => (Math.abs(d) < 0.05 ? "和现在差不多长" : d > 0 ? `比现在长 ${d.toFixed(1)} 秒` : `比现在短 ${(-d).toFixed(1)} 秒`),
     }
   : {
       projects: "Video projects", none: "No project is open. Ask the agent to run video.mjs open <folder>.", back: "Projects",
@@ -35,6 +39,10 @@ const T = ZH
       kindLine: "Line", kindPicture: "Picture", kindSegment: "Segment", errSegments: "The segments command failed: ", errStills: "The stills command failed: ", segN: (n) => `${n} segments`,
       playAll: "Play from the start", pause: "Pause", resume: "Resume", srcVideo: "Video", srcStills: "Stills + voice", stopEdit: "Stop and edit this segment",
       videoOld: "The video is older than later changes, so it shows them as they were; Stills + voice shows them now.", stillsNote: "Each segment's still with its voice, no motion or music; changed lines, voices and moves are in it.", noVideo: "No video made yet",
+      rec: "Record", recHold: "Hold to record", recRelease: "Release to stop", recHint: "Hold the button (or hold R), say the line, let go: it is kept. The waveforms share one time scale: a tick every second; click a waveform to listen from there.",
+      recNow: "Current voice", recTake: "Take", recNew: "Recording…", recUse: "Use this as the voice", recUsed: "Sent to the agent", recDrop: "Delete", recSaving: "Saving…",
+      recSaved: (s) => `Kept, ${s} s`, recSilent: "Nothing heard (too quiet or too short)", recNoMic: "Cannot open the microphone: ", recMicWait: "Opening the microphone…",
+      recSentMsg: "Sent to the agent: use this take as the voice", kindRecording: "Recorded voice", recDiff: (d) => (Math.abs(d) < 0.05 ? "about as long as now" : d > 0 ? `${d.toFixed(1)} s longer than now` : `${(-d).toFixed(1)} s shorter than now`),
     };
 
 const root = document.getElementById("root");
@@ -171,6 +179,7 @@ function build() {
   );
   new ResizeObserver(() => layoutStage()).observe(R.main);
   document.addEventListener("keydown", onKey);
+  document.addEventListener("keyup", (e) => (e.key === "r" || e.key === "R") && S.rec.chunks && recStop());
 }
 
 function render() {
@@ -525,8 +534,14 @@ function renderUnder() {
     el("div", { class: "row" },
       audio ? el("button", { onclick: () => (audio.paused ? audio.play() : (audio.pause(), (audio.currentTime = 0))) }, "▶ ", T.play, el("kbd", {}, "Space")) : null, audio,
       S.p.video ? el("button", { onclick: () => startPlay("video", seg.start, seg) }, T.inVideo) : null,
+      el("button", { class: S.rec.on ? "on" : null, onclick: () => recEnable(!S.rec.on) }, "🎙 ", T.rec),
       el("span", { class: "small dim" }, T.drag)),
   ];
+  if (S.rec.on) {
+    R.rec = el("div", { class: "rec" });
+    kids.push(R.rec);
+    renderRec(seg);
+  } else R.rec = null;
   if (S.sel) {
     const m = moveOf(S.sel);
     const n = S.p.segments.filter((s) => (stillOf(s.frame)?.boxes ?? []).some((b) => b.id === S.sel)).length;
@@ -567,8 +582,276 @@ function renderUnder() {
   };
   box.append(el("div", { class: "small dim" }, T.line, draft !== undefined ? ` · ${T.lineChanged}` : ""), ta, el("div", { class: "row", style: "margin-top:6px" }, note, revert, sendBtn));
   kids.push(box);
-  R.under.replaceChildren(...kids);
+  R.under.replaceChildren(...kids.filter(Boolean));
   R.audio = audio;
+}
+
+// ---- my own voice: hold to record; the takes' waveforms under the current voice, on one time scale ----
+
+S.rec = { on: false, ctx: null, stream: null, node: null, pre: [], preLen: 0, chunks: null, len: 0, seg: null, saving: false, msg: "" };
+const waves = new Map(); // url → Promise<{data, sr, dur} | null>
+function waveOf(url) {
+  if (!waves.has(url))
+    waves.set(url, fetch(url).then((r) => r.arrayBuffer()).then((b) => new OfflineAudioContext(1, 1, 48000).decodeAudioData(b)).then((a) => ({ data: a.getChannelData(0), sr: a.sampleRate, dur: a.duration })).catch(() => null));
+  return waves.get(url);
+}
+const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+/** One waveform on `c`; its width is `span` seconds, so rows drawn with the same span line up. */
+function drawWave(c, w, span, color, at = null) {
+  const dpr = devicePixelRatio || 1;
+  const W = c.clientWidth || 600;
+  const H = c.clientHeight || 56;
+  c.width = Math.round(W * dpr);
+  c.height = Math.round(H * dpr);
+  const g = c.getContext("2d");
+  g.scale(dpr, dpr);
+  g.fillStyle = cssVar("--line");
+  for (let s = 1; s < span; s++) g.fillRect(Math.round((s / span) * W), 0, 1, H);
+  g.fillRect(0, Math.round(H / 2), W, 1);
+  if (!w || !span) return;
+  const px = Math.max(1, Math.min(W, Math.round((w.dur / span) * W)));
+  const per = w.data.length / px;
+  g.fillStyle = color;
+  for (let x = 0; x < px; x++) {
+    let lo = 0;
+    let hi = 0;
+    const end = Math.min(w.data.length, Math.floor((x + 1) * per));
+    for (let i = Math.floor(x * per); i < end; i++) {
+      const v = w.data[i];
+      if (v < lo) lo = v;
+      else if (v > hi) hi = v;
+    }
+    g.fillRect(x, H / 2 - (hi * H) / 2, 1, Math.max(1, ((hi - lo) * H) / 2));
+  }
+  if (at !== null) {
+    g.fillStyle = cssVar("--pin");
+    g.fillRect(Math.round((at / span) * W), 0, 2, H);
+  }
+}
+
+// The panel: the current voice, the take being recorded, the kept takes (newest first), and the hold button.
+function renderRec(seg = segById(S.cur)) {
+  if (!R.rec || !seg) return;
+  const r = S.rec;
+  const takes = S.p.recordings?.[seg.id] ?? [];
+  const rows = [];
+  rows.push({ key: "now", label: T.recNow, url: seg.audio ? fileUrl(seg.audio, S.p.audio[seg.id]) : null, color: cssVar("--sel") });
+  if (r.chunks && r.seg === seg.id) rows.push({ key: "live", label: T.recNew, live: true, color: cssVar("--bad") });
+  takes.forEach((t, i) => rows.push({ key: t.id, label: `${T.recTake} ${takes.length - i}`, url: fileUrl(t.file, t.v), color: cssVar("--accent"), take: t }));
+  R.recRows = rows;
+  const hold = el("button", { class: "rechold" + (r.chunks ? " live" : ""), disabled: !r.ctx || r.saving }, r.chunks ? `● ${T.recRelease}` : `● ${T.recHold}`, el("kbd", {}, "R"));
+  hold.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    recStart();
+    const up = () => (removeEventListener("pointerup", up), removeEventListener("pointercancel", up), recStop());
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+  });
+  R.rec.replaceChildren(
+    el("div", { class: "small dim" }, T.recHint),
+    ...rows.map((row) => {
+      row.canvas = el("canvas", { title: row.live ? null : "▶" });
+      row.info = el("div", { class: "small dim" });
+      const t = row.take;
+      const acts = row.live ? [] : [el("button", { onclick: () => playRow(row) }, "▶")];
+      if (t) acts.push(t.sent ? el("span", { class: "small dim" }, T.recUsed) : el("button", { class: "primary", onclick: () => useTake(seg, t) }, T.recUse), el("button", { onclick: () => dropTake(seg, t) }, T.recDrop));
+      row.canvas.addEventListener("click", (e) => {
+        if (row.live || !row.wave) return;
+        const b = row.canvas.getBoundingClientRect();
+        playRow(row, ((e.clientX - b.left) / b.width) * R.recSpan);
+      });
+      return el("div", { class: "recrow" + (row.live ? " live" : "") }, el("div", {}, el("div", {}, row.label), row.info), row.canvas, el("div", { class: "row", style: "gap:4px" }, acts));
+    }),
+    el("div", { class: "row" }, hold, r.msg ? el("span", { class: "small" + (/[:：]/.test(r.msg) ? " err" : "") }, r.msg) : null, !r.ctx && !r.msg ? el("span", { class: "small dim" }, T.recMicWait) : null),
+  );
+  // Draw when every waveform is in: they share the longest one's length.
+  Promise.all(rows.map((row) => (row.url ? waveOf(row.url) : null))).then((ws) => {
+    if (R.recRows !== rows) return;
+    rows.forEach((row, i) => (row.wave = ws[i]));
+    drawRows();
+  });
+}
+
+function drawRows(liveWave = null) {
+  const rows = R.recRows ?? [];
+  const now = rows[0]?.wave?.dur ?? 0;
+  const span = Math.max(1, Math.ceil(Math.max(...rows.map((row) => (row.live ? liveWave?.dur ?? 0 : row.wave?.dur ?? 0))) * 2) / 2);
+  R.recSpan = span;
+  for (const row of rows) {
+    const w = row.live ? liveWave : row.wave;
+    drawWave(row.canvas, w, span, row.color, playing?.row === row ? playing.audio.currentTime : null);
+    if (w) row.info.textContent = `${w.dur.toFixed(2)} s` + (row.key !== "now" && now ? ` · ${T.recDiff(w.dur - now)}` : "");
+  }
+}
+
+let playing = null; // {audio, row}
+function playRow(row, from = 0) {
+  const again = playing?.row === row && from === 0;
+  if (playing) {
+    playing.audio.pause();
+    playing = null;
+    drawRows();
+  }
+  if (again || !row.url) return;
+  const a = new Audio(row.url);
+  playing = { audio: a, row };
+  a.addEventListener("loadedmetadata", () => ((a.currentTime = from), a.play().catch(() => {})), { once: true });
+  a.addEventListener("ended", () => playing?.audio === a && ((playing = null), drawRows()));
+  const tick = () => {
+    if (playing?.audio !== a || !row.canvas.isConnected) return;
+    drawWave(row.canvas, row.wave, R.recSpan, row.color, a.currentTime);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+async function recEnable(on) {
+  const r = S.rec;
+  if (!on) {
+    r.chunks = null;
+    r.stream?.getTracks().forEach((t) => t.stop());
+    r.ctx?.close();
+    Object.assign(r, { on: false, ctx: null, stream: null, node: null, pre: [], preLen: 0, msg: "" });
+    return renderUnder();
+  }
+  Object.assign(r, { on: true, msg: "" });
+  renderUnder();
+  try {
+    // Raw: no echo cancelling, noise suppression or level riding, so the take sounds like the voice.
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+    const ctx = new AudioContext();
+    await ctx.audioWorklet.addModule("/rec-worklet.js");
+    const node = new AudioWorkletNode(ctx, "tome-tap");
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    ctx.createMediaStreamSource(stream).connect(node);
+    node.connect(mute).connect(ctx.destination);
+    node.port.onmessage = (e) => onSamples(e.data);
+    if (!r.on) return stream.getTracks().forEach((t) => t.stop()), ctx.close();
+    Object.assign(r, { stream, ctx, node });
+  } catch (e) {
+    Object.assign(r, { on: true, msg: T.recNoMic + (e?.message ?? e) });
+  }
+  renderRec();
+}
+
+// Keeps the last 0.3 s before the button is pressed, so the first sound is not cut.
+function onSamples(block) {
+  const r = S.rec;
+  if (r.chunks) {
+    r.chunks.push(block);
+    r.len += block.length;
+    return;
+  }
+  r.pre.push(block);
+  r.preLen += block.length;
+  while (r.pre.length > 1 && r.preLen - r.pre[0].length > r.ctx.sampleRate * 0.3) r.preLen -= r.pre.shift().length;
+}
+
+function recStart() {
+  const r = S.rec;
+  if (!r.ctx || r.chunks || r.saving || S.play) return;
+  r.ctx.resume();
+  if (playing) playRow(playing.row);
+  Object.assign(r, { chunks: r.pre, len: r.preLen, pre: [], preLen: 0, seg: S.cur, msg: "" });
+  renderRec();
+  const live = () => {
+    if (!r.chunks) return;
+    drawRows({ data: joined(r.chunks, r.len), sr: r.ctx.sampleRate, dur: r.len / r.ctx.sampleRate });
+    setTimeout(live, 80);
+  };
+  live();
+}
+
+async function recStop() {
+  const r = S.rec;
+  if (!r.chunks) return;
+  const x = joined(r.chunks, r.len);
+  const seg = r.seg;
+  r.chunks = null;
+  const sr = r.ctx.sampleRate;
+  const cut = trimSilence(x, sr);
+  if (!cut) {
+    r.msg = T.recSilent;
+    return renderRec();
+  }
+  Object.assign(r, { saving: true, msg: T.recSaving });
+  renderRec();
+  try {
+    const res = await fetch(`/api/recording?id=${S.id}&segment=${encodeURIComponent(seg)}`, { method: "POST", headers: { "x-tome-video": "1", "content-type": "audio/wav" }, body: toWav(cut, sr) });
+    const v = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(v.detail || `HTTP ${res.status}`);
+    S.p.recordings = { ...S.p.recordings, [seg]: [v.take, ...(S.p.recordings?.[seg] ?? []).filter((t) => t.id !== v.take.id)] };
+    r.msg = T.recSaved(v.take.seconds.toFixed(2));
+  } catch (e) {
+    r.msg = `HTTP: ${e.message}`;
+  }
+  r.saving = false;
+  renderRec();
+}
+
+function joined(chunks, len) {
+  const x = new Float32Array(len);
+  let at = 0;
+  for (const c of chunks) x.set(c, (at += c.length) - c.length);
+  return x;
+}
+
+// Cuts the quiet before and after the voice (10 ms windows against the take's own noise floor); null when no voice.
+function trimSilence(x, sr) {
+  const w = Math.round(sr * 0.01);
+  const n = Math.floor(x.length / w);
+  if (n < 20) return null;
+  const e = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let s = 0;
+    for (let j = i * w; j < (i + 1) * w; j++) s += x[j] * x[j];
+    e[i] = Math.sqrt(s / w);
+  }
+  const sorted = Float32Array.from(e).sort();
+  const th = Math.max(0.003, sorted[Math.floor(n * 0.1)] * 3, sorted[n - 1] * 0.05);
+  const a = e.findIndex((v) => v > th);
+  let b = n - 1;
+  while (b > 0 && e[b] <= th) b--;
+  if (a < 0 || b - a < 15) return null;
+  return x.slice(Math.max(0, a * w - Math.round(0.06 * sr)), Math.min(x.length, (b + 1) * w + Math.round(0.12 * sr)));
+}
+
+function toWav(x, sr) {
+  const b = new DataView(new ArrayBuffer(44 + x.length * 2));
+  const str = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF");
+  b.setUint32(4, 36 + x.length * 2, true);
+  str(8, "WAVEfmt ");
+  b.setUint32(16, 16, true);
+  b.setUint16(20, 1, true);
+  b.setUint16(22, 1, true);
+  b.setUint32(24, sr, true);
+  b.setUint32(28, sr * 2, true);
+  b.setUint16(32, 2, true);
+  b.setUint16(34, 16, true);
+  str(36, "data");
+  b.setUint32(40, x.length * 2, true);
+  for (let i = 0; i < x.length; i++) b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x[i])) * 0x7fff, true);
+  return b.buffer;
+}
+
+async function useTake(seg, t) {
+  const v = await api(`/api/recording/use?id=${S.id}`, { segment: seg.id, take: t.id, frame: S.frame });
+  S.p.recordings = v.recordings;
+  S.rec.msg = "";
+  say(T.recSentMsg);
+  loadComments();
+  renderRec();
+}
+
+async function dropTake(seg, t) {
+  const v = await api(`/api/recording/drop?id=${S.id}`, { segment: seg.id, take: t.id });
+  S.p.recordings = v.recordings;
+  S.rec.msg = "";
+  if (playing?.row.take?.id === t.id) playRow(playing.row);
+  renderRec();
 }
 
 // ---- versions of a segment: side by side, one looked at large, one chosen ----
@@ -791,7 +1074,7 @@ function alertLine(msg) {
 
 function threadView(t) {
   const a = t.anchor;
-  const kind = a?.kind === "version" ? T.kindVersion : a?.kind === "line" ? T.kindLine : a?.kind === "text" ? T.kindText : a?.kind === "picture" ? T.kindPicture : a ? T.kindSegment : "";
+  const kind = a?.kind === "recording" ? T.kindRecording : a?.kind === "version" ? T.kindVersion : a?.kind === "line" ? T.kindLine : a?.kind === "text" ? T.kindText : a?.kind === "picture" ? T.kindPicture : a ? T.kindSegment : "";
   const last = t.messages[t.messages.length - 1];
   const state = t.resolved ? "" : last.from === "agent" ? "" : t.taken ? T.waiting : t.sent ? T.sent : T.note;
   const reply = el("textarea", { rows: 1, placeholder: T.reply });
@@ -807,6 +1090,7 @@ function threadView(t) {
     el("div", { class: "head" }, el("span", { class: "n" }, t.n), a ? el("a", { href: "#", onclick: (e) => (e.preventDefault(), pick(a.segment, true)) }, a.segment) : null, el("span", {}, kind), a?.version ? el("span", {}, `v ${a.version}`) : null, a?.element ? el("span", {}, a.element.id) : null, el("span", { class: "grow" }), el("span", {}, state)),
     a?.kind === "line" ? el("div", { class: "diff" }, el("del", {}, a.line.from), el("br"), el("ins", {}, a.line.to)) : null,
     a?.kind === "text" ? el("div", { class: "diff" }, el("del", {}, a.text.from), el("br"), el("ins", {}, a.text.to)) : null,
+    a?.kind === "recording" ? el("div", { class: "diff" }, "🎙 ", a.recording.file, a.recording.seconds ? ` · ${a.recording.seconds} s` : "") : null,
     t.messages.map((m) => el("div", { class: "msg " + m.from }, el("div", { class: "who" }, m.from === "agent" ? "Agent" : "You"), m.text)),
     el("div", { style: "margin-top:6px" }, reply),
     el("div", { class: "row", style: "margin-top:4px" }, el("span", { class: "grow" }),
@@ -850,6 +1134,9 @@ function onKey(e) {
   else if (S.play && e.key === " ") togglePlay();
   else if (S.play && e.key === "Escape") stopPlay();
   else if (S.play && (e.key === "c" || e.key === "C")) return;
+  else if ((e.key === "r" || e.key === "R") && S.rec.on && !e.metaKey && !e.ctrlKey) {
+    if (!e.repeat) recStart();
+  }
   else if (e.key === "c" || e.key === "C") setCommenting(!S.commenting);
   else if ((e.key === "v" || e.key === "V") && versionsOf(S.cur)) {
     const list = versionsOf(S.cur).list;

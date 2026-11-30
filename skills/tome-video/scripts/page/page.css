@@ -102,3 +102,11 @@ kbd { font-size: 11px; opacity: 0.6; margin-left: 4px; }
 .diff ins { color: var(--accent); text-decoration: none; }
 .listen { font-size: 12px; }
 .listen.on { color: var(--accent); }
+
+.rec { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--panel); display: flex; flex-direction: column; gap: 8px; }
+.recrow { display: grid; grid-template-columns: 170px 1fr 290px; gap: 10px; align-items: center; font-size: 12px; } /* fixed columns: every waveform the same width, so one time scale */
+.recrow canvas { width: 100%; height: 56px; display: block; background: var(--wash); border-radius: 4px; cursor: pointer; }
+.recrow.live canvas { cursor: default; }
+.rechold { padding: 8px 18px; font-size: 14px; user-select: none; touch-action: none; }
+.rechold.live { background: var(--bad); border-color: var(--bad); color: #fff; }
+.rec .err { color: var(--bad); }

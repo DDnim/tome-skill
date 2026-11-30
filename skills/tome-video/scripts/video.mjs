@@ -26,6 +26,7 @@ export const CONFIG = "tome-video.json";
 const TEXT_FILE = /\.(tsx?|jsx?|mjs|cjs|json|ya?ml|md|txt|vue|svelte|html|py)$/i;
 const PORT_TRIES = 30;
 const MAX_BODY = 1024 * 1024;
+const MAX_UPLOAD = 30 * 1024 * 1024; // a recorded voice (WAV): POST /api/recording only
 const MAX_COMMENT = 8000;
 const WRITE_HEADER = "x-tome-video";
 const WAIT_MS = 25000;
@@ -211,6 +212,84 @@ class Project {
 
   get versionsFile() {
     return this.config.versions ? path.join(this.root, this.config.versions) : null;
+  }
+
+  // ---- voices the person recorded on the page: <stillsDir>/recordings/<segment>/<take>.wav (+ <take>.json) ----
+
+  get recordingsDir() {
+    return path.join(this.stillsDir, "recordings");
+  }
+
+  takeDir(segment) {
+    if (typeof segment !== "string" || !/^[\w.-]{1,100}$/.test(segment)) throw new Fail("Invalid", "segment");
+    return path.join(this.recordingsDir, segment);
+  }
+
+  /** {"<segment>": [{id, file, at, seconds, sent}]}, newest first. */
+  recordings() {
+    const out = {};
+    let segs = [];
+    try {
+      segs = fs.readdirSync(this.recordingsDir).filter((n) => !n.startsWith("."));
+    } catch {
+      return out;
+    }
+    for (const seg of segs) {
+      let names = [];
+      try {
+        names = fs.readdirSync(path.join(this.recordingsDir, seg)).filter((n) => n.endsWith(".wav"));
+      } catch {
+        continue;
+      }
+      const list = names.map((n) => {
+        const id = n.slice(0, -4);
+        const meta = readJson(path.join(this.recordingsDir, seg, `${id}.json`)) ?? {};
+        return { id, file: path.relative(this.root, path.join(this.recordingsDir, seg, n)), at: meta.at ?? null, seconds: num(meta.seconds) ? meta.seconds : null, sent: meta.sent ?? null, v: Math.floor(mtime(path.join(this.recordingsDir, seg, n))).toString(36) };
+      });
+      if (list.length) out[seg] = list.sort((a, b) => (a.id < b.id ? 1 : -1));
+    }
+    return out;
+  }
+
+  /** A recorded WAV for `segment`: checked to be PCM WAV, kept as the next take. */
+  addRecording(segment, bytes) {
+    const dir = this.takeDir(segment);
+    if (!Buffer.isBuffer(bytes) || bytes.length < 44 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.toString("ascii", 8, 12) !== "WAVE") throw new Fail("Invalid", "not a WAV file");
+    const rate = bytes.readUInt32LE(24);
+    const perSec = bytes.readUInt32LE(28);
+    if (bytes.readUInt16LE(20) !== 1 || !rate || !perSec) throw new Fail("Invalid", "not a PCM WAV");
+    const seconds = Math.round(((bytes.length - 44) / perSec) * 1000) / 1000;
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const id = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    fs.mkdirSync(dir, { recursive: true });
+    let take = id;
+    for (let i = 2; fs.existsSync(path.join(dir, `${take}.wav`)); i++) take = `${id}-${i}`;
+    atomicWrite(path.join(dir, `${take}.wav`), bytes);
+    atomicWrite(path.join(dir, `${take}.json`), Buffer.from(JSON.stringify({ at: now(), seconds, rate }, null, 1) + "\n"));
+    return this.recordings()[segment].find((t) => t.id === take);
+  }
+
+  takeFile(segment, take) {
+    if (typeof take !== "string" || !/^[\w-]{1,60}$/.test(take)) throw new Fail("Invalid", "take");
+    const file = path.join(this.takeDir(segment), `${take}.wav`);
+    if (!isFile(file)) throw new Fail("NotFound", `no take ${take}`);
+    return file;
+  }
+
+  /** A take put aside (into recordings/.deleted/), not erased. */
+  dropRecording(segment, take) {
+    const file = this.takeFile(segment, take);
+    const away = path.join(this.recordingsDir, ".deleted", segment);
+    fs.mkdirSync(away, { recursive: true });
+    fs.renameSync(file, path.join(away, path.basename(file)));
+    const meta = file.slice(0, -4) + ".json";
+    if (isFile(meta)) fs.renameSync(meta, path.join(away, path.basename(meta)));
+  }
+
+  markRecording(segment, take, thread) {
+    const meta = this.takeFile(segment, take).slice(0, -4) + ".json";
+    atomicWrite(meta, Buffer.from(JSON.stringify({ ...(readJson(meta) ?? {}), sent: thread }, null, 1) + "\n"));
   }
 
   /** The versions of segments: {"<segment>": {chosen, list: [{id, label, note?, line?, audio?}]}}. */
@@ -479,6 +558,7 @@ class Project {
     const audio = {};
     for (const s of segments) if (s.audio) audio[s.id] = Math.floor(mtime(path.join(this.root, s.audio))).toString(36);
     for (const [seg, e] of Object.entries(this.versions())) for (const x of e.list) if (x.audio) audio[`${seg}~${x.id}`] = Math.floor(mtime(path.join(this.root, x.audio))).toString(36);
+    const recordings = this.recordings();
     const c = this.config;
     const body = {
       id: this.id,
@@ -496,6 +576,7 @@ class Project {
       audio,
       versionsOn: Boolean(this.versionsFile),
       versions: this.versions(),
+      recordings,
       busy: [...this.busy, ...this.queue.keys()],
       stillsError: this.workerError,
     };
@@ -564,6 +645,7 @@ class Projects {
 //   picture  a place in the still of `frame`: rect [x, y, w, h] in video px, element (a movable one clicked) or null
 //   line     the segment's line changed: line {from, to}
 //   segment  the segment as a whole
+//   recording  the person recorded this segment's voice and wants it used: recording {file, seconds}
 
 function commentText(v) {
   const text = typeof v === "string" ? v.trim() : "";
@@ -575,7 +657,7 @@ function commentText(v) {
 function cleanAnchor(a) {
   if (a === null || a === undefined) return null;
   if (typeof a !== "object" || typeof a.segment !== "string" || !a.segment) throw new Fail("Invalid", "anchor.segment");
-  const kind = ["picture", "line", "text", "version", "segment"].includes(a.kind) ? a.kind : "segment";
+  const kind = ["picture", "line", "text", "version", "segment", "recording"].includes(a.kind) ? a.kind : "segment";
   const out = { segment: a.segment.slice(0, 200), frame: num(a.frame) ? Math.round(a.frame) : null, kind };
   // Which version of the segment the person was looking at (null: the chosen one).
   if (typeof a.version === "string" && a.version) out.version = a.version.slice(0, 100);
@@ -588,6 +670,11 @@ function cleanAnchor(a) {
     const s = (v) => (typeof v === "string" ? v.slice(0, 2000) : "");
     out.line = { from: s(a.line?.from), to: s(a.line?.to) };
     if (!out.line.to.trim()) throw new Fail("Invalid", "the new line is empty");
+  }
+  if (kind === "recording") {
+    const r = a.recording ?? {};
+    if (typeof r.file !== "string" || !r.file || r.file.length > 500) throw new Fail("Invalid", "recording.file");
+    out.recording = { file: r.file, seconds: num(r.seconds) ? r.seconds : null };
   }
   if (kind === "text") {
     // A text drawn in the picture: what it says, what it should say, where it is, and where the code has it.
@@ -637,7 +724,7 @@ class Comments {
   add(root, { anchor, text, send }) {
     const where = cleanAnchor(anchor);
     const empty = !(typeof text === "string" && text.trim());
-    const body = where?.kind === "version" && empty ? "再做一个版本" : where?.kind === "line" && empty ? "改这句台词，重新生成语音" : where?.kind === "text" && empty ? `把画面上的「${where.text.from}」改成「${where.text.to}」` : commentText(text);
+    const body = where?.kind === "version" && empty ? "再做一个版本" : where?.kind === "line" && empty ? "改这句台词，重新生成语音" : where?.kind === "text" && empty ? `把画面上的「${where.text.from}」改成「${where.text.to}」` : where?.kind === "recording" && empty ? `用我录的这条（${where.recording.file}）替换这段的配音` : commentText(text);
     const data = this.load(root);
     const at = now();
     const thread = { id: crypto.randomBytes(5).toString("hex"), n: data.next, at, anchor: where, messages: [{ from: "user", text: body, at }], sent: send ? at : null, taken: null, resolved: false };
@@ -724,6 +811,7 @@ function describeThread(root, thread) {
     element: a?.element ?? null,
     line: a?.line ?? null,
     text: a?.text ?? null,
+    recording: a?.recording ? { ...a.recording, path: path.join(spot(root).root, a.recording.file) } : null,
     still,
     layout: layoutFile,
     version: a?.version ?? null,
@@ -863,6 +951,26 @@ export async function handle(ctx, req) {
         thread = comments.add(p.key, { anchor: { segment: seg.id, frame: seg.frame, kind: "line", version: v.id, line: { from: seg.text, to: v.line } }, text: `选了版本 ${v.id}「${v.label}」：台词换成这一版的，重新生成语音${v.audio ? `（试听的声音在 ${v.audio}）` : ""}`, send: true });
       return json(200, { versions, sent: thread?.id ?? null });
     }
+    if (route === "POST /api/recording") {
+      // The body is the WAV itself; ?segment= says whose voice it is. Kept as a take; nothing else changes.
+      const p = projects.get(req.query.get("id") ?? "");
+      return json(200, { take: p.addRecording(req.query.get("segment"), req.body) });
+    }
+    if (route === "POST /api/recording/use" || route === "POST /api/recording/drop") {
+      // {segment, take, frame}: use → a thread to the agent to make this take the segment's voice; drop → put it aside.
+      const p = projects.get(req.query.get("id") ?? "");
+      const b = body();
+      if (!b || typeof b.segment !== "string" || typeof b.take !== "string") return bad("segment, take");
+      const file = p.takeFile(b.segment, b.take);
+      if (route.endsWith("/drop")) {
+        p.dropRecording(b.segment, b.take);
+        return json(200, { recordings: p.recordings() });
+      }
+      const t = p.recordings()[b.segment].find((x) => x.id === b.take);
+      const thread = comments.add(p.key, { anchor: { segment: b.segment, frame: b.frame, kind: "recording", recording: { file: path.relative(p.root, file), seconds: t?.seconds ?? null } }, text: typeof b.text === "string" ? b.text : "", send: true });
+      p.markRecording(b.segment, b.take, thread.id);
+      return json(200, { sent: thread.id, recordings: p.recordings() });
+    }
     if (route === "POST /api/text") {
       // {segment, frame, from, to, rect}: a text in the picture. Written once in the code: changed there and
       // the stills showing it drawn again; else a comment to the agent, with where the code has it.
@@ -993,9 +1101,10 @@ export async function serve(firstPort = DEFAULT_PORT) {
     let size = 0;
     let closed = false;
     res.on("close", () => (closed = true));
+    const limit = req.method === "POST" && /^\/api\/recording(\?|$)/.test(req.url) ? MAX_UPLOAD : MAX_BODY;
     req.on("data", (c) => {
       size += c.length;
-      if (size > MAX_BODY) req.destroy();
+      if (size > limit) req.destroy();
       else chunks.push(c);
     });
     req.on("end", async () => {
