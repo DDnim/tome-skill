@@ -25,9 +25,9 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { PageServer, listen, refuse, until } from "./page-server.mjs";
 
 export const DEFAULT_PORT = 4810;
-const PORT_TRIES = 30;
 const MAX_BODY = 1024 * 1024;
 const MAX_COMMENT = 8000;
 const MAX_TEXT = 600;
@@ -236,15 +236,6 @@ function freePort() {
       s.close(() => resolve(p));
     });
   });
-}
-
-async function until(ms, done) {
-  const end = Date.now() + ms;
-  for (;;) {
-    if (await done()) return true;
-    if (Date.now() >= end) return false;
-    await sleep(100);
-  }
 }
 
 /** Ends the app's Streamlit process (the one this started), if it runs. */
@@ -597,15 +588,11 @@ export async function handle(ctx, req) {
   const json = (status, value) => ({ status, type: TYPES.json, body: Buffer.from(JSON.stringify(value)) });
   const text = (status, s) => ({ status, type: TYPES.txt, body: Buffer.from(s) });
   const bad = (detail) => json(400, { code: "Invalid", detail });
-  const h = (name) => req.headers[name];
   // Only this page may ask (or no page: a command line): this machine by
   // name, and the origin has to be that same address. An app runs on the
   // other port: another origin, so it can not call.
-  if (!/^(127\.0\.0\.1|localhost):\d{1,5}$/.test(h("host") ?? "")) return text(403, "Host not allowed");
-  if (h("origin") !== undefined && h("origin") !== `http://${h("host")}`) return text(403, "Origin not allowed");
-  const site = h("sec-fetch-site");
-  if (req.path.startsWith("/api/") && site !== undefined && site !== "same-origin" && site !== "none") return text(403, "not from the page");
-  if (req.method !== "GET" && req.method !== "HEAD" && h(WRITE_HEADER) === undefined) return text(403, "not from the page");
+  const no = refuse(req, { write: WRITE_HEADER });
+  if (no) return text(403, no);
 
   const apps = (ctx.apps ??= new Apps());
   const comments = (ctx.comments ??= new Comments());
@@ -835,122 +822,25 @@ function ownBuild() {
   return files.map((f) => Math.floor(fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36)).join("-");
 }
 
-function listen(server, first, skip = -1) {
-  return new Promise((resolve, reject) => {
-    const attempt = (port) => {
-      if (port === skip) return attempt(port + 1);
-      const fail = (e) => (port < first + PORT_TRIES ? attempt(port + 1) : reject(e));
-      server.once("error", fail);
-      server.listen(port, "127.0.0.1", () => {
-        server.off("error", fail);
-        resolve(server.address().port);
-      });
-    };
-    attempt(first);
-  });
-}
+const shell = new PageServer({ name: "tome-streamlit", kind: "streamlit", script: path.join(here, "app.mjs"), home: homeDir, build: ownBuild });
 
-// `<home>/servers/main.json` holds {pid, url, port, proxy, root, kind: "streamlit", startedAt}.
-const stateFile = () => path.join(homeDir(), "servers", "main.json");
-const logFile = () => path.join(homeDir(), "servers", "main.log");
-
-async function ping(port) {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(2000) });
-    const v = res.ok ? await res.json() : null;
-    return v?.ok === true ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-async function running() {
-  const state = readJson(stateFile());
-  if (!state) return null;
-  const who = await ping(state.port);
-  return who && who.pid === state.pid && who.home === homeDir() ? { ...state, build: who.build } : null;
-}
-
-/** Serves until the process ends. */
+/** Serves until the process ends: the page, and on the next free port the apps (noted as `proxy`). */
 export async function serve(firstPort = DEFAULT_PORT) {
-  const server = http.createServer();
-  const port = await listen(server, firstPort);
-  const ctx = { build: ownBuild(), port, proxy: null };
-  const proxy = makeProxy(ctx);
-  ctx.proxy = await listen(proxy, port + 1, port);
-  server.on("request", (req, res) => {
-    const chunks = [];
-    let size = 0;
-    let closed = false;
-    res.on("close", () => (closed = true));
-    req.on("data", (c) => {
-      size += c.length;
-      if (size > MAX_BODY) req.destroy();
-      else chunks.push(c);
-    });
-    req.on("end", async () => {
-      let out;
-      try {
-        const url = new URL(req.url, "http://x");
-        const pathname = decodeURIComponent(url.pathname);
-        if (pathname.includes("\0")) throw new Error("nul");
-        out = await handle(ctx, { method: req.method, path: pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks), gone: () => closed });
-      } catch {
-        out = { status: 400, type: TYPES.txt, body: Buffer.from("bad request\n") };
-      }
-      res.writeHead(out.status, {
-        "Content-Type": out.type,
-        "Content-Length": out.body.length,
-        "Cache-Control": "no-cache",
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer",
-        "X-Frame-Options": "DENY",
-        "Content-Security-Policy": pageCsp(ctx.proxy),
-        ...(out.headers ?? {}),
-      });
-      res.end(req.method === "HEAD" ? undefined : out.body);
-    });
+  const ctx = { proxy: null };
+  let proxy;
+  const page = await shell.serve(firstPort, {
+    handle,
+    ctx,
+    csp: () => pageCsp(ctx.proxy),
+    maxBody: MAX_BODY,
+    setup: async ({ port }) => {
+      proxy = makeProxy(ctx);
+      ctx.proxy = await listen(proxy, port + 1, port);
+      return { proxy: ctx.proxy };
+    },
+    note: () => `(apps at http://127.0.0.1:${ctx.proxy}/a/<id>/)`,
   });
-  const url = `http://127.0.0.1:${port}/`;
-  atomicWrite(stateFile(), Buffer.from(JSON.stringify({ pid: process.pid, url, port, proxy: ctx.proxy, root: homeDir(), kind: "streamlit", startedAt: now() }, null, 2)));
-  const bye = () => {
-    if (readJson(stateFile())?.pid === process.pid) fs.rmSync(stateFile(), { force: true });
-    process.exit(0);
-  };
-  process.on("SIGTERM", bye);
-  process.on("SIGINT", bye);
-  console.error(`tome-streamlit: ${url} (apps at http://127.0.0.1:${ctx.proxy}/a/<id>/)`);
-  return { server, proxy, port, url, proxyPort: ctx.proxy };
-}
-
-async function stopPage() {
-  const state = await running();
-  if (!state) {
-    fs.rmSync(stateFile(), { force: true });
-    return false;
-  }
-  try {
-    process.kill(state.pid, "SIGTERM");
-  } catch {
-    // already gone
-  }
-  await until(3000, async () => (await ping(state.port))?.pid !== state.pid);
-  fs.rmSync(stateFile(), { force: true });
-  return true;
-}
-
-/** Starts the page's process when none of this build is running; returns its state. */
-async function ensure(port) {
-  let state = await running();
-  if (state && state.build === ownBuild()) return { ...state, reused: true };
-  if (state) await stopPage();
-  fs.mkdirSync(path.dirname(logFile()), { recursive: true, mode: 0o700 });
-  const log = fs.openSync(logFile(), "a", 0o600);
-  const child = spawn(process.execPath, [path.join(here, "app.mjs"), "serve", "--port", String(port)], { detached: true, stdio: ["ignore", log, log] });
-  child.unref();
-  fs.closeSync(log);
-  if (!(await until(8000, async () => (state = await running()) !== null))) throw new Error(`it did not start: see ${logFile()}`);
-  return { ...state, reused: false };
+  return { server: page.server, proxy, port: page.port, url: page.url, proxyPort: ctx.proxy };
 }
 
 function fail(message) {
@@ -970,6 +860,7 @@ app.mjs list                       the opened apps: [{id, file, cwd, title, runn
 app.mjs restart APP                run it again (after installing a package or changing .streamlit/config.toml)
 app.mjs log APP [--lines N]        the end of its Streamlit output (errors that the app's page does not show)
 app.mjs close APP                  end its Streamlit and take it off the list (its comments stay)
+app.mjs status                     whether the page runs, its port and address, and the opened apps
 app.mjs stop                       end the page and every app it runs
 app.mjs serve                      run the page here, in the foreground
 
@@ -1025,10 +916,11 @@ async function main(argv) {
     if (command === "stop") {
       const stopped = [];
       for (const a of apps.list()) if (await stopApp(a.id)) stopped.push(a.file);
-      return print({ stopped: await stopPage(), apps: stopped });
+      return print({ stopped: (await shell.stop()).stopped, apps: stopped });
     }
+    if (command === "status") return print(await shell.status((url) => apps.list().map((a) => ({ id: a.id, file: a.file, title: a.title, running: Boolean(runOf(a.id)), url: url && urlOf(url, a) }))));
     if (command === "list") {
-      const state = await running();
+      const state = await shell.running();
       return print(apps.list().map((a) => ({ id: a.id, file: a.file, cwd: a.cwd, title: a.title, running: Boolean(runOf(a.id)), url: state ? urlOf(state.url, a) : null, comments: comments.load(a).threads.filter((t) => !t.resolved).length })));
     }
     if (command === "log") {
@@ -1046,7 +938,7 @@ async function main(argv) {
     if (command === "open" || command === "restart") {
       if (words.length === 0) {
         if (command === "restart") fail("restart needs an app");
-        const state = await ensure(port);
+        const state = await shell.ensure(port);
         return print({ url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(me)} stop` });
       }
       let app;
@@ -1073,7 +965,7 @@ async function main(argv) {
       const run = runOf(app.id);
       const same = run && run.python === app.python && run.cwd === app.cwd && JSON.stringify(run.args ?? []) === JSON.stringify(app.args) && (await health(run.port, app.id));
       const started = command === "restart" || !same ? await startApp(app) : run;
-      const state = await ensure(port);
+      const state = await shell.ensure(port);
       return print({
         url: urlOf(state.url, app),
         id: app.id,
@@ -1100,7 +992,7 @@ async function main(argv) {
       const again = `node ${JSON.stringify(me)} comments${a ? " " + JSON.stringify(a.file) : ""} --wait`;
       for (;;) {
         try {
-          const state = await ensure(port);
+          const state = await shell.ensure(port);
           const query = new URLSearchParams(a ? { id: a.id } : {});
           const res = await fetch(`${state.url}api/comments/take?${query}`, { method: "POST", headers: { [WRITE_HEADER]: "1" }, signal: AbortSignal.timeout(WAIT_MS + 15000) });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);

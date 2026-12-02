@@ -1,0 +1,15 @@
+// A skill of the tests' own: the shared page server, and a page that says what it was asked.
+import { fileURLToPath } from "node:url";
+import { PageServer, refuse } from "../../../../shared/page-server.mjs";
+
+export const shell = new PageServer({ name: "tome-echo", kind: "echo", script: fileURLToPath(import.meta.url), home: () => process.env.TOME_ECHO_HOME, build: () => "b1" });
+
+export async function handle(ctx, req) {
+  const text = (status, s) => ({ status, type: "text/plain; charset=utf-8", body: Buffer.from(s) });
+  const no = refuse(req, { write: "x-tome-echo" });
+  if (no) return text(403, no);
+  if (req.path === "/api/ping") return { status: 200, type: "application/json", body: Buffer.from(JSON.stringify({ ok: true, pid: process.pid, build: ctx.build, home: shell.home })) };
+  return text(200, `${req.method} ${req.path} ${req.body.length}`);
+}
+
+if (process.argv[2] === "serve") shell.serve(Number(process.argv[process.argv.indexOf("--port") + 1]), { handle, csp: "default-src 'self'", maxBody: 1024 });

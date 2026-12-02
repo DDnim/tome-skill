@@ -17,17 +17,16 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PageServer, refuse } from "./page-server.mjs";
 
 export const DEFAULT_PORT = 4790;
 export const PLAN_FILE = "tome-etl.json";
 export const FORMAT = 1;
 export const RULES = ["no-tests", "no-key-test", "key-not-tested", "unique-without-not-null", "no-description", "incremental-no-unique-key", "source-no-freshness"];
 export const MATERIALIZED = ["view", "table", "incremental", "ephemeral", "materialized_view"];
-const PORT_TRIES = 30;
 const MAX_BODY = 256 * 1024;
 const MAX_PLAN_FILE = 2 * 1024 * 1024;
 const MAX_PLANS = 300;
@@ -1467,12 +1466,8 @@ export async function handle(ctx, req) {
   const json = (status, value) => ({ status, type: TYPES.json, body: Buffer.from(JSON.stringify(value)) });
   const text = (status, s) => ({ status, type: TYPES.txt, body: Buffer.from(s) });
   const bad = (detail) => json(400, { code: "Invalid", detail });
-  const h = (name) => req.headers[name];
-  if (!/^(127\.0\.0\.1|localhost):\d{1,5}$/.test(h("host") ?? "")) return text(403, "Host not allowed");
-  if (h("origin") !== undefined && h("origin") !== `http://${h("host")}`) return text(403, "Origin not allowed");
-  const site = h("sec-fetch-site");
-  if (req.path.startsWith("/api/") && site !== undefined && site !== "same-origin" && site !== "none") return text(403, "not from the page");
-  if (req.method !== "GET" && req.method !== "HEAD" && h(WRITE_HEADER) === undefined) return text(403, "not from the page");
+  const no = refuse(req, { write: WRITE_HEADER });
+  if (no) return text(403, no);
   const projects = (ctx.projects ??= new Projects());
   const comments = (ctx.comments ??= new Comments());
   /** The agents waiting for a comment now: a key → {id (null: any project), until}. */
@@ -1588,123 +1583,10 @@ function ownBuild() {
   return files.map((f) => Math.floor(fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36)).join("-");
 }
 
-function listen(first) {
-  return new Promise((resolve, reject) => {
-    const attempt = (port) => {
-      const server = http.createServer();
-      server.once("error", (e) => (port < first + PORT_TRIES ? attempt(port + 1) : reject(e)));
-      server.listen(port, "127.0.0.1", () => resolve({ server, port: server.address().port }));
-    };
-    attempt(first);
-  });
-}
+const shell = new PageServer({ name: "tome-etl", kind: "etl", script: ME, home: homeDir, build: ownBuild });
 
-// `<home>/servers/main.json` holds {pid, url, port, root, kind: "etl", startedAt}, like the other local pages.
-const stateFile = () => path.join(homeDir(), "servers", "main.json");
-const logFile = () => path.join(homeDir(), "servers", "main.log");
-
-async function ping(port) {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(2000) });
-    const v = res.ok ? await res.json() : null;
-    return v?.ok === true ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-async function running() {
-  const state = readJson(stateFile());
-  if (!state) return null;
-  const who = await ping(state.port);
-  return who && who.pid === state.pid && who.home === homeDir() ? { ...state, build: who.build } : null;
-}
-
-async function until(ms, done) {
-  const end = Date.now() + ms;
-  for (;;) {
-    if (await done()) return true;
-    if (Date.now() >= end) return false;
-    await sleep(100);
-  }
-}
-
-export async function serve(firstPort = DEFAULT_PORT) {
-  const { server, port } = await listen(firstPort);
-  const ctx = { build: ownBuild() };
-  server.on("request", (req, res) => {
-    const chunks = [];
-    let size = 0;
-    let closed = false;
-    res.on("close", () => (closed = true));
-    req.on("data", (c) => {
-      size += c.length;
-      if (size > MAX_BODY) req.destroy();
-      else chunks.push(c);
-    });
-    req.on("end", async () => {
-      let out;
-      try {
-        const url = new URL(req.url, "http://x");
-        const pathname = decodeURIComponent(url.pathname);
-        if (pathname.includes("\0")) throw new Error("nul");
-        out = await handle(ctx, { method: req.method, path: pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks), gone: () => closed });
-      } catch {
-        out = { status: 400, type: TYPES.txt, body: Buffer.from("bad request\n") };
-      }
-      res.writeHead(out.status, {
-        "Content-Type": out.type,
-        "Content-Length": out.body.length,
-        "Cache-Control": "no-cache",
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer",
-        "X-Frame-Options": "DENY",
-        "Content-Security-Policy": PAGE_CSP,
-        ...(out.headers ?? {}),
-      });
-      res.end(req.method === "HEAD" ? undefined : out.body);
-    });
-  });
-  const url = `http://127.0.0.1:${port}/`;
-  fs.mkdirSync(path.dirname(stateFile()), { recursive: true, mode: 0o700 });
-  atomicWrite(stateFile(), Buffer.from(JSON.stringify({ pid: process.pid, url, port, root: homeDir(), kind: "etl", startedAt: now() }, null, 2)), 0o600);
-  const bye = () => {
-    if (readJson(stateFile())?.pid === process.pid) fs.rmSync(stateFile(), { force: true });
-    process.exit(0);
-  };
-  process.on("SIGTERM", bye);
-  process.on("SIGINT", bye);
-  console.error(`tome-etl: ${url}`);
-  return { server, port, url };
-}
-
-async function stop() {
-  const state = await running();
-  if (!state) {
-    fs.rmSync(stateFile(), { force: true });
-    return { stopped: false, note: "it was not running" };
-  }
-  try {
-    process.kill(state.pid, "SIGTERM");
-  } catch {
-    // already gone
-  }
-  await until(3000, async () => (await ping(state.port))?.pid !== state.pid);
-  fs.rmSync(stateFile(), { force: true });
-  return { stopped: true, pid: state.pid };
-}
-
-async function ensure(port) {
-  let state = await running();
-  if (state && state.build === ownBuild()) return { ...state, reused: true };
-  if (state) await stop(); // an older build: replaced
-  fs.mkdirSync(path.dirname(logFile()), { recursive: true, mode: 0o700 });
-  const log = fs.openSync(logFile(), "a", 0o600);
-  const child = spawn(process.execPath, [ME, "serve", "--port", String(port)], { detached: true, stdio: ["ignore", log, log] });
-  child.unref();
-  fs.closeSync(log);
-  if (!(await until(8000, async () => (state = await running()) !== null))) throw new Error(`it did not start: see ${logFile()}`);
-  return { ...state, reused: false };
+export function serve(firstPort = DEFAULT_PORT) {
+  return shell.serve(firstPort, { handle, csp: PAGE_CSP, maxBody: MAX_BODY });
 }
 
 // ---- the command ----
@@ -1730,6 +1612,7 @@ etl.mjs check PROJECT               ${PLAN_FILE}: what is wrong (problems), what
 etl.mjs scaffold PROJECT [NAME…]    write the .sql and .yml of those plans (none named: every plan not written yet); never over a file
 etl.mjs list                        the opened projects
 etl.mjs close PROJECT               take it off the list (the files stay)
+etl.mjs status                      (no PROJECT) whether the page runs, its port and address, and the opened projects
 etl.mjs stop                        end the page's process
 etl.mjs serve                       run the page here, in the foreground
 
@@ -1785,9 +1668,10 @@ async function main(argv) {
   };
   try {
     if (command === "serve") return void (await serve(port));
-    if (command === "stop") return print(await stop());
+    if (command === "stop") return print(await shell.stop());
+    if (command === "status" && words.length === 0) return print(await shell.status((url) => projects.list().map((d) => ({ id: d.id, root: d.root, title: d.title, url: url && urlOf(url, d) }))));
     if (command === "list") {
-      const state = await running();
+      const state = await shell.running();
       return print(projects.list().map((d) => ({ ...d, url: state ? urlOf(state.url, d) : null, comments: comments.load(d).threads.filter((t) => !t.resolved).length })));
     }
     if (command === "close") {
@@ -1802,7 +1686,7 @@ async function main(argv) {
         if (!d) fail("--select needs a project");
         node = (parseSelect(loadProject(d.root), opt.select) ?? fail(`no model ${opt.select}`)).node.id;
       }
-      const state = await ensure(port);
+      const state = await shell.ensure(port);
       const res = { url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(ME)} stop` };
       if (!d) return print(res);
       const s = summary(d.root, d.id);
@@ -1864,7 +1748,7 @@ async function main(argv) {
       const again = `node ${JSON.stringify(ME)} comments${d ? " " + JSON.stringify(d.root) : ""} --wait`;
       for (;;) {
         try {
-          const state = await ensure(port);
+          const state = await shell.ensure(port);
           const query = new URLSearchParams(d ? { id: d.id } : {});
           const res = await fetch(`${state.url}api/comments/take?${query}`, { method: "POST", headers: { [WRITE_HEADER]: "1" }, signal: AbortSignal.timeout(WAIT_MS + 15000) });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);

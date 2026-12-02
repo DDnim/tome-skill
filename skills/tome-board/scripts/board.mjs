@@ -8,16 +8,14 @@
 // board folder: `<name>.excalidraw.md`, a bare `<name>.excalidraw`, and the
 // picture beside a drawing (`<name>.png`).
 
-import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PageServer, refuse } from "./page-server.mjs";
 
 export const DEFAULT_PORT = 4740;
-const PORT_TRIES = 30;
 const DEFAULT_BOARD_DIR = "Excalidraw";
 const PLUGIN_SETTINGS = ".obsidian/plugins/obsidian-excalidraw-plugin/data.json";
 const EXT_MD = ".excalidraw.md";
@@ -521,15 +519,11 @@ export async function handle(ctx, req) {
   const json = (status, value) => ({ status, type: TYPES.json, body: Buffer.from(JSON.stringify(value)) });
   const text = (status, s) => ({ status, type: TYPES.txt, body: Buffer.from(s) });
   const bad = (detail) => json(400, { code: "Invalid", detail });
-  const h = (name) => req.headers[name];
   // Only a page this process served may ask (or no page: a command line).
   // This machine by name, at any port: a forwarded port (a container's) may
   // not be this process's. The origin has to be that same address.
-  if (!/^(127\.0\.0\.1|localhost):\d{1,5}$/.test(h("host") ?? "")) return text(403, "Host not allowed");
-  if (h("origin") !== undefined && h("origin") !== `http://${h("host")}`) return text(403, "Origin not allowed");
-  const site = h("sec-fetch-site");
-  if (req.path.startsWith("/api/") && site !== undefined && site !== "same-origin" && site !== "none") return text(403, "not from the board page");
-  if (req.method !== "GET" && req.method !== "HEAD" && h(WRITE_HEADER) === undefined) return text(403, "not from the board page");
+  const no = refuse(req, { write: WRITE_HEADER, page: "the board page" });
+  if (no) return text(403, no);
 
   const { boards } = ctx;
   const comments = (ctx.comments ??= new Comments(boards.root));
@@ -696,147 +690,26 @@ function ownBuild() {
   return parts.map((n) => Math.floor(n).toString(36)).join("-");
 }
 
-function listen(first) {
-  return new Promise((resolve, reject) => {
-    const attempt = (port) => {
-      const server = http.createServer();
-      server.once("error", (e) => (port < first + PORT_TRIES ? attempt(port + 1) : reject(e)));
-      server.listen(port, "127.0.0.1", () => resolve({ server, port: server.address().port }));
-    };
-    attempt(first);
-  });
-}
-
-// ---- where the running process is written down ----
+// ---- the process ----
 //
-// `<home>/servers/<id>.json` holds {pid, url, port, root, kind: "board",
-// startedAt}: the same fields claude-slides and claude-design write beside
-// their folders (`.artifact-server.json`), so one list can show them all.
+// One process per vault, noted in `<home>/servers/<id>.json` (see
+// page-server.mjs), its root the vault.
 
 function homeDir() {
   return process.env.TOME_BOARD_HOME || path.join(os.homedir(), ".tome-board");
 }
-const stateFile = (vault) => path.join(homeDir(), "servers", shortHash(vault) + ".json");
-const logFile = (vault) => stateFile(vault).replace(/\.json$/, ".log");
-function readState(vault) {
-  try {
-    return JSON.parse(fs.readFileSync(stateFile(vault), "utf8"));
-  } catch {
-    return null;
-  }
-}
 
-async function ping(port) {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(2000) });
-    const v = res.ok ? await res.json() : null;
-    return v?.ok === true ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The process the state file names, when it answers as that pid for this vault. */
-async function running(vault) {
-  const state = readState(vault);
-  if (!state) return null;
-  const who = await ping(state.port);
-  return who && who.pid === state.pid && who.vault === vault ? { ...state, build: who.build } : null;
-}
-
-async function until(ms, done) {
-  const end = Date.now() + ms;
-  for (;;) {
-    if (await done()) return true;
-    if (Date.now() >= end) return false;
-    await new Promise((r) => setTimeout(r, 100));
-  }
+/** The page server of a vault. */
+function shellOf(vault) {
+  const root = fs.realpathSync(vault);
+  return new PageServer({ name: "tome-board", kind: "board", script: path.join(here, "board.mjs"), home: homeDir, id: shortHash(root), root: () => root, ping: "vault", args: ["--vault", root], build: ownBuild });
 }
 
 /** Serves until the process ends. */
-export async function serve(vault, firstPort = DEFAULT_PORT) {
+export function serve(vault, firstPort = DEFAULT_PORT) {
   const boards = new Boards(vault);
-  const { server, port } = await listen(firstPort);
-  const ctx = { boards, port, web: editorDir(), build: ownBuild() };
-  server.on("request", (req, res) => {
-    const chunks = [];
-    let size = 0;
-    let closed = false;
-    res.on("close", () => (closed = true));
-    req.on("data", (c) => {
-      size += c.length;
-      if (size > MAX_BODY) req.destroy();
-      else chunks.push(c);
-    });
-    req.on("end", async () => {
-      let out;
-      try {
-        const url = new URL(req.url, "http://x");
-        const pathname = decodeURIComponent(url.pathname);
-        if (pathname.includes("\0")) throw new Error("nul");
-        out = await handle(ctx, { method: req.method, path: pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks), gone: () => closed });
-      } catch {
-        out = { status: 400, type: TYPES.txt, body: Buffer.from("bad request\n") };
-      }
-      res.writeHead(out.status, {
-        "Content-Type": out.type,
-        "Content-Length": out.body.length,
-        "Cache-Control": "no-cache",
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer",
-        "X-Frame-Options": "DENY",
-        "Content-Security-Policy": CSP,
-      });
-      res.end(req.method === "HEAD" ? undefined : out.body);
-    });
-  });
-  const file = stateFile(boards.root);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const url = `http://127.0.0.1:${port}/`;
-  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, url, port, root: boards.root, kind: "board", startedAt: new Date().toISOString() }, null, 2), { mode: 0o600 });
-  const bye = () => {
-    if (readState(boards.root)?.pid === process.pid) fs.rmSync(file, { force: true });
-    process.exit(0);
-  };
-  process.on("SIGTERM", bye);
-  process.on("SIGINT", bye);
-  console.error(`tome-board: ${url} (vault ${boards.root}, page ${ctx.web ?? "not built"})`);
-  return { server, port, url };
-}
-
-function kill(pid) {
-  try {
-    process.kill(pid, "SIGTERM");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function stop(vault) {
-  const state = await running(vault);
-  if (!state) {
-    fs.rmSync(stateFile(vault), { force: true });
-    return { stopped: false, note: "it was not running" };
-  }
-  kill(state.pid);
-  await until(3000, async () => (await ping(state.port))?.pid !== state.pid);
-  fs.rmSync(stateFile(vault), { force: true });
-  return { stopped: true, pid: state.pid };
-}
-
-/** Starts the process when none of this build is running for the vault; returns its state. */
-async function ensure(vault, port) {
-  let state = await running(vault);
-  if (state && state.build === ownBuild()) return { ...state, reused: true };
-  if (state) await stop(vault); // an older build: replaced
-  fs.mkdirSync(path.dirname(stateFile(vault)), { recursive: true, mode: 0o700 });
-  const log = fs.openSync(logFile(vault), "a", 0o600);
-  const child = spawn(process.execPath, [path.join(here, "board.mjs"), "serve", "--vault", vault, "--port", String(port)], { detached: true, stdio: ["ignore", log, log] });
-  child.unref();
-  fs.closeSync(log);
-  if (!(await until(8000, async () => (state = await running(vault)) !== null))) throw new Error(`it did not start: see ${logFile(vault)}`);
-  return { ...state, reused: false };
+  const ctx = { boards, web: editorDir() };
+  return shellOf(boards.root).serve(firstPort, { handle, ctx, csp: CSP, maxBody: MAX_BODY, note: () => `(vault ${boards.root}, page ${ctx.web ?? "not built"})` });
 }
 
 /** The vault: `--vault`, $TOME_BOARD_VAULT, the one Agent Tome is set to, else the nearest folder above here that Obsidian opened. */
@@ -876,6 +749,7 @@ const USAGE = `tome-board: the drawing board (Excalidraw), a process of its own
 board.mjs open [NAME]   start it if needed; prints {url, …} (NAME: that drawing; none: the list of drawings)
 board.mjs new TITLE     make an empty drawing; prints its address, files and the lines that attach it to a card
 board.mjs list          the drawings: [{name, path, file, png, mtime}]
+board.mjs status        whether it runs for the vault, its port and address
 board.mjs stop          end it
 board.mjs serve         run it here, in the foreground
 
@@ -920,7 +794,8 @@ async function main(argv) {
     return { name, url: boardUrl(base, name), file: path.join(boards.root, rel), png, attach: [`![[${name}.excalidraw]]`, `添付画像: ${png}`] };
   };
   if (command === "serve") return void (await serve(vault, port));
-  if (command === "stop") return print(await stop(vault));
+  if (command === "stop") return print(await shellOf(vault).stop());
+  if (command === "status") return print(await shellOf(vault).status(() => undefined));
   if (command === "list") {
     const boards = new Boards(vault);
     return print(boards.list().map((b) => ({ name: b.name, path: b.path, file: path.join(boards.root, b.path), png: b.png ? path.join(boards.root, pngPath(b.path)) : null, mtime: new Date(b.mtime).toISOString() })));
@@ -930,7 +805,7 @@ async function main(argv) {
     if (command === "new" && words.length === 0) fail("new needs a title");
     let state;
     try {
-      state = await ensure(vault, port);
+      state = await shellOf(vault).ensure(port);
     } catch (e) {
       fail(e.message);
     }
@@ -972,7 +847,7 @@ async function main(argv) {
     const again = `node ${JSON.stringify(me)} comments${words.length ? " " + JSON.stringify(words[0]) : ""} --wait --vault ${JSON.stringify(vault)}`;
     for (;;) {
       try {
-        const state = await ensure(vault, port);
+        const state = await shellOf(vault).ensure(port);
         const query = new URLSearchParams(rel === null ? {} : { path: rel });
         const res = await fetch(`${state.url}api/comments/take?${query}`, { method: "POST", headers: { [WRITE_HEADER]: "1" }, signal: AbortSignal.timeout(WAIT_MS + 15000) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);

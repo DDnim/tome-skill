@@ -1,0 +1,10 @@
+{
+  "name": "tome-page-server-tests",
+  "private": true,
+  "description": "Tests of the page server every tome skill shares (shared/page-server.mjs, copied into skills/tome-*/scripts by scripts/sync-shared.mjs).",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}
