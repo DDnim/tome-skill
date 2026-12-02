@@ -105,6 +105,34 @@ const zh = {
   "No comments yet. Select a step and press Comment.": "还没有评论。选一个步骤，按「评论」。",
   "{n} open comments": "{n} 条未解决的评论",
   "run {run}": "{run} 那次",
+  "Writes outside": "写到外面",
+  "Params of this run": "这次的参数",
+  "(empty)": "（空）",
+  "default": "默认",
+  "was {v}": "原来是 {v}",
+  "Made": "已做成",
+  "To be made again": "要重新生成",
+  "Not made yet": "还没生成",
+  "Can not be copied": "没法复制",
+  "Another SKILL.md is there": "位置被占了",
+  "No place for it": "没地方放",
+  "File": "文件",
+  "Also at": "也指向它",
+  "How": "方式",
+  "A copy, whole by itself: it runs on another machine as it is": "独立的一份：带着流水线和运行器的副本，换台机器也能跑",
+  "Points at this folder: this machine only": "指向这个文件夹：只在这台机器上能用",
+  "Made at": "生成于",
+  "Params": "参数",
+  "must be given": "必须给",
+  "default: the day it runs": "默认：运行那天",
+  "Reports when done": "完成时报告",
+  "The pipeline changed after SKILL.md was made: the skill still tells the old one. Make it again (or comment, and the agent does it):": "SKILL.md 生成之后流水线改过，skill 说的还是旧的。重新生成（或者评论让 agent 去做）：",
+  "Not made yet. To make it:": "还没生成。生成：",
+  "It can not be copied:": "没法复制成独立的 skill：",
+  "Make those paths the pipeline's own, or set link: true in skill (this machine only).": "把这些路径改成流水线自己的，或者在 skill 里写 link: true（只在这台机器上用）。",
+  "A SKILL.md not made from this pipeline is in its place: write skill.to or another skill.name.": "这个位置已经有一份不是从这条流水线生成的 SKILL.md：写 skill.to，或者换个 skill.name。",
+  "No .claude/ folder above the pipeline: write skill.to, the folder for SKILL.md.": "流水线上面没有 .claude/ 文件夹：在 skill.to 写 SKILL.md 放哪。",
+  "Not made yet.": "还没生成。",
 };
 const ja = {
   "Pipelines": "パイプライン",
@@ -202,6 +230,34 @@ const ja = {
   "No comments yet. Select a step and press Comment.": "コメントはまだありません。ステップを選んで「コメント」を押します。",
   "{n} open comments": "未解決のコメント {n} 件",
   "run {run}": "{run} の実行",
+  "Writes outside": "外に書く",
+  "Params of this run": "この実行のパラメータ",
+  "(empty)": "（空）",
+  "default": "既定",
+  "was {v}": "前は {v}",
+  "Made": "作成済み",
+  "To be made again": "作り直しが必要",
+  "Not made yet": "まだ作っていない",
+  "Can not be copied": "コピーできない",
+  "Another SKILL.md is there": "別の SKILL.md がある",
+  "No place for it": "置き場所がない",
+  "File": "ファイル",
+  "Also at": "ここからも",
+  "How": "方式",
+  "A copy, whole by itself: it runs on another machine as it is": "単体で動くコピー：パイプラインとランナーの写し付きで、別のマシンでもそのまま動く",
+  "Points at this folder: this machine only": "このフォルダを指す：このマシンだけで使える",
+  "Made at": "作成日時",
+  "Params": "パラメータ",
+  "must be given": "必須",
+  "default: the day it runs": "既定：実行日",
+  "Reports when done": "完了時に報告",
+  "The pipeline changed after SKILL.md was made: the skill still tells the old one. Make it again (or comment, and the agent does it):": "SKILL.md を作った後にパイプラインが変わり、skill は古い内容のままです。作り直す（またはコメントで agent に頼む）：",
+  "Not made yet. To make it:": "まだ作っていません。作るには：",
+  "It can not be copied:": "単体のコピーにできません：",
+  "Make those paths the pipeline's own, or set link: true in skill (this machine only).": "これらのパスをパイプライン自身のものにするか、skill に link: true を書いてください（このマシンだけで使う）。",
+  "A SKILL.md not made from this pipeline is in its place: write skill.to or another skill.name.": "ここには、このパイプラインから作ったものではない SKILL.md があります。skill.to を書くか、skill.name を変えてください。",
+  "No .claude/ folder above the pipeline: write skill.to, the folder for SKILL.md.": "パイプラインの上に .claude/ フォルダがありません。skill.to に SKILL.md の置き場所を書いてください。",
+  "Not made yet.": "まだ作っていません。",
 };
 export const tables = { zh, ja };
 const language = navigator.language || "en";
@@ -238,6 +294,7 @@ const api = {
   answer: (id, body) => call("/api/answer?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
   comments: (id) => call("/api/comments?" + q({ id })),
   comment: (id, body) => call("/api/comments?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
+  skill: (id) => call("/api/skill?" + q({ id })),
 };
 const fileUrl = (id, run, step, file, params = {}) => `/o/${id}/${encodeURIComponent(run)}/${encodeURIComponent(step)}/${file.split("/").map(encodeURIComponent).join("/")}${Object.keys(params).length ? "?" + q(params) : ""}`;
 
@@ -305,6 +362,10 @@ async function showList() {
 
 // ---- one pipeline ----
 
+/** The skill made from the pipeline, chosen like a step (its chip in the bar). */
+const SKILL = "@skill";
+const SKILL_STATE = { ok: "Made", stale: "To be made again", missing: "Not made yet", blocked: "Can not be copied", foreign: "Another SKILL.md is there", nowhere: "No place for it" };
+const SKILL_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const COL = 236;
 const ROW = 92;
 const NODE_W = 176;
@@ -388,7 +449,7 @@ function graphHtml(v, sel, pins = {}) {
   const nodes = v.steps
     .map((s) => {
       const line = stepLine(v, s);
-      return `<button class="node ${line.cls}${s.id === sel ? " sel" : ""}" data-step="${esc(s.id)}" style="left:${pos[s.id][0]}px;top:${pos[s.id][1]}px">${pins[s.id] ? `<span class="pin${pins[s.id].look}">${pins[s.id].n}</span>` : ""}<span class="k">${esc(s.kind)}</span><div class="t">${esc(s.title)} ${s.title !== s.id ? `<span class="mono">${esc(s.id)}</span>` : ""}</div><div class="s" title="${esc(line.text)}">${esc(line.text)}</div></button>`;
+      return `<button class="node ${line.cls}${s.id === sel ? " sel" : ""}" data-step="${esc(s.id)}" style="left:${pos[s.id][0]}px;top:${pos[s.id][1]}px">${pins[s.id] ? `<span class="pin${pins[s.id].look}">${pins[s.id].n}</span>` : ""}<span class="k">${esc(s.kind)}</span>${s.outside ? `<span class="out" title="${esc(t("Writes outside"))}: ${esc(s.outside)}">↗</span>` : ""}<div class="t">${esc(s.title)} ${s.title !== s.id ? `<span class="mono">${esc(s.id)}</span>` : ""}</div><div class="s" title="${esc(line.text)}">${esc(line.text)}</div></button>`;
     })
     .join("");
   const marker = (id, color) => `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:${color};stroke:none"/></marker>`;
@@ -405,6 +466,7 @@ function defHtml(s) {
   if (s.retry) rows.push([t("Retries"), String(s.retry)]);
   if (s.timeoutMs) rows.push([t("Time limit"), dur(s.timeoutMs)]);
   if (s.fresh) rows.push([t("Always runs"), esc(t("yes (it reads the outside world)"))]);
+  if (s.outside) rows.push([t("Writes outside"), `<span class="outside">↗</span> ${esc(s.outside)}`]);
   const note = s.note ? `<p class="note">${esc(s.note)}</p>` : "";
   return `${note}<dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
 }
@@ -480,10 +542,11 @@ async function showPipeline(id) {
   const inState = (st) => openThreads().filter((x) => stateOf(x) === st);
 
   root.innerHTML = `<div class="pipe">
-    <header class="bar"><a href="/" aria-label="${esc(t("All pipelines"))}">←</a><span class="name"></span><span class="path mono"></span><span class="grow"></span><span class="warn"></span><span class="busy dim"></span><div class="runs"></div><span class="agent-pill"></span><button class="primary sendall" disabled></button><button class="toggle"></button></header>
+    <header class="bar"><a href="/" aria-label="${esc(t("All pipelines"))}">←</a><span class="name"></span><span class="path mono"></span><button class="skill-chip" hidden></button><span class="grow"></span><span class="warn"></span><span class="busy dim"></span><div class="runs"></div><span class="agent-pill"></span><button class="primary sendall" disabled></button><button class="toggle"></button></header>
     <div class="body">
       <main class="main">
-        <div class="legend"><span class="plan">${esc(t("Not written yet"))}</span><span class="done">${esc(t("Done"))}</span><span class="skipped">${esc(t("Unchanged, taken"))}</span><span class="running">${esc(t("Running"))}</span><span class="failed">${esc(t("Failed"))}</span><span class="waiting">${esc(t("Waits for you"))}</span></div>
+        <div class="params" hidden></div>
+        <div class="legend"><span class="plan">${esc(t("Not written yet"))}</span><span class="done">${esc(t("Done"))}</span><span class="skipped">${esc(t("Unchanged, taken"))}</span><span class="running">${esc(t("Running"))}</span><span class="failed">${esc(t("Failed"))}</span><span class="waiting">${esc(t("Waits for you"))}</span><span class="outside" hidden>${esc(t("Writes outside"))}</span></div>
         <div class="graph-wrap"></div>
         <div class="lower"><section class="pane left"></section><section class="pane right"></section></div>
       </main>
@@ -501,6 +564,23 @@ async function showPipeline(id) {
     $(".warn").textContent = v.problems.length ? t("{n} problems in pipeline.json", { n: v.problems.length }) : "";
     $(".warn").title = v.problems.join("\n");
     $(".busy").textContent = v.busy ? t("Running now (pid {pid})", { pid: v.busy.pid }) : "";
+    const chip = $(".skill-chip");
+    chip.hidden = !v.skill;
+    if (v.skill) {
+      chip.className = `skill-chip ${v.skill.state === "ok" ? "" : v.skill.state === "missing" ? "missing" : "stale"}${sel === SKILL ? " on" : ""}`;
+      chip.innerHTML = `${SKILL_ICON}skill <b>/${esc(v.skill.name)}</b>${v.skill.state === "ok" ? "" : ` · ${esc(t(SKILL_STATE[v.skill.state]))}`}`;
+      chip.title = t(SKILL_STATE[v.skill.state]);
+    }
+    const params = $(".params");
+    const values = v.run?.params;
+    params.hidden = !values || !v.params.length;
+    if (values) {
+      const from = (n) => (Object.hasOwn(v.run.was ?? {}, n) ? t("was {v}", { v: v.run.was[n] === "" ? t("(empty)") : v.run.was[n] }) : (v.run.set ?? []).includes(n) ? "--set" : t("default"));
+      params.innerHTML = `<span class="lbl">${esc(t("Params of this run"))}</span>${Object.entries(values)
+        .map(([n, x]) => `<span class="p"><span class="k">${esc(n)}</span><span class="v${x === "" ? " dim" : ""}">${esc(x === "" ? t("(empty)") : x)}</span><span class="src">${esc(from(n))}</span></span>`)
+        .join("")}`;
+    }
+    $(".legend .outside").hidden = !v.steps.some((s) => s.outside);
     const runName = v.run?.run ?? null;
     $(".runs").innerHTML = v.runs.map((r) => `<button data-run="${esc(r.run)}" class="${r.run === runName ? "on" : ""}"><span class="dot ${esc(r.state ?? "")}"></span>${esc(shortRun(r.run))}${r.state && r.state !== "done" ? ` ${esc(t(r.state))}` : ""}</button>`).join("");
     const n = openThreads().length;
@@ -523,6 +603,7 @@ async function showPipeline(id) {
   const renderLower = async (force) => {
     const left = $(".left");
     const right = $(".right");
+    if (sel === SKILL && v.skill) return void (await renderSkill(force));
     const s = v.steps.find((x) => x.id === sel);
     if (!s) {
       left.innerHTML = `<p class="empty">${esc(t("Select a step."))}</p>`;
@@ -562,6 +643,40 @@ async function showPipeline(id) {
     for (const box of right.querySelectorAll(".preview")) previewInto(box, fileUrl(id, runName, s.id, box.dataset.file), box.dataset.file, Number(box.dataset.size));
   };
 
+  /** The skill made from the pipeline: where it is, how it runs, whether it is up to date, and its SKILL.md. */
+  const renderSkill = async (force) => {
+    const left = $(".left");
+    const right = $(".right");
+    const sk = v.skill;
+    const key = JSON.stringify(["skill", sk, v.params, v.steps.map((s) => s.outside)]);
+    if (key === lowerKey && !force) return;
+    lowerKey = key;
+    const code = (x) => `<code>${esc(x)}</code>`;
+    const param = (x) => `${code(x.name)}${x.default === null ? ` (${esc(t("must be given"))})` : x.default === "{today}" ? ` (${esc(t("default: the day it runs"))})` : x.default === "" ? "" : ` (${esc(t("default"))} ${code(x.default)})`}`;
+    const outside = v.steps.filter((s) => s.outside);
+    const rows = [
+      [t("File"), sk.file ? code(sk.file) : esc(t("(none)"))],
+      ...(sk.link ? [[t("Also at"), code(sk.link)]] : []),
+      [t("How"), esc(t(sk.mode === "copy" ? "A copy, whole by itself: it runs on another machine as it is" : "Points at this folder: this machine only"))],
+      ...(sk.madeAt ? [[t("Made at"), esc(new Date(sk.madeAt).toLocaleString())]] : []),
+      [t("Params"), v.params.length ? v.params.map(param).join(" · ") : esc(t("(none)"))],
+      [t("Writes outside"), outside.length ? outside.map((s) => code(s.id)).join(" · ") : esc(t("(none)"))],
+      [t("Reports when done"), sk.results.length ? sk.results.map(code).join(" · ") : esc(t("(none)"))],
+    ];
+    const fix = `<code>${esc(sk.fix)}</code>`;
+    const hint = {
+      ok: "",
+      stale: `<div class="hint warn">${esc(t("The pipeline changed after SKILL.md was made: the skill still tells the old one. Make it again (or comment, and the agent does it):"))}<br>${fix}</div>`,
+      missing: `<div class="hint">${esc(t("Not made yet. To make it:"))}<br>${fix}</div>`,
+      blocked: `<div class="hint warn">${esc(t("It can not be copied:"))}<ul>${sk.stops.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>${esc(t("Make those paths the pipeline's own, or set link: true in skill (this machine only)."))}</div>`,
+      foreign: `<div class="hint warn">${esc(t("A SKILL.md not made from this pipeline is in its place: write skill.to or another skill.name."))}</div>`,
+      nowhere: `<div class="hint warn">${esc(t("No .claude/ folder above the pipeline: write skill.to, the folder for SKILL.md."))}</div>`,
+    }[sk.state];
+    left.innerHTML = `<div class="headline"><h2>skill <span class="mono">/${esc(sk.name)}</span></h2><span class="st ${sk.state === "ok" ? "done" : "waiting"}">${esc(t(SKILL_STATE[sk.state]))}</span><span class="grow"></span><button class="comment-here">${esc(t("Comment"))}</button></div><p class="note">${esc(sk.description)}</p><dl class="kv">${rows.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${x}</dd>`).join("")}</dl>${hint}`;
+    const got = sk.madeAt ? await api.skill(id).catch(() => null) : null;
+    right.innerHTML = `<h3 style="margin-top:0">SKILL.md</h3>${got?.text ? `<pre class="skill-md">${esc(got.text)}</pre>` : `<p class="empty">${esc(t("Not made yet."))}</p>`}`;
+  };
+
   const answerHtml = (s) => {
     const choices = s.choicesList ?? [];
     return `<form class="answer" style="margin-top:12px"><p style="margin:0 0 8px;font-weight:600">${esc(s.ask)}</p>${choices.map((c, i) => `<label class="choice"><input type="radio" name="c" value="${esc(c)}"> <span class="mono dim">${i + 1}</span> <span>${esc(c)}</span></label>`).join("")}${choices.length ? `<div class="dim" style="font-size:12px;margin:6px 0 4px">${esc(t("Or write your own:"))}</div>` : ""}<textarea name="text" aria-label="${esc(t("Answer"))}"></textarea><div class="go"><button class="primary" type="submit">${esc(t("Send answer"))}</button><span class="msg dim" style="font-size:12px"></span></div></form>`;
@@ -598,6 +713,7 @@ async function showPipeline(id) {
   root.addEventListener("click", (e) => {
     const node = e.target.closest(".node");
     if (node) return void select(node.dataset.step);
+    if (e.target.closest(".skill-chip")) return void select(SKILL);
     const r = e.target.closest(".runs button");
     if (r) {
       chosenRun = r.dataset.run === v.runs[0]?.run ? null : r.dataset.run;
@@ -605,6 +721,12 @@ async function showPipeline(id) {
     }
     if (e.target.closest(".toggle")) return void page.classList.toggle("panel-open");
     if (e.target.closest(".sendall")) return void sendAll();
+    if (e.target.closest(".comment-here") && sel === SKILL) {
+      cm.draft = null;
+      page.classList.add("panel-open");
+      renderPanel();
+      return void panel.querySelector('.composer[data-key="new"] textarea')?.focus();
+    }
     const s = e.target.closest(".comment-here") && v.steps.find((x) => x.id === sel);
     if (s) {
       cm.draft = { step: s.id, title: s.title, run: v.run?.run ?? null };

@@ -4,6 +4,7 @@
 // server's rules (only opened pipelines, only files of their runs), and the
 // comments on a step that an agent takes and answers.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 process.env.TOME_PIPELINE_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-pipeline-home-")));
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-pipeline/scripts");
-const { answer, checkPipeline, cleanAnchor, Comments, handle, holder, lastLine, layout, listRuns, makePipeline, parseDuration, Pipelines, readPipeline, readStatus, relParts, runPipeline, threadState, view } = await import(path.join(scripts, "pipeline.mjs"));
+const { answer, checkPipeline, cleanAnchor, Comments, handle, holder, lastLine, layout, listRuns, makePipeline, makeSkill, parseDuration, parseSets, Pipelines, readPipeline, readStatus, relParts, runPipeline, runsDir, skillState, threadState, view } = await import(path.join(scripts, "pipeline.mjs"));
 
 /** A pipeline's folder with these steps and files; `calls.log` beside it gets a line per step that ran. */
 function folder(steps, files = {}, extra = {}) {
@@ -239,6 +240,199 @@ test("an agent step: its prompt with where the inputs are and what to write, on 
   assert.ok(fs.existsSync(path.join(dir, "runs", st.run, "write/_prompt.md")));
 });
 
+const todayHere = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+test("params: checked; given with --set or taken from the default; only for the steps that read them; a changed one runs those again", async () => {
+  const bad = folder([{ id: "a", kind: "sh", run: "true" }], {}, { params: [{ name: "Bad" }, { name: "x", steps: ["nope"], colour: 1 }, { name: "x" }, { name: "y", default: 3 }] });
+  const problems = checkPipeline(bad).problems.join("\n");
+  for (const re of [/params\[0\]: name is lowercase/, /param "x": steps names "nope"/, /param "x": unknown field colour/, /a second param "x"/, /param "y": default is a text/]) assert.match(problems, re);
+  assert.deepEqual(parseSets(["who=Ann", "note=a=b", "empty="]), { who: "Ann", note: "a=b", empty: "" });
+  assert.throws(() => parseSets(["Who"]), /--set takes name=value/);
+
+  const dir = folder(
+    [
+      { id: "greet", kind: "sh", run: "steps/greet.sh", out: ["g.txt"] },
+      { id: "post", kind: "sh", run: "steps/post.sh", needs: ["greet"], out: ["p.txt"], outside: "posts it" },
+    ],
+    {
+      "steps/greet.sh": sh('echo "hi $PARAM_WHO on $PARAM_DAY trial=${PARAM_TRIAL-unset}" > g.txt'),
+      "steps/post.sh": sh('echo "posted trial=[$PARAM_TRIAL] who=$PARAM_WHO day=${PARAM_DAY-unset}" > p.txt'),
+    },
+    { params: [{ name: "who", note: "who it is for" }, { name: "day", default: "{today}", steps: ["greet"] }, { name: "trial", default: "", steps: ["post"] }] },
+  );
+  assert.deepEqual(readPipeline(dir).problems, []);
+  assert.equal(readPipeline(dir).steps.find((s) => s.id === "post").outside, "posts it");
+  await assert.rejects(runPipeline(dir, quiet), /needs --set who=…: who it is for/);
+  await assert.rejects(runPipeline(dir, { ...quiet, set: { wo: "x" } }), /no param "wo": this pipeline has who, day, trial/);
+  await assert.rejects(runPipeline(folder([{ id: "a", kind: "sh", run: "touch a", out: ["a"] }]), { ...quiet, set: { who: "x" } }), /no params/);
+
+  const out = lines();
+  const first = await runPipeline(dir, { ...out, set: { who: "Ann", trial: "1" } });
+  const today = todayHere();
+  assert.equal(first.state, "done");
+  assert.deepEqual([first.params, first.set], [{ who: "Ann", day: today, trial: "1" }, ["who", "trial"]]);
+  assert.equal(out.out[1], `params who=Ann · day=${today} (default) · trial=1`);
+  const file = (run, f) => fs.readFileSync(path.join(dir, "runs", run, f), "utf8");
+  assert.equal(file(first.run, "greet/g.txt"), `hi Ann on ${today} trial=unset\n`);
+  assert.equal(file(first.run, "post/p.txt"), "posted trial=[1] who=Ann day=unset\n");
+
+  // The trial made real: carrying the run on, only the step that reads trial runs again.
+  fs.writeFileSync(path.join(dir, "calls.log"), "");
+  const real = await runPipeline(dir, { ...out, resume: true, set: { trial: "" } });
+  assert.equal(real.run, first.run);
+  assert.deepEqual(calls(dir), ["post"]);
+  assert.equal(file(first.run, "post/p.txt"), "posted trial=[] who=Ann day=unset\n");
+  assert.deepEqual([real.params.trial, real.was], ["", { trial: "1" }]);
+  assert.equal(out.out.findLast((l) => l.startsWith("params ")), `params who=Ann · day=${today} (default) · trial=(empty) (was 1)`);
+
+  // A new run with the same values takes every step; another value runs the steps that read it, and those after.
+  fs.writeFileSync(path.join(dir, "calls.log"), "");
+  const same = await runPipeline(dir, { ...quiet, set: { who: "Ann" } });
+  assert.deepEqual([calls(dir), same.steps.greet.state, same.steps.post.state], [[], "skipped", "skipped"]);
+  await runPipeline(dir, { ...quiet, set: { who: "Bob" } });
+  assert.deepEqual(calls(dir), ["greet", "post"]);
+  // `outside` is for people, like a note: a change to it runs nothing again.
+  const v = JSON.parse(fs.readFileSync(path.join(dir, "pipeline.json"), "utf8"));
+  v.steps[1].outside = "posts it on the wall";
+  fs.writeFileSync(path.join(dir, "pipeline.json"), JSON.stringify(v));
+  fs.writeFileSync(path.join(dir, "calls.log"), "");
+  await runPipeline(dir, { ...quiet, set: { who: "Bob" } });
+  assert.deepEqual(calls(dir), []);
+
+  // An agent step is told the params it reads.
+  const ag = folder(
+    [{ id: "write", kind: "agent", prompt: "steps/write.md", out: ["w.md"] }],
+    { "steps/write.md": "Write it.", "steps/agent.mjs": 'import fs from "node:fs";\nlet s = "";\nprocess.stdin.on("data", (d) => (s += d)).on("end", () => fs.writeFileSync("w.md", `${process.env.PARAM_TOPIC}\\n${s}`));\n' },
+    { agent: ["node", "steps/agent.mjs"], params: [{ name: "topic", default: "" }] },
+  );
+  const st = await runPipeline(ag, { ...quiet, set: { topic: "cats" } });
+  assert.match(fs.readFileSync(path.join(ag, "runs", st.run, "write/w.md"), "utf8"), /^cats\nWrite it\.[\s\S]*\nParams of this run: topic = cats\n/);
+});
+
+test("runs: kept in another folder when pipeline.json says so", async () => {
+  const away = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-pipeline-away-")));
+  const dir = folder([{ id: "a", kind: "sh", run: "echo a > a.txt", out: ["a.txt"] }], {}, { runs: path.join(away, "r") });
+  const st = await runPipeline(dir, quiet);
+  assert.equal(st.state, "done");
+  assert.equal(runsDir(dir), path.join(away, "r"));
+  assert.ok(fs.existsSync(path.join(away, "r", st.run, "a/a.txt")));
+  assert.ok(!fs.existsSync(path.join(dir, "runs")));
+  assert.deepEqual(listRuns(dir), [st.run]);
+  const home = process.env.HOME;
+  try {
+    process.env.HOME = away;
+    fs.writeFileSync(path.join(dir, "pipeline.json"), JSON.stringify({ format: 1, title: "Test", runs: "~/elsewhere", steps: [] }));
+    assert.equal(runsDir(dir), path.join(away, "elsewhere"));
+  } finally {
+    process.env.HOME = home;
+  }
+});
+
+test("skill: a pipeline made a skill, a copy whole by itself or (link) one that points at it; made again after a change", async () => {
+  const proj = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-pipeline-proj-")));
+  fs.mkdirSync(path.join(proj, ".claude"));
+  fs.mkdirSync(path.join(proj, ".agents/skills"), { recursive: true });
+  const dir = path.join(proj, "pipes/card");
+  fs.mkdirSync(path.join(dir, "steps"), { recursive: true });
+  const index = {
+    format: 1,
+    title: "Greeting card",
+    note: "Writes a greeting, asks which, posts the card.",
+    params: [{ name: "who", note: "who it is for" }],
+    skill: { name: "greeting-card", description: "Makes a greeting card. Use when asked for one." },
+    steps: [
+      { id: "greet", title: "Greet", kind: "sh", run: "steps/greet.sh", out: ["options.md"] },
+      { id: "pick", title: "Pick", kind: "human", ask: "Which line?", needs: ["greet"], choices: "greet/options.md" },
+      { id: "post", title: "Post", kind: "sh", run: "steps/post.sh", needs: ["pick"], out: ["card.txt"], outside: "posts the card on the wall" },
+    ],
+  };
+  const save = () => fs.writeFileSync(path.join(dir, "pipeline.json"), JSON.stringify(index, null, 2));
+  save();
+  fs.writeFileSync(path.join(dir, "steps/greet.sh"), 'printf -- "- Hello $PARAM_WHO\\n- Hi $PARAM_WHO\\n" > options.md\n');
+  fs.writeFileSync(path.join(dir, "steps/post.sh"), 'cat "$IN_PICK/answer.txt" > card.txt\n');
+  fs.writeFileSync(path.join(dir, ".env"), "SECRET=1\n");
+  fs.mkdirSync(path.join(dir, "runs"));
+  fs.writeFileSync(path.join(dir, "runs/old.txt"), "not copied");
+
+  assert.deepEqual(checkPipeline(dir).todo.map((x) => [x.skill, x.state]), [["greeting-card", "missing"]]);
+  const { text } = makeSkill(dir, { print: true });
+  assert.ok(text.startsWith('---\nname: greeting-card\ndescription: "Makes a greeting card. Use when asked for one."\nargument-hint: "[who]"\n---\n'));
+  for (const re of [/\| `who` \| \(none: ask for it\) \| who it is for\. \|/, /## Before you start[\s\S]*- `post` \(Post\): posts the card on the wall/, /`WAIT … · <step> waits for a person: <question> · answer: …` \| 3 \|/, /`node "<this skill's folder>\/scripts\/pipeline\.mjs"`/, /- `post\/card\.txt` \(Post\)/, /The pipeline, in its own words: Writes a greeting/]) assert.match(text, re);
+  assert.ok(!text.includes(dir) && !text.includes(os.tmpdir()), "a copy's SKILL.md names no path of this machine");
+  assert.ok(!fs.existsSync(path.join(proj, ".claude/skills")), "--print writes nothing");
+
+  const made = makeSkill(dir);
+  const sk = path.join(proj, ".claude/skills/greeting-card");
+  assert.deepEqual(made, { skill: "greeting-card", mode: "copy", file: path.join(sk, "SKILL.md"), link: path.join(proj, ".agents/skills/greeting-card"), state: "written" });
+  assert.equal(fs.readlinkSync(made.link), "../../.claude/skills/greeting-card");
+  for (const f of ["scripts/pipeline.mjs", "scripts/page-server.mjs", "scripts/page/page.js", "pipeline/steps/greet.sh", "pipeline/steps/post.sh"]) assert.ok(fs.existsSync(path.join(sk, f)), f);
+  for (const f of ["pipeline/.env", "pipeline/runs"]) assert.ok(!fs.existsSync(path.join(sk, f)), f);
+  const copied = JSON.parse(fs.readFileSync(path.join(sk, "pipeline/pipeline.json"), "utf8"));
+  assert.deepEqual([copied.skill, copied.runs, copied.steps.length], [undefined, "~/.tome-pipeline/runs/greeting-card", 3]);
+  assert.equal(makeSkill(dir).state, "unchanged");
+  assert.equal(skillState(dir).state, "ok");
+  assert.deepEqual(checkPipeline(dir).todo, []);
+
+  // The copy runs by itself, its runs out of the skill's folder.
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-pipeline-otherhome-")));
+  const env = { ...process.env, HOME: home, TOME_PIPELINE_HOME: path.join(home, ".notes") };
+  const run = spawnSync(process.execPath, [path.join(sk, "scripts/pipeline.mjs"), "run", path.join(sk, "pipeline"), "--set", "who=Ann"], { env, encoding: "utf8" });
+  assert.equal(run.status, 3, run.stderr);
+  assert.match(run.stdout, /\nWAIT Greeting card · run \S+ · pick waits for a person: Which line\?/);
+  const go = spawnSync(process.execPath, [path.join(sk, "scripts/pipeline.mjs"), "answer", path.join(sk, "pipeline"), "pick", "Hi Ann", "--resume"], { env, encoding: "utf8" });
+  assert.equal(go.status, 0, go.stderr);
+  const [runName] = fs.readdirSync(path.join(home, ".tome-pipeline/runs/greeting-card")).filter((n) => !n.startsWith("."));
+  assert.equal(fs.readFileSync(path.join(home, ".tome-pipeline/runs/greeting-card", runName, "post/card.txt"), "utf8"), "Hi Ann\n");
+  assert.ok(!fs.existsSync(path.join(sk, "pipeline/runs")));
+
+  // A change to a step: the skill is to be made again, and making it takes the change.
+  fs.appendFileSync(path.join(dir, "steps/greet.sh"), "# more\n");
+  assert.equal(skillState(dir).state, "stale");
+  assert.deepEqual(checkPipeline(dir).todo.map((x) => x.state), ["stale"]);
+  assert.equal(makeSkill(dir).state, "written");
+  assert.match(fs.readFileSync(path.join(sk, "pipeline/steps/greet.sh"), "utf8"), /# more/);
+
+  // A path of this machine stops a copy; link: true makes a SKILL.md that points at the folder instead.
+  fs.appendFileSync(path.join(dir, "steps/post.sh"), '. "$HOME/lib.sh"\n');
+  assert.equal(skillState(dir).state, "blocked");
+  assert.throws(() => makeSkill(dir), /steps\/post\.sh uses \$HOME: a path of this machine/);
+  index.skill.link = true;
+  save();
+  const linked = makeSkill(dir);
+  assert.deepEqual([linked.mode, linked.state], ["link", "written"]);
+  assert.ok(!fs.existsSync(path.join(sk, "pipeline")) && !fs.existsSync(path.join(sk, "scripts")), "the copy went");
+  const ltext = fs.readFileSync(linked.file, "utf8");
+  assert.ok(ltext.includes(`Pipeline: \`${dir}\``) && ltext.includes("this file only points at it"));
+  assert.equal(skillState(dir).state, "ok");
+  // The page reads it from the server, only for an opened pipeline.
+  const opened = new Pipelines().add(dir);
+  const got = await handle({}, req("GET", `/api/skill?id=${opened.id}`));
+  assert.equal(JSON.parse(got.body.toString("utf8")).text, ltext);
+  assert.equal((await handle({}, req("GET", "/api/skill?id=0123456789abcdef"))).status, 404);
+  assert.equal(JSON.parse((await handle({}, req("GET", `/api/pipeline?id=${opened.id}`))).body.toString("utf8")).skill.state, "ok");
+
+  // A SKILL.md not made from this pipeline stays as it is; skill.to puts it elsewhere.
+  fs.mkdirSync(path.join(proj, ".claude/skills/mine"));
+  fs.writeFileSync(path.join(proj, ".claude/skills/mine/SKILL.md"), "mine");
+  index.skill.name = "mine";
+  save();
+  assert.equal(skillState(dir).state, "foreign");
+  assert.throws(() => makeSkill(dir), /was not made from this pipeline/);
+  assert.equal(fs.readFileSync(path.join(proj, ".claude/skills/mine/SKILL.md"), "utf8"), "mine");
+  index.skill.to = "../../skill-here";
+  save();
+  assert.equal(makeSkill(dir).file, path.join(proj, "skill-here/SKILL.md"));
+
+  // A pipeline with no .claude/ above it and no skill.to has nowhere to put one.
+  const lone = folder([{ id: "a", kind: "sh", run: "touch a", out: ["a"] }], {}, { skill: { name: "lone", description: "x" } });
+  assert.equal(skillState(lone).state, "nowhere");
+  assert.throws(() => makeSkill(lone), /no \.claude\/ folder above/);
+  assert.match(checkPipeline(folder([{ id: "a", kind: "sh", run: "true" }], {}, { skill: { name: "Bad Name", results: ["a/x"] } })).problems.join("\n"), /skill: name is lowercase[\s\S]*description says[\s\S]*results "a\/x"/);
+});
+
 test("one run at a time; a run whose process is gone shows as interrupted", async () => {
   const dir = folder([{ id: "a", kind: "sh", run: "echo > a.txt", out: ["a.txt"] }]);
   fs.mkdirSync(path.join(dir, "runs"));
@@ -290,6 +484,8 @@ test("the server: only this machine, only opened pipelines, only the files of th
   const v = json(await handle(ctx, req("GET", `/api/pipeline?id=${d.id}`)));
   assert.equal(v.run.run, st.run);
   assert.deepEqual(v.steps.map((s) => [s.id, s.at]), [["pic", [0, 0]], ["ask", [1, 0]]]);
+  assert.equal(v.skill, null);
+  assert.deepEqual(json(await handle(ctx, req("GET", `/api/skill?id=${d.id}`))), { text: null });
   const step = json(await handle(ctx, req("GET", `/api/step?id=${d.id}&run=${st.run}&step=pic`)));
   assert.match(step.log.text, /log-line/);
   assert.deepEqual(step.files.map((f) => f.file), ["t.csv"]);

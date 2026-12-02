@@ -185,3 +185,25 @@ button.small { font-size: 12px; padding: 1px 8px; min-height: 24px; }
   .runs { max-width: 40vw; }
   .bar .path { display: none; }
 }
+
+/* the skill made from the pipeline (its chip in the bar), this run's params, a step that writes outside */
+.skill-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; min-height: 26px; padding: 0 10px; border-radius: 13px; border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent); background: var(--ok-wash); color: var(--ok); font-size: 12px; }
+.skill-chip b { font: 600 12px var(--mono); }
+.skill-chip svg { width: 13px; height: 13px; }
+.skill-chip.stale { border-color: color-mix(in srgb, var(--wait) 45%, transparent); background: var(--wait-wash); color: var(--wait); }
+.skill-chip.missing { border-style: dashed; border-color: var(--edge); background: transparent; color: var(--dim); }
+.skill-chip.stale svg, .skill-chip.missing svg { display: none; }
+.skill-chip.on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--sel) 25%, transparent); }
+.params { flex: none; display: flex; align-items: center; gap: 14px; min-height: 32px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 12.5px; white-space: nowrap; overflow-x: auto; }
+.params .lbl { color: var(--dim); }
+.params .p { display: inline-flex; align-items: baseline; gap: 6px; }
+.params .k { color: var(--dim); font-family: var(--mono); font-size: 12px; }
+.params .v { font-family: var(--mono); font-size: 12px; font-weight: 600; }
+.params .v.dim { font-weight: 400; color: var(--dim); }
+.params .src { color: var(--dim); font-size: 11.5px; }
+.legend .outside::before { content: "↗"; border: 0; width: auto; height: auto; font-weight: 700; color: var(--wait); margin-right: 4px; }
+.node .out { margin-left: 5px; font-weight: 700; color: var(--wait); font-size: 12px; }
+.kv .outside { font-weight: 700; color: var(--wait); }
+.hint.warn { background: var(--wait-wash); }
+.hint ul { margin: 4px 0; padding-left: 18px; }
+pre.skill-md { margin: 0; padding: 10px 12px; background: var(--wash); border-radius: 8px; font: 11.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 520px; overflow: auto; }

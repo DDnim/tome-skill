@@ -1860,6 +1860,15 @@ export async function handle(ctx, req) {
       const d = pipelines.get(id);
       return json(200, view(d.root, d.id, req.query.get("run")));
     }
+    if (route === "GET /api/skill") {
+      // The SKILL.md made from an opened pipeline (only that file), to read on the page.
+      const id = req.query.get("id");
+      if (id === null) return bad("id");
+      const sk = skillState(pipelines.get(id).root);
+      if (!sk?.file || !sk.madeAt) return json(200, { text: null });
+      const text = fs.readFileSync(sk.file, "utf8");
+      return json(200, { text: text.length > MAX_LOG_TAIL ? text.slice(0, MAX_LOG_TAIL) + "\n…" : text });
+    }
     if (route === "GET /api/step") {
       // One step in one run: its log's end and its files.
       const id = req.query.get("id");
