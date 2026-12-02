@@ -1306,7 +1306,7 @@ export function skillText(root, p, plan) {
   if (p.params.length) {
     const dflt = (x) => (x.default === null ? "(none: ask for it)" : x.default === TODAY ? "the day it runs (YYYY-MM-DD)" : x.default === "" ? "(empty)" : code(x.default.replaceAll(TODAY, "<the day it runs>")));
     L.push("## Params", "", "| param | default | what |", "| --- | --- | --- |");
-    const said = (x) => (x.note && !/[.。!?！？)）]$/.test(x.note) ? `${x.note}.` : x.note);
+    const said = (x) => (x.note && !/[.。!?！？)）]$/.test(x.note) ? `${x.note}${/[\u3000-\u9fff\uff00-\uffef]$/.test(x.note) ? "。" : "."}` : x.note);
     for (const x of p.params) L.push(`| ${code(x.name)} | ${dflt(x)} | ${cell([said(x), x.steps ? `Read by ${x.steps.join(", ")}.` : ""].filter(Boolean).join(" "))} |`);
     L.push("");
     L.push(`Words after the skill's name are the params in this order (${code(`/${sk.name} <${p.params[0].name}>`)} gives ${code(p.params[0].name)}), or ${code("name=value")}. Turn what the person says into the form a param's note asks for. A param left out takes its default; ask for one that has none. Pass each one you set as ${code("--set name=value")}.`, "");
