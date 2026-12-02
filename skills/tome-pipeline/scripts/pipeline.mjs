@@ -110,9 +110,11 @@ function inside(root, rel) {
 
 // ---- the pipeline's file ----
 //
-// {format: 1, title, parallel?, agent?: [command…], steps: [{id, title?, kind:
-// "sh"|"agent"|"human", run? (sh), prompt? (agent), ask?, choices? (human),
-// needs?, out?, in?, retry?, timeout?, fresh?, model?, agent?, env?}]}
+// {format: 1, title, note?, parallel?, agent?: [command…], runs?, params?:
+// [{name, note?, default?, steps?}], skill?: {name, description, results?, to?,
+// link?}, steps: [{id, title?, kind: "sh"|"agent"|"human", run? (sh), prompt?
+// (agent), ask?, choices? (human), needs?, out?, in?, retry?, timeout?, fresh?,
+// model?, agent?, env?, note?, outside?}]}
 
 /** "90s", "15m", "2h", or a number of seconds: milliseconds, or null. */
 export function parseDuration(v) {
@@ -123,6 +125,9 @@ export function parseDuration(v) {
 }
 
 const ID = /^[a-z][a-z0-9_-]{0,39}$/;
+const PARAM = /^[a-z][a-z0-9_]{0,39}$/;
+const SKILL_NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const TODAY = "{today}";
 const RUNNABLE = /\.(sh|bash|mjs|cjs|js|py|rb)$/i;
 
 /** The file a sh step's `run` starts with, when it names one in the folder: {rel, rest}; else null (a shell command). */
@@ -134,12 +139,12 @@ function runFile(run) {
   return relParts(first) ? { rel: first, rest: m[2] } : null;
 }
 
-/** What the index says, checked: {title, format, parallel, agent, steps, problems: [text], todo: [{step, missing}]}. */
+/** What the index says, checked: {title, note, format, parallel, agent, runs, params, skill, steps, problems: [text], todo: [{step, missing}]}. */
 export function readPipeline(root) {
   const problems = [];
   const todo = [];
   const file = path.join(root, INDEX);
-  const out = { title: path.basename(root), format: FORMAT, parallel: 4, agent: null, steps: [], problems, todo, bytes: null };
+  const out = { title: path.basename(root), note: "", format: FORMAT, parallel: 4, agent: null, runs: RUNS, params: [], skill: null, steps: [], problems, todo, bytes: null };
   const st = fs.statSync(file, { throwIfNoEntry: false });
   if (!st?.isFile()) {
     problems.push(`no ${INDEX}`);
@@ -164,6 +169,11 @@ export function readPipeline(root) {
   }
   if (v.format !== undefined && v.format !== FORMAT) problems.push(`format ${JSON.stringify(v.format)}: this tome-pipeline reads format ${FORMAT}`);
   if (typeof v.title === "string" && v.title.trim()) out.title = v.title.trim().slice(0, 200);
+  if (typeof v.note === "string") out.note = v.note.trim().slice(0, 4000);
+  if (v.runs !== undefined) {
+    if (typeof v.runs === "string" && v.runs.trim() && !v.runs.includes("\0")) out.runs = v.runs.trim();
+    else problems.push('runs is a folder for the runs: "runs" (the default), "~/…" or an absolute path');
+  }
   if (v.parallel !== undefined) {
     if (Number.isInteger(v.parallel) && v.parallel >= 1 && v.parallel <= 32) out.parallel = v.parallel;
     else problems.push("parallel is a whole number from 1 to 32");
@@ -197,8 +207,12 @@ export function readPipeline(root) {
     }
     seen.add(s.id);
     const at = `step "${s.id}": `;
-    const step = { id: s.id, title: typeof s.title === "string" && s.title.trim() ? s.title.trim().slice(0, 120) : s.id, kind: s.kind, needs: [], out: [], in: [], retry: 0, timeoutMs: null, fresh: s.fresh === true, env: {}, implemented: true, note: typeof s.note === "string" ? s.note.trim().slice(0, 2000) : "" };
+    const step = { id: s.id, title: typeof s.title === "string" && s.title.trim() ? s.title.trim().slice(0, 120) : s.id, kind: s.kind, needs: [], out: [], in: [], retry: 0, timeoutMs: null, fresh: s.fresh === true, env: {}, implemented: true, note: typeof s.note === "string" ? s.note.trim().slice(0, 2000) : "", outside: "" };
     if (!KINDS.includes(s.kind)) problems.push(`${at}kind is one of ${KINDS.join(", ")}`);
+    if (s.outside !== undefined) {
+      if (typeof s.outside === "string" && s.outside.trim()) step.outside = s.outside.trim().slice(0, 300);
+      else problems.push(`${at}outside says what the step writes outside the run's folder (publishes, uploads, commits, pays)`);
+    }
     const list = (name, check) => {
       if (s[name] === undefined) return [];
       if (!Array.isArray(s[name]) || !s[name].every((x) => typeof x === "string")) {
@@ -265,7 +279,7 @@ export function readPipeline(root) {
       if (!step.out.length) step.out = ["answer.txt"];
     }
     for (const k of Object.keys(s)) {
-      if (!["id", "title", "kind", "run", "prompt", "ask", "choices", "needs", "out", "in", "retry", "timeout", "fresh", "model", "agent", "env", "note"].includes(k)) problems.push(`${at}unknown field ${k}`);
+      if (!["id", "title", "kind", "run", "prompt", "ask", "choices", "needs", "out", "in", "retry", "timeout", "fresh", "model", "agent", "env", "note", "outside"].includes(k)) problems.push(`${at}unknown field ${k}`);
     }
     out.steps.push(step);
   }
@@ -277,7 +291,86 @@ export function readPipeline(root) {
   }
   const cycle = findCycle(out.steps);
   if (cycle) problems.push(`the needs go round in a circle: ${cycle.join(" → ")}`);
+  out.params = readParams(v.params, ids, problems);
+  out.skill = readSkill(v.skill, out.steps, problems);
   return out;
+}
+
+/** The pipeline's params, checked: [{name, note, default (null: must be given), steps (null: every step)}]. */
+function readParams(v, ids, problems) {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) {
+    problems.push("params is a list of {name, note, default, steps}");
+    return [];
+  }
+  const out = [];
+  for (const [i, x] of v.entries()) {
+    const where = `params[${i}]`;
+    if (!x || typeof x !== "object" || Array.isArray(x)) {
+      problems.push(`${where} is not an object`);
+      continue;
+    }
+    if (typeof x.name !== "string" || !PARAM.test(x.name)) {
+      problems.push(`${where}: name is lowercase letters, digits and _, starting with a letter (a step reads $PARAM_<NAME>)`);
+      continue;
+    }
+    const at = `param "${x.name}": `;
+    if (out.some((p) => p.name === x.name)) {
+      problems.push(`${where}: a second param "${x.name}"`);
+      continue;
+    }
+    const p = { name: x.name, note: typeof x.note === "string" ? x.note.trim().slice(0, 1000) : "", default: null, steps: null };
+    if (x.note !== undefined && typeof x.note !== "string") problems.push(`${at}note is a text`);
+    if (x.default !== undefined) {
+      if (typeof x.default === "string" && x.default.length <= 1000) p.default = x.default;
+      else problems.push(`${at}default is a text (${TODAY} is the day the run starts, YYYY-MM-DD)`);
+    }
+    if (x.steps !== undefined) {
+      if (Array.isArray(x.steps) && x.steps.every((s) => typeof s === "string")) {
+        for (const s of x.steps) if (!ids.has(s)) problems.push(`${at}steps names "${s}", which is not a step`);
+        p.steps = x.steps.filter((s) => ids.has(s));
+      } else problems.push(`${at}steps is a list of the steps that read it`);
+    }
+    for (const k of Object.keys(x)) if (!["name", "note", "default", "steps"].includes(k)) problems.push(`${at}unknown field ${k}`);
+    out.push(p);
+  }
+  return out;
+}
+
+/** The pipeline's skill, checked: {name, description, results ["<step>/<file>"], to, link}, or null. */
+function readSkill(v, steps, problems) {
+  if (v === undefined) return null;
+  if (!v || typeof v !== "object" || Array.isArray(v)) {
+    problems.push("skill is an object: {name, description}");
+    return null;
+  }
+  const out = { name: null, description: "", results: [], to: null, link: v.link === true };
+  if (typeof v.name === "string" && SKILL_NAME.test(v.name)) out.name = v.name;
+  else problems.push("skill: name is lowercase letters, digits and -, at most 64 (the skill's name: /<name>)");
+  if (typeof v.description === "string" && v.description.trim() && v.description.length <= 1024) out.description = v.description.trim().replace(/\s*\n\s*/g, " ");
+  else problems.push("skill: description says what it makes and when to use it (the words people say), at most 1024 characters");
+  const by = new Map(steps.map((s) => [s.id, s]));
+  if (v.results !== undefined) {
+    if (Array.isArray(v.results) && v.results.every((r) => typeof r === "string")) {
+      for (const r of v.results) {
+        const [id, ...rest] = r.split("/");
+        const s = by.get(id);
+        if (!s || !s.out.includes(rest.join("/"))) problems.push(`skill: results "${r}" is not "<step>/<file>" of a step's out`);
+        else out.results.push(r);
+      }
+    } else problems.push('skill: results is a list of "<step>/<file>", the files to tell about when the run is done');
+  } else {
+    // The files of the last steps: those no other step needs.
+    const needed = new Set(steps.flatMap((s) => s.needs));
+    out.results = steps.filter((s) => !needed.has(s.id) && s.kind !== "human").flatMap((s) => s.out.map((f) => `${s.id}/${f}`));
+  }
+  if (v.to !== undefined) {
+    if (typeof v.to === "string" && v.to.trim() && !v.to.includes("\0")) out.to = v.to.trim();
+    else problems.push("skill: to is the folder SKILL.md goes in");
+  }
+  if (v.link !== undefined && typeof v.link !== "boolean") problems.push("skill: link is true or false");
+  for (const k of Object.keys(v)) if (!["name", "description", "results", "to", "link"].includes(k)) problems.push(`skill: unknown field ${k}`);
+  return out.name ? out : null;
 }
 
 /** A circle in the steps' needs, as ids, or null. */
@@ -406,10 +499,20 @@ function downstream(steps, id) {
   return out;
 }
 
-/** What is wrong (problems) and not written yet (todo) in a pipeline's folder. */
+/** What is wrong (problems) and not written yet (todo) in a pipeline's folder; a skill to make (again) is a todo too. */
 export function checkPipeline(root) {
   const p = readPipeline(root);
-  return { problems: p.problems, todo: p.todo, steps: p.steps.length };
+  const todo = [...p.todo];
+  const sk = skillState(root, p);
+  const why = {
+    missing: "not made yet",
+    stale: "pipeline.json or the steps changed after SKILL.md was made",
+    foreign: "a SKILL.md not made from this pipeline is in its place: write skill.to or another skill.name",
+    nowhere: "no .claude/ folder above the pipeline: write skill.to",
+    blocked: `the pipeline can not be copied into a skill: ${sk?.stops.join("; ")}. Make those paths its own, or write "link": true in skill`,
+  };
+  if (sk && sk.state !== "ok") todo.push({ skill: sk.name, state: sk.state, why: why[sk.state], file: sk.file, fix: sk.fix });
+  return { problems: p.problems, todo, steps: p.steps.length };
 }
 
 /** Makes a new pipeline's folder: pipeline.json with no steps, steps/, and a .gitignore that leaves runs/ out. */
@@ -440,7 +543,28 @@ export function rootOf(p) {
 
 // ---- runs ----
 
-const runsDir = (root) => path.join(root, RUNS);
+/** A folder as pipeline.json writes it (runs, skill.to), made absolute: "~/…" from the home folder, else from the pipeline's folder. */
+const resolvePath = (root, rel) => (rel === "~" || rel.startsWith("~/") ? path.join(os.homedir(), rel.slice(2)) : path.resolve(root, rel));
+const runsCache = new Map();
+
+/** The folder of a pipeline's runs: `runs` in its pipeline.json, by default runs/ in its folder. */
+export function runsDir(root) {
+  const file = path.join(root, INDEX);
+  const st = fs.statSync(file, { throwIfNoEntry: false });
+  const sig = `${st?.mtimeMs ?? "-"}:${st?.size ?? "-"}:${os.homedir()}`;
+  const hit = runsCache.get(root);
+  if (hit?.sig === sig) return hit.dir;
+  let rel = RUNS;
+  try {
+    const v = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (typeof v?.runs === "string" && v.runs.trim() && !v.runs.includes("\0")) rel = v.runs.trim();
+  } catch {
+    // no index (yet): the default
+  }
+  const dir = resolvePath(root, rel);
+  runsCache.set(root, { sig, dir });
+  return dir;
+}
 const RUN_NAME = /^\d{4}-\d\d-\d\d_\d{6}(-\d+)?$/;
 
 /** The runs' names, the newest first. */
@@ -513,8 +637,52 @@ function hashFile(file) {
   return h.digest("hex").slice(0, 24);
 }
 
-/** A step's fingerprint: its definition, its script or prompt, its `in` files and what the steps it needs made. */
-function stepKey(root, p, step, ups) {
+// ---- params ----
+
+/** The day a run starts, YYYY-MM-DD in this machine's time. */
+function today() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** The words of `--set name=value`: {name: value}. */
+export function parseSets(words) {
+  const out = {};
+  for (const w of words) {
+    const m = w.match(/^([a-z][a-z0-9_]*)=(.*)$/s);
+    if (!m) throw new Fail("Invalid", `--set takes name=value, not "${w}"`);
+    out[m[1]] = m[2];
+  }
+  return out;
+}
+
+/**
+ * A run's params: {values: {name: value}, set: [the names --set gave]}. Each is what --set gives, else (carrying a
+ * run on) what that run had, else its default ({today}: the day it starts). A param with no default must be given.
+ */
+export function resolveParams(p, set = {}, before = null) {
+  const names = Object.keys(set);
+  if (names.length && !p.params.length) throw new Fail("Invalid", `this pipeline has no params (--set ${names[0]}=…)`);
+  for (const n of names) if (!p.params.some((x) => x.name === n)) throw new Fail("Invalid", `no param "${n}": this pipeline has ${p.params.map((x) => x.name).join(", ")}`);
+  const values = {};
+  for (const x of p.params) {
+    if (Object.hasOwn(set, x.name)) values[x.name] = set[x.name];
+    else if (before && Object.hasOwn(before, x.name)) values[x.name] = before[x.name];
+    else if (x.default !== null) values[x.name] = x.default.replaceAll(TODAY, today());
+    else throw new Fail("Invalid", `needs --set ${x.name}=…${x.note ? `: ${x.note}` : ""}`);
+  }
+  return { values, set: names };
+}
+
+const readsParam = (x, s) => x.steps === null || x.steps.includes(s.id);
+/** The params a step reads, with this run's values. */
+const paramsOf = (p, s, values) => Object.fromEntries(p.params.filter((x) => readsParam(x, s)).map((x) => [x.name, values?.[x.name] ?? ""]));
+export const paramEnv = (name) => "PARAM_" + name.toUpperCase();
+const shownValue = (v) => (v === "" ? "(empty)" : v);
+
+/** A step's fingerprint: its definition, its script or prompt, its `in` files, what the steps it needs made, and the values of the params it reads. */
+function stepKey(root, p, step, ups, params = {}) {
   const files = {};
   const add = (rel) => {
     const f = inside(root, rel);
@@ -526,8 +694,9 @@ function stepKey(root, p, step, ups) {
   }
   if (step.kind === "agent") add(step.prompt);
   step.in.forEach(add);
-  const def = { ...step, title: undefined, note: undefined, implemented: undefined, agent: step.agent ?? (step.kind === "agent" ? p.agent : undefined) };
-  return shortHash(JSON.stringify({ def, files, ups }));
+  // `outside` is for people (and the skill), like `title` and `note`: a change to it runs nothing again.
+  const def = { ...step, title: undefined, note: undefined, outside: undefined, implemented: undefined, agent: step.agent ?? (step.kind === "agent" ? p.agent : undefined) };
+  return shortHash(JSON.stringify(Object.keys(params).length ? { def, files, ups, params } : { def, files, ups }));
 }
 
 /** The files a step made in a run's folder, hashed: {file: hash}, or null when one is missing. */
@@ -567,10 +736,11 @@ function say(line) {
 }
 
 /**
- * One run of the pipeline in `root`: `{resume, run, from, only, all}`.
+ * One run of the pipeline in `root`: `{resume, run, from, only, all, set}`.
  * - a new run (default): every step, the ones whose fingerprint an earlier run already has taken from it;
  *   `all`: none taken; `only: id`: that step alone, what it needs taken from the latest runs that have it
  * - `resume`: carries on the latest run (or `run`): its done steps stay, the rest run; `from: id` runs that step and those after it again
+ * - `set`: {param: value} for this run; carrying a run on, a changed param runs the done steps that read it, and those after them, again
  * Resolves to the run's status. Throws Fail("Busy") while another process runs the pipeline.
  */
 export async function runPipeline(root, opts = {}) {
@@ -589,6 +759,8 @@ export async function runPipeline(root, opts = {}) {
     status = readStatus(root, name);
     if (!status) throw new Fail("NotFound", `no run ${name}`);
   } else name = newRunName(root);
+  const before = opts.resume ? status.params ?? null : null;
+  const params = resolveParams(p, opts.set ?? {}, before);
   const unlock = lock(root, name);
   const runDir = path.join(runsDir(root), name);
   const forced = new Set();
@@ -596,6 +768,7 @@ export async function runPipeline(root, opts = {}) {
     if (!opts.resume) {
       fs.mkdirSync(runDir, { recursive: true });
       status = { format: FORMAT, pipeline: p.title, run: name, state: "running", startedAt: now(), endedAt: null, pid: process.pid, only: opts.only ?? null, steps: {} };
+      if (p.params.length) Object.assign(status, { params: params.values, set: params.set });
       for (const s of p.steps) status.steps[s.id] = { state: "pending" };
       if (opts.only) {
         forced.add(opts.only);
@@ -612,15 +785,24 @@ export async function runPipeline(root, opts = {}) {
       for (const s of p.steps) status.steps[s.id] ??= { state: "pending" };
       for (const id of Object.keys(status.steps)) if (!by.has(id)) delete status.steps[id];
       const again = opts.from ? new Set([opts.from, ...downstream(p.steps, opts.from)]) : new Set();
+      // A param that changed: the steps that read it go again, and those after them (each taken from an earlier run
+      // when one had the same inputs); a person's answer stays.
+      const changed = p.params.filter((x) => before && Object.hasOwn(before, x.name) && before[x.name] !== params.values[x.name]);
+      const redo = new Set();
+      for (const s of p.steps) if (changed.some((x) => readsParam(x, s))) [s.id, ...downstream(p.steps, s.id)].forEach((id) => redo.add(id));
       for (const s of p.steps) {
         const st = status.steps[s.id];
         if (st.state === "off") continue;
-        if (again.has(s.id) || !["done", "skipped"].includes(st.state)) {
+        if (again.has(s.id) || redo.has(s.id) || !["done", "skipped"].includes(st.state)) {
           if (again.has(s.id)) forced.add(s.id);
           const keepAnswer = s.kind === "human" && !again.has(s.id);
           status.steps[s.id] = { state: "pending" };
           if (!keepAnswer) fs.rmSync(path.join(runDir, s.id), { recursive: true, force: true });
         }
+      }
+      if (p.params.length) {
+        status.was = Object.fromEntries(changed.map((x) => [x.name, before[x.name]]));
+        Object.assign(status, { params: params.values, set: [...new Set([...(status.set ?? []), ...params.set])] });
       }
       status.state = "running";
       status.endedAt = null;
@@ -630,6 +812,10 @@ export async function runPipeline(root, opts = {}) {
     const save = () => atomicWrite(path.join(runDir, "status.json"), Buffer.from(JSON.stringify(status, null, 2)));
     save();
     tell(`tome-pipeline: ${p.title} · run ${name}${opts.resume ? " (resumed)" : ""} · ${path.join(runDir)}`);
+    if (p.params.length) {
+      const how = (x) => (Object.hasOwn(status.was ?? {}, x.name) ? ` (was ${shownValue(status.was[x.name])})` : status.set.includes(x.name) ? "" : " (default)");
+      tell(`params ${p.params.map((x) => `${x.name}=${shownValue(status.params[x.name])}${how(x)}`).join(" · ")}`);
+    }
 
     const children = new Set();
     let stopping = false;
@@ -661,7 +847,7 @@ export async function runPipeline(root, opts = {}) {
           if (running.size >= p.parallel) break;
           const st = status.steps[s.id];
           const ups = Object.fromEntries(s.needs.map((n) => [n, Object.keys(status.steps[n].outputs ?? {}).length ? status.steps[n].outputs : status.steps[n].key ?? null]));
-          const key = stepKey(root, p, s, ups);
+          const key = stepKey(root, p, s, ups, paramsOf(p, s, status.params));
           const dir = path.join(runDir, s.id);
           if (!forced.has(s.id) && !s.fresh) {
             const hit = cached(root, s, key, name);
@@ -808,6 +994,8 @@ function runStep(root, p, s, { runDir, name, status, children, attempt }) {
   const dir = path.join(runDir, s.id);
   const env = { ...process.env, ...s.env, PIPELINE_DIR: root, RUN_DIR: runDir, RUN: name, STEP: s.id, OUT: dir, TRY: String(attempt) };
   for (const n of s.needs) env[envName(n)] = path.join(runDir, n);
+  const params = paramsOf(p, s, status.params);
+  for (const [k, v] of Object.entries(params)) env[paramEnv(k)] = v;
   let argv;
   let input = null;
   if (s.kind === "sh") {
@@ -819,7 +1007,7 @@ function runStep(root, p, s, { runDir, name, status, children, attempt }) {
       argv = ["bash", "-c", `${INTERPRETER[ext] ? shq(INTERPRETER[ext]) + " " : ""}${shq(file)}${rest ? " " + rest : ""}`];
     } else argv = ["bash", "-c", s.run];
   } else {
-    input = agentPrompt(root, p, s, { runDir, name, dir });
+    input = agentPrompt(root, p, s, { runDir, name, dir, params });
     fs.writeFileSync(path.join(dir, PROMPT), input);
     const custom = s.agent ?? p.agent;
     if (custom) {
@@ -880,7 +1068,7 @@ function runStep(root, p, s, { runDir, name, status, children, attempt }) {
 }
 
 /** What an agent step is told: its prompt file, then where its inputs are and which files to write. */
-function agentPrompt(root, p, s, { runDir, name, dir }) {
+function agentPrompt(root, p, s, { runDir, name, dir, params = {} }) {
   const body = fs.readFileSync(inside(root, s.prompt), "utf8");
   const ins = s.needs.map((n) => {
     const d = path.join(runDir, n);
@@ -896,7 +1084,7 @@ function agentPrompt(root, p, s, { runDir, name, dir }) {
 
 ---
 This is step "${s.id}" (${s.title}) of the pipeline "${p.title}", run ${name}. The pipeline's folder is ${root}.
-${ins.length ? `Read what the steps before it made (do not change them):\n${ins.join("\n")}\n` : ""}Write these files in the folder ${dir}: ${s.out.join(", ")}
+${Object.keys(params).length ? `Params of this run: ${Object.entries(params).map(([k, v]) => `${k} = ${shownValue(v)}`).join(", ")}\n` : ""}${ins.length ? `Read what the steps before it made (do not change them):\n${ins.join("\n")}\n` : ""}Write these files in the folder ${dir}: ${s.out.join(", ")}
 Write nothing anywhere else. When the files are written, stop.
 `;
 }
@@ -934,6 +1122,324 @@ function choicesOf(root, run, s) {
   } catch {
     return [];
   }
+}
+
+// ---- a pipeline made into a skill ----
+//
+// `skill` in pipeline.json makes the pipeline a skill an agent runs when asked
+// ("make tomorrow's episode"): a SKILL.md that says when to use it, its params,
+// what it makes and how long it takes, which steps write outside, and what to do
+// on DONE, FAIL and WAIT. By default the skill is whole by itself: beside its
+// SKILL.md, pipeline/ is a copy of the pipeline and scripts/ of this runner, so
+// it runs on another machine (another person's) as it is; its runs go to
+// ~/.tome-pipeline/runs/<name>. `"link": true` makes a SKILL.md that runs the
+// pipeline where it is, with this runner, on this machine only. SKILL.md starts
+// with a comment that says which pipeline it came from and holds a hash of what
+// it was made from (`source`): `check` and the page tell when the pipeline
+// changed since.
+
+export const SKILL_FILE = "SKILL.md";
+/** Raise it when SKILL.md says something new: every skill made before then shows as to be made again. */
+const SKILL_VERSION = 1;
+const MAX_COPY = 50 * 1024 * 1024;
+const MAX_COPY_FILES = 2000;
+const MARK = /<!-- tome-pipeline skill · from ([0-9a-f]{16}) · source ([0-9a-f]{16})\b/;
+const hashCache = new Map();
+
+/** A file's hash, kept while its size and time do not change. */
+function hashOf(file) {
+  const st = fs.statSync(file);
+  const sig = `${st.size}:${st.mtimeMs}`;
+  const hit = hashCache.get(file);
+  if (hit?.sig === sig) return hit.hash;
+  const hash = hashFile(file);
+  hashCache.set(file, { sig, hash });
+  return hash;
+}
+
+/** Where a pipeline's skill goes: {dir (null: nowhere found), claude (the .claude folder it is under, or null)}. */
+export function skillPlace(root, sk) {
+  if (sk.to) return { dir: resolvePath(root, sk.to), claude: null };
+  for (let d = root; ; d = path.dirname(d)) {
+    if (isDir(path.join(d, ".claude"))) return { dir: path.join(d, ".claude", "skills", sk.name), claude: path.join(d, ".claude") };
+    if (path.dirname(d) === d) return { dir: null, claude: null };
+  }
+}
+
+/** Paths in a text that lead out of the pipeline's folder to this machine's own: [the words]. */
+function machinePaths(text) {
+  const out = new Set();
+  const home = os.homedir();
+  const res = [/(?:^|[^\w.$/])(\/(?:Users|home)\/[^\s"'`/]+)/g, /(\$\{?HOME\}?)\b/g, /(?:^|[\s"'`=:(])(~\/)/g, /(\$\{?PIPELINE_DIR\}?\/\.\.)/g];
+  for (const line of text.split("\n")) {
+    if (home.length > 1 && line.includes(home)) out.add(home);
+    for (const re of res) for (const m of line.matchAll(re)) out.add(m[1]);
+  }
+  return [...out];
+}
+
+/**
+ * What the copy of a pipeline holds: {files: [{rel, abs}], index (pipeline.json as the copy has it), stops: [why it
+ * can not be copied]}. Left out: dot files (.git, .env…), runs/, node_modules, folders that are a git checkout of
+ * their own, and the skill's own folder.
+ */
+function pipelineCopy(root, p, skillDir) {
+  const files = [];
+  const stops = [];
+  const runs = runsDir(root);
+  let size = 0;
+  const walk = (dir, rel) => {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir).sort();
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      if (n.startsWith(".") || n === "node_modules" || n === "__pycache__") continue;
+      const abs = path.join(dir, n);
+      const r = rel ? `${rel}/${n}` : n;
+      if (abs === runs || (skillDir && abs === skillDir) || r === INDEX) continue;
+      const st = fs.lstatSync(abs);
+      if (st.isSymbolicLink()) stops.push(`${r} is a link to ${fs.readlinkSync(abs)}: the copy would not have what it points at`);
+      else if (st.isDirectory()) {
+        if (!fs.existsSync(path.join(abs, ".git"))) walk(abs, r);
+      } else if (st.isFile()) {
+        if (files.length >= MAX_COPY_FILES) continue;
+        files.push({ rel: r, abs });
+        size += st.size;
+        if (st.size < 1024 * 1024) {
+          const text = fs.readFileSync(abs, "utf8");
+          if (!text.includes("\0")) for (const w of machinePaths(text)) stops.push(`${r} uses ${w}: a path of this machine, not in the copy`);
+        }
+      }
+    }
+  };
+  walk(root, "");
+  if (files.length >= MAX_COPY_FILES) stops.push(`more than ${MAX_COPY_FILES} files in the folder`);
+  if (size > MAX_COPY) stops.push(`the folder holds more than ${MAX_COPY / 1024 / 1024} MB`);
+  for (const s of p.steps) for (const w of [...(s.run ? machinePaths(s.run) : []), ...machinePaths(Object.values(s.env).join("\n"))]) stops.push(`step "${s.id}" uses ${w}: a path of this machine, not in the copy`);
+  const v = JSON.parse(p.bytes.toString("utf8"));
+  delete v.skill;
+  v.runs = `~/.tome-pipeline/runs/${p.skill.name}`;
+  return { files, stops: [...new Set(stops)], index: Buffer.from(JSON.stringify(v, null, 2) + "\n") };
+}
+
+/** This runner's own files (pipeline.mjs, page-server.mjs, page/), for a copy: [{rel, abs}]. */
+function runnerFiles() {
+  const out = [];
+  const walk = (dir, rel) => {
+    for (const n of fs.readdirSync(dir).sort()) {
+      if (n.startsWith(".")) continue;
+      const abs = path.join(dir, n);
+      const st = fs.statSync(abs);
+      if (st.isDirectory()) walk(abs, rel + n + "/");
+      else if (st.isFile()) out.push({ rel: rel + n, abs });
+    }
+  };
+  walk(here, "");
+  return out;
+}
+
+/** How a skill of the pipeline is made: {mode, dir, claude, source, stops, copy?, runner?}. */
+function skillPlan(root, p) {
+  const sk = p.skill;
+  const place = skillPlace(root, sk);
+  if (sk.link) {
+    const source = shortHash(JSON.stringify({ v: SKILL_VERSION, mode: "link", index: shortHash(p.bytes), runner: ME, root }));
+    return { mode: "link", ...place, source, stops: [] };
+  }
+  const copy = pipelineCopy(root, p, place.dir);
+  const runner = runnerFiles();
+  const source = shortHash(JSON.stringify({ v: SKILL_VERSION, mode: "copy", index: shortHash(copy.index), files: copy.files.map((f) => [f.rel, hashOf(f.abs)]), runner: runner.map((f) => [f.rel, hashOf(f.abs)]) }));
+  return { mode: "copy", ...place, source, stops: copy.stops, copy, runner };
+}
+
+const humanTime = (ms) => (ms < 90000 ? `${Math.max(1, Math.round(ms / 1000))} s` : ms < 90 * 60000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / 360000) / 10} h`);
+
+/** The newest run that ran every step itself, and how long it took: {run, ms}, or null. */
+function wholeRun(root, p) {
+  for (const run of listRuns(root).slice(0, CACHE_LOOKBACK)) {
+    const st = readStatus(root, run);
+    if (st?.state !== "done" || st.only || !p.steps.every((s) => st.steps?.[s.id]?.state === "done")) continue;
+    // Carried on after a wait or a fix: the time the steps took, not the time between.
+    const ms = st.resumedAt ? p.steps.reduce((a, s) => a + (st.steps[s.id].ms ?? 0), 0) : Date.parse(st.endedAt) - Date.parse(st.startedAt);
+    if (Number.isFinite(ms) && ms > 0) return { run, ms };
+  }
+  return null;
+}
+
+/** The text of the pipeline's SKILL.md. */
+export function skillText(root, p, plan) {
+  const sk = p.skill;
+  const copy = plan.mode === "copy";
+  const pipe = copy ? "<this skill's folder>/pipeline" : root;
+  const runner = copy ? "<this skill's folder>/scripts/pipeline.mjs" : ME;
+  const runs = copy ? `~/.tome-pipeline/runs/${sk.name}` : runsDir(root);
+  const by = new Map(p.steps.map((s) => [s.id, s]));
+  const outside = p.steps.filter((s) => s.outside);
+  const asks = p.steps.some((s) => s.kind === "human");
+  const code = (s) => "`" + s + "`";
+  const cell = (s) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+  const L = [];
+  L.push("---", `name: ${sk.name}`, `description: ${JSON.stringify(sk.description)}`);
+  if (p.params.length) L.push(`argument-hint: ${JSON.stringify(p.params.map((x) => `[${x.name}]`).join(" "))}`);
+  L.push("---", "");
+  L.push(
+    copy
+      ? `<!-- tome-pipeline skill · from ${shortHash(root)} · source ${plan.source}. Made by tome-pipeline: pipeline/ is a copy of a pipeline and scripts/ of the runner that carries it. Do not edit them here: change the pipeline it was made from, then make the skill again (tome-pipeline: pipeline.mjs skill "<that pipeline>"). -->`
+      : `<!-- tome-pipeline skill · from ${shortHash(root)} · source ${plan.source}. Made by tome-pipeline from a pipeline; do not edit it here. Change its pipeline.json, then run: node ${JSON.stringify(ME)} skill ${JSON.stringify(root)} -->`,
+    "",
+  );
+  L.push(`# ${p.title}`, "");
+  L.push(`Runs one pipeline from start to end, and tells the person how it went. ${copy ? "The pipeline and the runner that carries it are in this skill's folder." : "The pipeline is a folder on this machine; this file only points at it."}`, "");
+  L.push(`- Pipeline: ${code(pipe)} (${code("<pipeline>")} below). Its steps are in ${code("pipeline.json")} and ${code("steps/")}.`);
+  L.push(`- Runs: each run's files and logs are in ${code(`${runs}/<run>/<step>/`)}.`);
+  L.push(`- Runner: ${code(`node "${runner}"`)} (${code("pipeline.mjs")} below)${copy ? ", Node 20 or later" : ""}.`);
+  if (p.note) L.push(`- The pipeline, in its own words: ${p.note.replace(/\s*\n\s*/g, " ")}`);
+  L.push("");
+  if (p.params.length) {
+    const dflt = (x) => (x.default === null ? "(none: ask for it)" : x.default === TODAY ? "the day it runs (YYYY-MM-DD)" : x.default === "" ? "(empty)" : code(x.default.replaceAll(TODAY, "<the day it runs>")));
+    L.push("## Params", "", "| param | default | what |", "| --- | --- | --- |");
+    const said = (x) => (x.note && !/[.。!?！？)）]$/.test(x.note) ? `${x.note}.` : x.note);
+    for (const x of p.params) L.push(`| ${code(x.name)} | ${dflt(x)} | ${cell([said(x), x.steps ? `Read by ${x.steps.join(", ")}.` : ""].filter(Boolean).join(" "))} |`);
+    L.push("");
+    L.push(`Words after the skill's name are the params in this order (${code(`/${sk.name} <${p.params[0].name}>`)} gives ${code(p.params[0].name)}), or ${code("name=value")}. Turn what the person says into the form a param's note asks for. A param left out takes its default; ask for one that has none. Pass each one you set as ${code("--set name=value")}.`, "");
+  }
+  const whole = wholeRun(root, p);
+  L.push("## What it makes, how long", "");
+  L.push(whole ? `It takes about ${humanTime(whole.ms)}: so long did its latest whole run (${whole.run.slice(0, 10)})${copy ? ", on the machine it was made on" : ""}.` : "How long it takes is not known yet: no run has gone through every step.");
+  if (sk.results.length) {
+    L.push(`When it is done, it has made these, each at ${code(`${runs}/<run>/<step>/<file>`)}:`, "");
+    for (const r of sk.results) L.push(`- ${code(r)} (${by.get(r.split("/")[0]).title})`);
+  }
+  L.push("");
+  if (outside.length) {
+    L.push("## Before you start", "", "These steps write outside the run's folder:", "");
+    for (const s of outside) L.push(`- ${code(s.id)} (${s.title}): ${s.outside}`);
+    L.push("", "Before a run that reaches them, tell the person in a few lines what it will do, with which params, and wait for a yes, unless they already asked for exactly that. A param's note may say how to run it without writing outside (a trial): offer it.", "");
+  }
+  const sets = p.params.length ? ` --set ${p.params[0].name}=…` : "";
+  L.push("## Run", "");
+  L.push(`1. ${code(`pipeline.mjs run "<pipeline>"${sets}`)} as a background command that tells you when it exits${whole ? ` (about ${humanTime(whole.ms)})` : ""}: don't wait in the foreground, don't poll. Without background commands, start it detached (${code("nohup … >/dev/null 2>&1 &")}) and look with ${code('pipeline.mjs status "<pipeline>"')} when the person asks.`);
+  L.push(`2. Give the person the page once: ${code('pipeline.mjs open "<pipeline>"')} prints its ${code("url")}. It shows each step as it goes, with its log and files.`);
+  L.push("3. When it exits, read its last line and its exit code:", "");
+  L.push("| last line | exit | then |", "| --- | --- | --- |");
+  L.push(`| ${code("DONE …")} | 0 | Tell the person it is done and how long it took: ${sk.results.length ? "the files above with their full paths, and what a short text among them says" : "what it made, with full paths"}. |`);
+  L.push(`| ${code("FAIL … · <step> · <why> · log <path> · …")} | 1 | See "When a step fails". |`);
+  if (asks) L.push(`| ${code("WAIT … · <step> waits for a person: <question> · answer: …")} | 3 | Ask the person the question in chat. If the step offers choices, read the file it names and list its lines, numbered. Then ${code('pipeline.mjs answer "<pipeline>" <step> "<their answer>" --resume')}, in the background again. If they answered on the page instead, the page carries the run on: look with ${code("status")}. |`);
+  L.push(`| ${code("STOP …")} | 1 | Someone stopped it. Say so; resume only when asked. |`);
+  if (p.params.length) L.push("| (an error: a param) | 2 | A param is missing or not one of this pipeline's: the error says which. Ask the person. |");
+  L.push("| (an error, no last line) | 4 | Another run of this pipeline goes on now (a scheduled one?). Say so, with the page; don't start another. |");
+  L.push("");
+  if (p.params.length) L.push(`4. To run it again with a param changed (a trial made real): ${code('pipeline.mjs resume "<pipeline>" --set name=value')}: the steps that read it, and those after them, run again; the rest stay.`, "");
+  L.push("## When a step fails", "");
+  L.push(`1. Read the log the FAIL line names, the step's script or prompt (${code("pipeline.json")} says which)${p.note ? ", and the pipeline's words above" : ""}.`);
+  L.push(
+    copy
+      ? `2. The cause is in the step's script or prompt, or in ${code("pipeline.json")}: fix it there, small, and tell the person what you changed. The pipeline here is a copy: say that the same fix belongs in the pipeline this skill was made from, if they have it (making the skill again replaces this copy). Then ${code('pipeline.mjs resume "<pipeline>"')} in the background: the steps that are done stay done.`
+      : `2. The cause is in the step's script or prompt, or in ${code("pipeline.json")}: fix it there, small, as you would fix code in that repository, and tell the person what you changed. Then ${code('pipeline.mjs resume "<pipeline>"')} in the background: the steps that are done stay done.`,
+  );
+  L.push("3. The cause is outside (a service down, a quota, the network): resume once if it can pass now, and say why you think so. Otherwise tell the person, with the last lines of the log.");
+  L.push("4. It failed again after two fixes: stop, and tell the person what you tried.");
+  if (outside.length) L.push(`5. The step that failed writes outside (${outside.map((s) => code(s.id)).join(", ")}): it may have done part of it. Say what the log shows it did, and ask before you resume.`);
+  L.push("", `Leave ${copy ? code("params") : `${code("params")} and ${code("skill")}`} in ${code("pipeline.json")} as they are: they are the pipeline's design, not a fix.`, "");
+  return L.join("\n");
+}
+
+/**
+ * The pipeline's skill as it is now: {name, description, mode, dir, file, link, state, stops, madeAt, results, fix},
+ * or null when pipeline.json has no skill. `state`: "ok"; "stale" (the pipeline changed since SKILL.md was made);
+ * "missing"; "foreign" (a SKILL.md not made from this pipeline is there); "nowhere" (no .claude/ above the pipeline
+ * and no skill.to); "blocked" (the pipeline can not be copied: `stops` says why).
+ */
+export function skillState(root, p = readPipeline(root)) {
+  if (!p.skill || p.problems.length) return null;
+  const plan = skillPlan(root, p);
+  const file = plan.dir ? path.join(plan.dir, SKILL_FILE) : null;
+  const out = { name: p.skill.name, description: p.skill.description, mode: plan.mode, dir: plan.dir, file, link: null, state: "ok", stops: plan.stops, madeAt: null, results: p.skill.results, fix: `node ${JSON.stringify(ME)} skill ${JSON.stringify(root)}` };
+  if (plan.claude) {
+    const l = path.join(path.dirname(plan.claude), ".agents", "skills", p.skill.name);
+    if (fs.lstatSync(l, { throwIfNoEntry: false })?.isSymbolicLink()) out.link = l;
+  }
+  if (!file) return { ...out, state: "nowhere" };
+  const st = fs.statSync(file, { throwIfNoEntry: false });
+  if (!st?.isFile()) return { ...out, state: plan.stops.length ? "blocked" : "missing" };
+  out.madeAt = new Date(st.mtimeMs).toISOString();
+  const m = fs.readFileSync(file, "utf8").match(MARK);
+  if (!m || m[1] !== shortHash(root)) return { ...out, state: "foreign" };
+  if (plan.stops.length) return { ...out, state: "blocked" };
+  return { ...out, state: m[2] === plan.source ? "ok" : "stale" };
+}
+
+/** Copies a file, its folder made first. */
+function put(from, to) {
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.copyFileSync(from, to);
+}
+
+/**
+ * Makes (or makes again) the pipeline's skill: {skill, mode, file, link, state: "written" | "unchanged"}; `print`:
+ * {text}, and nothing written. Refuses a pipeline with problems or without `skill`, a copy that would take paths of
+ * this machine, and a place that holds something not made from this pipeline.
+ */
+export function makeSkill(root, { print = false } = {}) {
+  const p = readPipeline(root);
+  if (p.problems.length) throw new Fail("Invalid", `${INDEX} has problems: ${p.problems.join("; ")} (see \`check\`)`);
+  if (!p.skill) throw new Fail("Invalid", `no skill in ${INDEX}: add "skill": {"name": "…", "description": "what it makes; when to use it"}`);
+  const plan = skillPlan(root, p);
+  if (plan.stops.length) throw new Fail("Invalid", `this pipeline can not be copied into a skill:\n- ${plan.stops.join("\n- ")}\nMake those paths the pipeline's own (files in its folder, $PIPELINE_DIR, $OUT), or write "link": true in skill: a skill that runs the pipeline where it is, on this machine only`);
+  const text = skillText(root, p, plan);
+  if (print) return { text };
+  if (!plan.dir) throw new Fail("NotFound", `no .claude/ folder above ${root}: write skill.to, the folder for ${SKILL_FILE}`);
+  const file = path.join(plan.dir, SKILL_FILE);
+  const old = isFile(file) ? fs.readFileSync(file, "utf8") : null;
+  if (old !== null && old.match(MARK)?.[1] !== shortHash(root)) throw new Fail("Invalid", `${file} was not made from this pipeline: it stays as it is (write skill.to or another skill.name)`);
+  if (old === null && isDir(plan.dir) && fs.readdirSync(plan.dir).length) throw new Fail("Invalid", `${plan.dir} holds other files: it stays as it is (write skill.to or another skill.name)`);
+  let state = "unchanged";
+  if (old !== text) {
+    state = "written";
+    if (plan.mode === "link") {
+      atomicWrite(file, Buffer.from(text));
+      // Made as a copy before: the copy goes.
+      for (const d of ["pipeline", "scripts"]) fs.rmSync(path.join(plan.dir, d), { recursive: true, force: true });
+    }
+    else {
+      // The whole folder anew, then swapped in: a copy is never half old, half new.
+      const parent = path.dirname(plan.dir);
+      fs.mkdirSync(parent, { recursive: true });
+      const fresh = path.join(parent, `.${p.skill.name}.${process.pid}.${crypto.randomBytes(4).toString("hex")}`);
+      const gone = `${fresh}.old`;
+      try {
+        for (const f of plan.copy.files) put(f.abs, path.join(fresh, "pipeline", ...f.rel.split("/")));
+        fs.writeFileSync(path.join(fresh, "pipeline", INDEX), plan.copy.index);
+        for (const f of plan.runner) put(f.abs, path.join(fresh, "scripts", ...f.rel.split("/")));
+        fs.writeFileSync(path.join(fresh, SKILL_FILE), text);
+        if (isDir(plan.dir)) fs.renameSync(plan.dir, gone);
+        try {
+          fs.renameSync(fresh, plan.dir);
+        } catch (e) {
+          if (isDir(gone)) fs.renameSync(gone, plan.dir);
+          throw e;
+        }
+      } finally {
+        fs.rmSync(fresh, { recursive: true, force: true });
+        fs.rmSync(gone, { recursive: true, force: true });
+      }
+    }
+  }
+  // Other agents read skills from .agents/skills beside .claude: a link there when that folder is.
+  let link = null;
+  if (plan.claude) {
+    const agents = path.join(path.dirname(plan.claude), ".agents", "skills");
+    const l = path.join(agents, p.skill.name);
+    if (isDir(agents)) {
+      const st = fs.lstatSync(l, { throwIfNoEntry: false });
+      if (!st) fs.symlinkSync(path.relative(agents, plan.dir), l);
+      if (!st || (st.isSymbolicLink() && fs.realpathSync(l) === fs.realpathSync(plan.dir))) link = l;
+    }
+  }
+  return { skill: p.skill.name, mode: plan.mode, file, link, state };
 }
 
 // ---- the opened pipelines ----
@@ -996,6 +1502,12 @@ export function view(root, id, run = null) {
   const steps = status?.steps ?? {};
   if (state === "interrupted") for (const s of Object.values(steps)) if (s.state === "running") s.state = "interrupted";
   const { at, lanes } = layout(p.steps);
+  let skill = null;
+  try {
+    skill = skillState(root, p);
+  } catch {
+    // the page still draws the steps
+  }
   return {
     lanes,
     id,
@@ -1003,11 +1515,13 @@ export function view(root, id, run = null) {
     title: p.title,
     problems: p.problems,
     todo: p.todo,
+    params: p.params,
+    skill,
     busy: holder(root),
     steps: p.steps.map((s) => ({ ...s, at: at[s.id], choicesList: s.kind === "human" && name && steps[s.id]?.state === "waiting" ? choicesOf(root, name, s) : undefined })),
     runs: runs.slice(0, 30).map((r) => ({ run: r, state: r === name ? state : shownState(root, readStatus(root, r)) })),
     run: status ? { ...status, state } : null,
-    rev: shortHash([p.bytes ? shortHash(p.bytes) : "-", name ?? "-", status ? JSON.stringify(status) : "-", runs.length, state ?? "-", p.todo.length].join("|")),
+    rev: shortHash([p.bytes ? shortHash(p.bytes) : "-", name ?? "-", status ? JSON.stringify(status) : "-", runs.length, state ?? "-", p.todo.length, skill ? `${skill.state}:${skill.madeAt}:${skill.link}` : "-"].join("|")),
   };
 }
 
@@ -1503,9 +2017,14 @@ pipeline.mjs run FOLDER                one run: a new runs/<time>/; steps whose 
 pipeline.mjs resume FOLDER             carry the latest run on: done steps stay, the rest run
              --from STEP               run STEP and every step after it again
              --run NAME                that run instead of the latest
+             --set NAME=VALUE          (run and resume, again for each) a param of this run; carrying a run on, the steps
+                                       that read a changed param run again, and those after them
 pipeline.mjs answer FOLDER STEP TEXT   answer a human step that waits (TEXT "-": from stdin); --resume then carries the run on
 pipeline.mjs status FOLDER             the latest run (--run NAME: that one): its state and each step's
-pipeline.mjs schedule FOLDER --cron "0 6 * * *"   the lines of a scheduled job that runs it (prints them; writes nothing)
+pipeline.mjs schedule FOLDER --cron "0 6 * * *"   the lines of a scheduled job that runs it (prints them; writes nothing); --set too
+pipeline.mjs skill FOLDER              make the pipeline a skill, as its "skill" in pipeline.json says: SKILL.md with a copy of the
+                                       pipeline and of this runner (or, "link": true, SKILL.md that runs it where it is); again
+                                       after a change; --print: SKILL.md only, nothing written
 pipeline.mjs open [FOLDER]             start the page if needed; prints {url, …} (no FOLDER: the list)
 pipeline.mjs list                      the opened pipelines
 pipeline.mjs close FOLDER              take it off the list (the files stay)
@@ -1533,6 +2052,7 @@ async function main(argv) {
   const opt = {};
   const words = [];
   const flags = new Set();
+  const sets = [];
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     const value = (name) => {
@@ -1540,7 +2060,8 @@ async function main(argv) {
       if (v === undefined) fail(`${name} needs a value`);
       return v;
     };
-    if (["--all", "--resume", "--off", "--wait", "--reopen"].includes(a)) flags.add(a.slice(2));
+    if (["--all", "--resume", "--off", "--wait", "--reopen", "--print"].includes(a)) flags.add(a.slice(2));
+    else if (a === "--set") sets.push(value(a));
     else if (a === "--resolve" && (command === "comment-reply" || command === "comment-resolve")) flags.add("resolve");
     else if (a === "--port") {
       const v = value(a);
@@ -1566,6 +2087,8 @@ async function main(argv) {
     process.exit(EXIT[status.state] ?? EXIT.failed);
   };
   try {
+    if (sets.length && !["run", "resume", "answer", "schedule"].includes(command)) fail("--set is for run, resume, answer --resume and schedule");
+    const set = parseSets(sets);
     if (command === "serve") return void (await serve(port));
     if (command === "stop") return print(await shell.stop());
     if (command === "share") return print(await shell.share(!flags.has("off"), port));
@@ -1577,32 +2100,47 @@ async function main(argv) {
     }
     if (command === "run") {
       if (opt.from || opt.run) fail("run starts a new run; to carry one on: resume [--from STEP] [--run NAME]");
-      return await runIt(folder("run"), { all: flags.has("all"), only: opt.only });
+      return await runIt(folder("run"), { all: flags.has("all"), only: opt.only, set });
     }
     if (command === "resume") {
       if (opt.only || flags.has("all")) fail("resume carries a run on; to start one: run [--only STEP] [--all]");
-      return await runIt(folder("resume"), { resume: true, from: opt.from, run: opt.run });
+      return await runIt(folder("resume"), { resume: true, from: opt.from, run: opt.run, set });
     }
     if (command === "answer") {
       const root = folder("answer");
       if (words.length < 3) fail("answer needs the step and the text (or - for stdin)");
       const done = answer(root, words[1], words[2] === "-" ? fs.readFileSync(0, "utf8") : words[2], opt.run ?? null);
-      if (!flags.has("resume")) return print({ ...done, next: `node ${JSON.stringify(ME)} resume ${JSON.stringify(root)}` });
-      return await runIt(root, { resume: true, run: done.run });
+      if (!flags.has("resume")) {
+        if (sets.length) fail("--set goes with --resume");
+        return print({ ...done, next: `node ${JSON.stringify(ME)} resume ${JSON.stringify(root)}` });
+      }
+      return await runIt(root, { resume: true, run: done.run, set });
     }
     if (command === "status") {
       const root = folder("status");
       const name = opt.run ?? listRuns(root)[0];
       if (!name) return print({ run: null, note: "no run yet" });
       const v = view(root, shortHash(root), name);
-      return print({ run: name, state: v.run?.state, busy: v.busy, steps: Object.fromEntries(Object.entries(v.run?.steps ?? {}).map(([id, s]) => [id, { state: s.state, ...(s.error ? { error: s.error } : {}), ...(s.from ? { from: s.from } : {}), ...(s.ms ? { ms: s.ms } : {}) }])), folder: path.join(runsDir(root), name) });
+      return print({ run: name, state: v.run?.state, busy: v.busy, ...(v.run?.params ? { params: v.run.params, set: v.run.set ?? [] } : {}), steps: Object.fromEntries(Object.entries(v.run?.steps ?? {}).map(([id, s]) => [id, { state: s.state, ...(s.error ? { error: s.error } : {}), ...(s.from ? { from: s.from } : {}), ...(s.ms ? { ms: s.ms } : {}) }])), folder: path.join(runsDir(root), name) });
     }
     if (command === "schedule") {
       const root = folder("schedule");
       if (!opt.cron) fail('schedule needs --cron "MIN HOUR DAY MONTH WEEKDAY"');
       const p = readPipeline(root);
-      const line = `node ${JSON.stringify(ME)} run ${JSON.stringify(root)}`;
+      resolveParams(p, set);
+      const line = `node ${JSON.stringify(ME)} run ${JSON.stringify(root)}${sets.map((w) => ` --set ${shq(w)}`).join("")}`;
       return print({ cron: opt.cron, title: p.title, command: line, crontab: `${opt.cron} ${line} >> ${JSON.stringify(path.join(runsDir(root), "cron.log"))} 2>&1` });
+    }
+    if (command === "skill") {
+      const root = folder("skill");
+      const p = readPipeline(root);
+      if (p.problems.length) {
+        print({ problems: p.problems });
+        fail(`${INDEX} has problems: fix them first (see \`check\`)`, EXIT.failed);
+      }
+      const made = makeSkill(root, { print: flags.has("print") });
+      if (made.text !== undefined) return void process.stdout.write(made.text);
+      return print(made);
     }
     if (command === "list") {
       const state = await shell.running();
