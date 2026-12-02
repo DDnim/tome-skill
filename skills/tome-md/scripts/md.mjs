@@ -532,6 +532,7 @@ md.mjs list             the opened files: [{id, file, url, comments}]
 md.mjs close FILE       take FILE off the list (the file stays)
 md.mjs status           whether it runs, its port and address, and the opened files
 md.mjs stop             end it
+md.mjs share            let devices on your tailnet (Tailscale) open it, by a link that holds a key; prints {tailscale, …}; --off ends it
 md.mjs serve            run it here, in the foreground
 
 md.mjs comments [FILE]             the open comments (of that file; none: of every file); --all: the resolved ones too
@@ -550,7 +551,7 @@ async function main(argv) {
   const flags = new Set();
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (["--all", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
+    if (["--all", "--off", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
     else if (a === "--port") {
       const v = rest[++i];
       if (v === undefined || !/^\d+$/.test(v)) fail("--port is a number");
@@ -577,6 +578,7 @@ async function main(argv) {
   try {
     if (command === "serve") return void (await serve(port));
     if (command === "stop") return print(await shell.stop());
+    if (command === "share") return print(await shell.share(!flags.has("off"), port));
     if (command === "status") return print(await shell.status((url) => docs.list().map((d) => ({ id: d.id, file: d.file, url: url && `${url}d/${d.id}` }))));
     if (command === "list") {
       const state = await shell.running();
@@ -592,7 +594,7 @@ async function main(argv) {
       const doc = words.length ? docs.add(words[0]) : null;
       const state = await shell.ensure(port);
       const out = { url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(me)} stop` };
-      return print(doc ? { ...out, url: `${state.url}d/${doc.id}`, file: doc.file, id: doc.id } : out);
+      return print(shell.phone(state, doc ? { ...out, url: `${state.url}d/${doc.id}`, file: doc.file, id: doc.id } : out));
     }
     if (command === "comments") {
       const doc = words.length ? opened(words[0]) : null;

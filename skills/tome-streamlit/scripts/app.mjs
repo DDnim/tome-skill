@@ -573,8 +573,9 @@ const TYPES = {
   png: "image/png",
 };
 
-const pageCsp = (proxy) =>
-  `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src http://127.0.0.1:${proxy} http://localhost:${proxy}; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
+// The apps are framed from the proxy's port, at the address the page came by (the Tailscale one, while shared).
+const pageCsp = (proxy, hosts = []) =>
+  `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src ${["127.0.0.1", "localhost", ...hosts].map((h) => `http://${h}:${proxy}`).join(" ")}; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
 
 function pageFile(urlPath) {
   const rel = urlPath.replace(/^\/+/, "");
@@ -723,21 +724,25 @@ function forwardHeaders(rawHeaders, port) {
     if (lower === "host") out.push(name, `127.0.0.1:${port}`);
     else if (lower === "origin") out.push(name, `http://127.0.0.1:${port}`);
     else if (lower === "accept-encoding" || lower === "referer") continue;
-    else out.push(name, rawHeaders[i + 1]);
+    else if (lower === "cookie") {
+      // Not the key of a shared page: the app has no use for it.
+      const rest = rawHeaders[i + 1].split(";").filter((c) => !c.trim().startsWith("tome-"));
+      if (rest.length) out.push(name, rest.join(";"));
+    } else out.push(name, rawHeaders[i + 1]);
   }
   return out;
 }
 
 function makeProxy(ctx) {
   const server = http.createServer();
-  const hostOk = (host) => new RegExp(`^(127\\.0\\.0\\.1|localhost):${ctx.proxy}$`).test(host ?? "");
+  const hostOk = (host) => ["127.0.0.1", "localhost", ...(ctx.hosts ?? [])].some((h) => host === `${h}:${ctx.proxy}`);
   const target = (url) => {
     const m = /^\/a\/([0-9a-f]{16})(\/|$|\?)/.exec(url ?? "");
     if (!m) return null;
     const run = runOf(m[1]);
     return run ? { id: m[1], port: run.port } : { id: m[1], port: null };
   };
-  const ancestors = () => `frame-ancestors http://127.0.0.1:${ctx.port} http://localhost:${ctx.port}`;
+  const ancestors = () => `frame-ancestors ${["127.0.0.1", "localhost", ...(ctx.hosts ?? [])].map((h) => `http://${h}:${ctx.port}`).join(" ")}`;
   const plain = (res, status, s) => {
     res.writeHead(status, { "Content-Type": TYPES.txt, "Cache-Control": "no-cache" });
     res.end(s);
@@ -831,11 +836,12 @@ export async function serve(firstPort = DEFAULT_PORT) {
   const page = await shell.serve(firstPort, {
     handle,
     ctx,
-    csp: () => pageCsp(ctx.proxy),
+    csp: () => pageCsp(ctx.proxy, ctx.hosts),
     maxBody: MAX_BODY,
     setup: async ({ port }) => {
       proxy = makeProxy(ctx);
       ctx.proxy = await listen(proxy, port + 1, port);
+      shell.alsoShare(proxy);
       return { proxy: ctx.proxy };
     },
     note: () => `(apps at http://127.0.0.1:${ctx.proxy}/a/<id>/)`,
@@ -862,6 +868,7 @@ app.mjs log APP [--lines N]        the end of its Streamlit output (errors that 
 app.mjs close APP                  end its Streamlit and take it off the list (its comments stay)
 app.mjs status                     whether the page runs, its port and address, and the opened apps
 app.mjs stop                       end the page and every app it runs
+app.mjs share                      let devices on your tailnet (Tailscale) open the page and the apps, by a link that holds a key; prints {tailscale, …}; --off ends it
 app.mjs serve                      run the page here, in the foreground
 
 app.mjs comments [APP]             the open comments (of that app; none: of every app); --all: the resolved ones too
@@ -892,7 +899,7 @@ async function main(argv) {
       if (v === undefined) fail(`${name} needs a value`);
       return v;
     };
-    if (["--all", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
+    if (["--all", "--off", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
     else if (a === "--port" || a === "--lines") {
       const v = value(a);
       if (!/^\d+$/.test(v)) fail(`${a} is a number`);
@@ -918,6 +925,7 @@ async function main(argv) {
       for (const a of apps.list()) if (await stopApp(a.id)) stopped.push(a.file);
       return print({ stopped: (await shell.stop()).stopped, apps: stopped });
     }
+    if (command === "share") return print(await shell.share(!flags.has("off"), port));
     if (command === "status") return print(await shell.status((url) => apps.list().map((a) => ({ id: a.id, file: a.file, title: a.title, running: Boolean(runOf(a.id)), url: url && urlOf(url, a) }))));
     if (command === "list") {
       const state = await shell.running();
@@ -939,7 +947,7 @@ async function main(argv) {
       if (words.length === 0) {
         if (command === "restart") fail("restart needs an app");
         const state = await shell.ensure(port);
-        return print({ url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(me)} stop` });
+        return print(shell.phone(state, { url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(me)} stop` }));
       }
       let app;
       if (command === "restart") app = opened(words[0]);
@@ -966,7 +974,7 @@ async function main(argv) {
       const same = run && run.python === app.python && run.cwd === app.cwd && JSON.stringify(run.args ?? []) === JSON.stringify(app.args) && (await health(run.port, app.id));
       const started = command === "restart" || !same ? await startApp(app) : run;
       const state = await shell.ensure(port);
-      return print({
+      return print(shell.phone(state, {
         url: urlOf(state.url, app),
         id: app.id,
         title: app.title,
@@ -978,7 +986,7 @@ async function main(argv) {
         restarted: started !== run,
         log: logOf(app.id),
         stop: `node ${JSON.stringify(me)} close ${JSON.stringify(app.file)}`,
-      });
+      }));
     }
     if (command === "comments") {
       const a = words.length ? opened(words[0]) : null;

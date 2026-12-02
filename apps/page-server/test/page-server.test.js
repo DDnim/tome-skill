@@ -1,6 +1,7 @@
 // The page server every tome skill shares (shared/page-server.mjs): each
-// skill's copy is the source, no skill keeps a server of its own, and the
-// server starts, is found again, says how it is, and stops.
+// skill's copy is the source, no skill keeps a server of its own, the
+// server starts, is found again, says how it is, and stops; and shared, it
+// lets in only the tailnet with the key.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -26,7 +27,7 @@ const SCRIPTS = {
 
 process.env.TOME_ECHO_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-echo-home-")));
 const { shell, handle } = await import("./fixture/echo.mjs");
-const { refuse } = await import(SOURCE);
+const { refuse, admit, isTailnet, tailnetAddress, SHARE_PARAM } = await import(SOURCE);
 after(() => shell.stop());
 
 test("every skill's page-server.mjs is the shared one (run scripts/sync-shared.mjs after changing it)", () => {
@@ -51,6 +52,9 @@ test("no skill keeps a server of its own", () => {
       assert.doesNotMatch(src, own, `${skill}: ${own}`);
     }
     assert.match(src, /if \(command === "status"/, `${skill}: status`);
+    assert.match(src, /if \(command === "share"\) return print\(await shell(Of\(vault\))?\.share\(!flags\.has\("off"\), port\)\);/, `${skill}: share`);
+    assert.match(src, /\["--all", ("--resume", )?"--off",/, `${skill}: --off`);
+    assert.match(src, /print\(shell\.phone\(state, /, `${skill}: open prints the tailnet's link`);
   }
 });
 
@@ -70,6 +74,51 @@ test("only this machine by name, the page's own origin, and writes with the skil
   assert.equal(refuse(req({ host: "127.0.0.1:4750", "sec-fetch-site": "cross-site" }, "GET", "/o/x"), { ...o, paths: ["/api/", "/o/"], page: "the board page" }), "not from the board page");
   assert.equal(refuse(req({ host: "127.0.0.1:4750" }, "POST"), o), "not from the page");
   assert.equal(refuse(req({ host: "127.0.0.1:4750", "x-tome-echo": "1" }, "POST"), o), null);
+  // Shared: its Tailscale address too, with the same rules.
+  const shared = (headers, method) => ({ ...req(headers, method), hosts: ["100.65.1.2"] });
+  assert.equal(refuse(shared({ host: "100.65.1.2:4750", origin: "http://100.65.1.2:4750" }), o), null);
+  assert.equal(refuse(shared({ host: "100.65.1.2:4750", origin: "http://100.65.1.2:4750", "x-tome-echo": "1" }, "POST"), o), null);
+  assert.equal(refuse(shared({ host: "100.65.1.2:4750" }, "POST"), o), "not from the page");
+  assert.equal(refuse(shared({ host: "100.65.1.2:4750", origin: "http://127.0.0.1:4750" }), o), "Origin not allowed");
+  assert.equal(refuse(shared({ host: "100x65x1x2:4750" }), o), "Host not allowed");
+  assert.equal(refuse(shared({ host: "192.168.1.5:4750" }), o), "Host not allowed");
+});
+
+test("the Tailscale address: 100.64.0.0/10, IPv4, not internal", () => {
+  for (const a of ["100.64.0.1", "100.65.104.62", "100.127.255.254", "::ffff:100.98.20.6"]) assert.ok(isTailnet(a), a);
+  for (const a of ["100.63.0.1", "100.128.0.1", "10.0.0.1", "192.168.1.5", "127.0.0.1", "::1", "fd7a:115c:a1e0::1", undefined, "1100.65.1.1"]) assert.ok(!isTailnet(a), String(a));
+  const nets = { lo0: [{ family: "IPv4", internal: true, address: "127.0.0.1" }], en0: [{ family: "IPv4", internal: false, address: "192.168.1.5" }], utun4: [{ family: "IPv6", internal: false, address: "fd7a:115c:a1e0::1" }, { family: "IPv4", internal: false, address: "100.65.104.62" }] };
+  assert.equal(tailnetAddress(nets), "100.65.104.62");
+  assert.equal(tailnetAddress({ en0: nets.en0 }), null);
+});
+
+test("the door on the Tailscale address: only the tailnet, and only with the key (in the link once, then a cookie)", () => {
+  const door = { key: "k".repeat(24), cookieName: "tome-echo-main" };
+  const ask = (o) => admit({ remote: "100.98.20.6", method: "GET", url: "/", ...o }, door);
+  // Not from the tailnet: no, even with the key.
+  assert.equal(admit({ remote: "192.168.1.9", method: "GET", url: `/?${SHARE_PARAM}=${door.key}` }, door).status, 403);
+  assert.equal(admit({ remote: "127.0.0.1", method: "GET", url: "/", cookie: `tome-echo-main=${door.key}` }, door).status, 403);
+  // No key, a wrong one, another page's cookie: no.
+  assert.equal(ask({}).status, 403);
+  assert.equal(ask({ url: `/d/x?${SHARE_PARAM}=wrong` }).status, 403);
+  assert.equal(ask({ cookie: `tome-md-main=${door.key}` }).status, 403);
+  assert.equal(ask({ cookie: `tome-echo-main=${door.key.slice(1)}x` }).status, 403);
+  // The link: the key kept as a cookie, the same address opened again without it.
+  const link = ask({ url: `/d/x?b=a%20b&${SHARE_PARAM}=${door.key}` });
+  assert.equal(link.status, 303);
+  assert.equal(link.headers.Location, "/d/x?b=a+b");
+  assert.equal(link.headers["Set-Cookie"], `tome-echo-main=${door.key}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`);
+  // A write never takes the key from the link.
+  assert.equal(ask({ method: "POST", url: `/api/x?${SHARE_PARAM}=${door.key}` }).status, 403);
+  // The cookie lets everything in (the page's own rules come after).
+  assert.deepEqual(ask({ cookie: `a=1; tome-echo-main=${door.key}` }), { pass: true });
+  assert.deepEqual(ask({ method: "POST", url: "/api/x", cookie: `tome-echo-main=${door.key}` }), { pass: true });
+});
+
+test("open's link from the tailnet: the same page and its query, at the Tailscale address, with the key", () => {
+  const state = { tailscale: `http://100.65.104.62:4750/?${SHARE_PARAM}=abc` };
+  assert.deepEqual(shell.phone(state, { url: "http://127.0.0.1:4750/d/1?b=x", pid: 1 }), { url: "http://127.0.0.1:4750/d/1?b=x", tailscale: `http://100.65.104.62:4750/d/1?b=x&${SHARE_PARAM}=abc`, pid: 1 });
+  assert.deepEqual(shell.phone({}, { url: "http://127.0.0.1:4750/" }), { url: "http://127.0.0.1:4750/" });
 });
 
 function ask(port, { method = "GET", path: p = "/", headers = {}, body } = {}) {
@@ -85,7 +134,7 @@ function ask(port, { method = "GET", path: p = "/", headers = {}, body } = {}) {
 }
 
 test("started once, found again, noted, answering with the page's headers, and stopped", async () => {
-  assert.deepEqual(await shell.status(), { running: false, kind: "echo", root: shell.home, state: shell.stateFile, log: shell.logFile, opened: undefined });
+  assert.deepEqual(await shell.status(), { running: false, kind: "echo", root: shell.home, state: shell.stateFile, log: shell.logFile, share: false, opened: undefined });
   const first = await shell.ensure(0);
   assert.equal(first.reused, false);
   const note = JSON.parse(fs.readFileSync(shell.stateFile, "utf8"));
@@ -124,4 +173,54 @@ test("started once, found again, noted, answering with the page's headers, and s
 test("handle is the fixture's: a request it is given", async () => {
   const out = await handle({ build: "b" }, req({ host: "127.0.0.1:1" }, "GET", "/x"));
   assert.equal(out.body.toString(), "GET /x 0");
+});
+
+const TAILNET = tailnetAddress();
+
+/** A request to the Tailscale address (null: no answer, the port is closed there). */
+function askAt(address, port, { path: p = "/", headers = {}, method = "GET" } = {}) {
+  return new Promise((resolve) => {
+    const r = http.request({ host: address, port, method, path: p, headers: { host: `${address}:${port}`, ...headers }, timeout: 3000 }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString("utf8") }));
+    });
+    r.on("error", () => resolve(null));
+    r.on("timeout", () => (r.destroy(), resolve(null)));
+    r.end();
+  });
+}
+
+test("shared: on the Tailscale address only, with the key; off again, gone there", { skip: TAILNET ? false : "this computer has no Tailscale address" }, async () => {
+  assert.deepEqual(await shell.share(false, 0), { share: false, running: false });
+  const on = await shell.share(true, 0);
+  assert.equal(on.share, true);
+  const { port } = new URL(on.url);
+  assert.equal(on.tailscale.startsWith(`http://${TAILNET}:${port}/?${SHARE_PARAM}=`), true);
+  const key = new URL(on.tailscale).searchParams.get(SHARE_PARAM);
+  assert.equal(fs.statSync(shell.shareFile).mode & 0o777, 0o600);
+  assert.equal((await shell.status()).tailscale, on.tailscale);
+  assert.equal(JSON.parse(fs.readFileSync(shell.stateFile, "utf8")).tailscale, on.tailscale);
+
+  // From this machine over the tailnet: no key, no; the link sets the cookie; the cookie is let in, by the page's rules.
+  assert.equal((await askAt(TAILNET, port, { path: "/d/x" })).status, 403);
+  const link = await askAt(TAILNET, port, { path: `/d/x?${SHARE_PARAM}=${key}` });
+  assert.equal(link.status, 303);
+  const cookie = link.headers["set-cookie"][0].split(";")[0];
+  const page = await askAt(TAILNET, port, { path: "/d/x", headers: { cookie } });
+  assert.equal(page.status, 200);
+  assert.equal(page.text, "GET /d/x 0");
+  assert.equal((await askAt(TAILNET, port, { method: "POST", path: "/api/x", headers: { cookie } })).status, 403);
+  assert.equal((await askAt(TAILNET, port, { method: "POST", path: "/api/x", headers: { cookie, "x-tome-echo": "1", origin: `http://${TAILNET}:${port}` } })).text, "POST /api/x 0");
+  // No other address of this machine answers.
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const e of list ?? []) if (e.family === "IPv4" && !e.internal && e.address !== TAILNET) assert.equal(await askAt(e.address, port), null, e.address);
+  }
+  // The same key again while it stays on; off, the address is closed and the key forgotten.
+  assert.equal((await shell.share(true, 0)).tailscale, on.tailscale);
+  assert.deepEqual(await shell.share(false, 0), { share: false, url: on.url });
+  assert.equal(await askAt(TAILNET, port, { path: "/d/x", headers: { cookie } }), null);
+  assert.equal(fs.existsSync(shell.shareFile), false);
+  assert.equal((await shell.status()).tailscale, undefined);
+  await shell.stop();
 });

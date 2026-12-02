@@ -1272,6 +1272,7 @@ video.mjs stills FOLDER [IDS]      draw the stills of these segments again (comm
 video.mjs close FOLDER             take it off the list (the files stay)
 video.mjs status                   whether it runs, its port and address, and the opened projects
 video.mjs stop                     end it
+video.mjs share                    let devices on your tailnet (Tailscale) open it, by a link that holds a key; prints {tailscale, …}; --off ends it
 video.mjs serve                    run it here, in the foreground
 
 video.mjs comments [FOLDER]           the open comments; --all: the resolved ones too
@@ -1297,7 +1298,7 @@ async function main(argv) {
       if (v === undefined) fail(`${name} needs a value`);
       return v;
     };
-    if (["--all", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
+    if (["--all", "--off", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
     else if (a === "--port") {
       const v = value(a);
       if (!/^\d+$/.test(v)) fail("--port is a number");
@@ -1323,6 +1324,7 @@ async function main(argv) {
   try {
     if (command === "serve") return void (await serve(port));
     if (command === "stop") return print(await shell.stop());
+    if (command === "share") return print(await shell.share(!flags.has("off"), port));
     if (command === "status") return print(await shell.status((url) => projects.list().map((d) => ({ id: d.id, root: d.root, title: d.title, url: url && `${url}v/${d.id}` }))));
     if (command === "list") {
       const state = await shell.running();
@@ -1344,9 +1346,9 @@ async function main(argv) {
       const root = words.length ? projects.add(words[0]) : null;
       const state = await shell.ensure(port);
       const out = { url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(me)} stop` };
-      if (!root) return print(out);
+      if (!root) return print(shell.phone(state, out));
       const id = shortHash(root);
-      return print({ ...out, url: `${state.url}v/${id}${segment ? `?s=${encodeURIComponent(segment)}` : ""}`, id, root, title: readConfig(root).title });
+      return print(shell.phone(state, { ...out, url: `${state.url}v/${id}${segment ? `?s=${encodeURIComponent(segment)}` : ""}`, id, root, title: readConfig(root).title }));
     }
     if (command === "stills") {
       if (!words.length) fail("stills needs a project's folder");

@@ -950,6 +950,7 @@ slides.mjs export FOLDER --pdf     every slide as a page of one PDF (needs Chrom
 slides.mjs close FOLDER            take it off the list (the files stay)
 slides.mjs status                  whether it runs, its port and address, and the opened decks
 slides.mjs stop                    end it
+slides.mjs share                   let devices on your tailnet (Tailscale) open it, by a link that holds a key; prints {tailscale, …}; --off ends it
 slides.mjs serve                   run it here, in the foreground
 
 slides.mjs comments [FOLDER]           the open comments (of that deck; none: of every deck); --all: the resolved ones too
@@ -982,7 +983,7 @@ async function main(argv) {
       if (!/^\d+$/.test(v) || Number(v) < 1) fail(`${name} is a slide's number: 1 is the first`);
       return Number(v);
     };
-    if (["--all", "--wait", "--resolve", "--reopen", "--pdf", "--pptx", "--png"].includes(a)) flags.add(a.slice(2));
+    if (["--all", "--off", "--wait", "--resolve", "--reopen", "--pdf", "--pptx", "--png"].includes(a)) flags.add(a.slice(2));
     else if (a === "--port") {
       const v = value(a);
       if (!/^\d+$/.test(v)) fail("--port is a number");
@@ -1007,6 +1008,7 @@ async function main(argv) {
   try {
     if (command === "serve") return void (await serve(port));
     if (command === "stop") return print(await shell.stop());
+    if (command === "share") return print(await shell.share(!flags.has("off"), port));
     if (command === "status") return print(await shell.status((url) => decks.list().map((d) => ({ id: d.id, root: d.root, title: d.title, url: url && urlOf(url, d) }))));
     if (command === "list") {
       const state = await shell.running();
@@ -1043,8 +1045,8 @@ async function main(argv) {
       }
       const state = await shell.ensure(port);
       const res = { url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(me)} stop` };
-      if (!d) return print(res);
-      return print({ ...res, url: urlOf(state.url, d, slide, present), id: d.id, title: d.title, root: d.root, index: path.join(d.root, INDEX), slides: d.slides });
+      if (!d) return print(shell.phone(state, res));
+      return print(shell.phone(state, { ...res, url: urlOf(state.url, d, slide, present), id: d.id, title: d.title, root: d.root, index: path.join(d.root, INDEX), slides: d.slides }));
     }
     if (command === "comments") {
       const d = words.length ? opened(words[0]) : null;

@@ -1511,6 +1511,7 @@ pipeline.mjs list                      the opened pipelines
 pipeline.mjs close FOLDER              take it off the list (the files stay)
 pipeline.mjs status                    (no FOLDER) whether the page runs, its port and address, and the opened pipelines
 pipeline.mjs stop                      end the page's process
+pipeline.mjs share                     let devices on your tailnet (Tailscale) open the page, by a link that holds a key; prints {tailscale, …}; --off ends it
 pipeline.mjs serve                     run the page here, in the foreground
 
 pipeline.mjs comments [FOLDER]         the open comments (of that pipeline; none: of every pipeline); --all: the resolved ones too
@@ -1539,7 +1540,7 @@ async function main(argv) {
       if (v === undefined) fail(`${name} needs a value`);
       return v;
     };
-    if (["--all", "--resume", "--wait", "--reopen"].includes(a)) flags.add(a.slice(2));
+    if (["--all", "--resume", "--off", "--wait", "--reopen"].includes(a)) flags.add(a.slice(2));
     else if (a === "--resolve" && (command === "comment-reply" || command === "comment-resolve")) flags.add("resolve");
     else if (a === "--port") {
       const v = value(a);
@@ -1567,6 +1568,7 @@ async function main(argv) {
   try {
     if (command === "serve") return void (await serve(port));
     if (command === "stop") return print(await shell.stop());
+    if (command === "share") return print(await shell.share(!flags.has("off"), port));
     if (command === "status" && words.length === 0) return print(await shell.status((url) => pipelines.list().map((d) => ({ id: d.id, root: d.root, title: d.title, url: url && urlOf(url, d) }))));
     if (command === "check") {
       const r = checkPipeline(folder("check"));
@@ -1620,8 +1622,8 @@ async function main(argv) {
       } else if (words.length) d = pipelines.add(words[0]);
       const state = await shell.ensure(port);
       const res = { url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(ME)} stop` };
-      if (!d) return print(res);
-      return print({ ...res, url: urlOf(state.url, d), id: d.id, title: d.title, root: d.root, index: path.join(d.root, INDEX), steps: d.steps });
+      if (!d) return print(shell.phone(state, res));
+      return print(shell.phone(state, { ...res, url: urlOf(state.url, d), id: d.id, title: d.title, root: d.root, index: path.join(d.root, INDEX), steps: d.steps }));
     }
     if (command === "comments") {
       let d = null;

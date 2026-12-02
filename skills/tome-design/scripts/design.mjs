@@ -792,6 +792,7 @@ design.mjs check FOLDER            what is wrong with the design's files: {probl
 design.mjs close FOLDER            take it off the list (the files stay)
 design.mjs status                  whether it runs, its port and address, and the opened designs
 design.mjs stop                    end it
+design.mjs share                   let devices on your tailnet (Tailscale) open it, by a link that holds a key; prints {tailscale, …}; --off ends it
 design.mjs serve                   run it here, in the foreground
 
 design.mjs comments [FOLDER]           the open comments (of that design; none: of every design); --all: the resolved ones too
@@ -818,7 +819,7 @@ async function main(argv) {
       if (v === undefined) fail(`${name} needs a value`);
       return v;
     };
-    if (["--all", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
+    if (["--all", "--off", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
     else if (a === "--port") {
       const v = value(a);
       if (!/^\d+$/.test(v)) fail("--port is a number");
@@ -842,6 +843,7 @@ async function main(argv) {
   try {
     if (command === "serve") return void (await serve(port));
     if (command === "stop") return print(await shell.stop());
+    if (command === "share") return print(await shell.share(!flags.has("off"), port));
     if (command === "status") return print(await shell.status((url) => designs.list().map((d) => ({ id: d.id, root: d.root, title: d.title, url: url && urlOf(url, d) }))));
     if (command === "list") {
       const state = await shell.running();
@@ -870,8 +872,8 @@ async function main(argv) {
       }
       const state = await shell.ensure(port);
       const out = { url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(me)} stop` };
-      if (!d) return print(out);
-      return print({ ...out, url: urlOf(state.url, d, board, present), id: d.id, title: d.title, root: d.root, index: path.join(d.root, INDEX), boards: d.boards });
+      if (!d) return print(shell.phone(state, out));
+      return print(shell.phone(state, { ...out, url: urlOf(state.url, d, board, present), id: d.id, title: d.title, root: d.root, index: path.join(d.root, INDEX), boards: d.boards }));
     }
     if (command === "comments") {
       const d = words.length ? opened(words[0]) : null;

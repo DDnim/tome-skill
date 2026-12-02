@@ -1614,6 +1614,7 @@ etl.mjs list                        the opened projects
 etl.mjs close PROJECT               take it off the list (the files stay)
 etl.mjs status                      (no PROJECT) whether the page runs, its port and address, and the opened projects
 etl.mjs stop                        end the page's process
+etl.mjs share                       let devices on your tailnet (Tailscale) open the page, by a link that holds a key; prints {tailscale, …}; --off ends it
 etl.mjs serve                       run the page here, in the foreground
 
 etl.mjs comments [PROJECT]            the open comments (of that project; none: of every project); --all: the resolved ones too
@@ -1639,7 +1640,7 @@ async function main(argv) {
       if (v === undefined) fail(`${name} needs a value`);
       return v;
     };
-    if (["--all", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
+    if (["--all", "--off", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
     else if (a === "--port") {
       const v = value(a);
       if (!/^\d+$/.test(v)) fail("--port is a number");
@@ -1669,6 +1670,7 @@ async function main(argv) {
   try {
     if (command === "serve") return void (await serve(port));
     if (command === "stop") return print(await shell.stop());
+    if (command === "share") return print(await shell.share(!flags.has("off"), port));
     if (command === "status" && words.length === 0) return print(await shell.status((url) => projects.list().map((d) => ({ id: d.id, root: d.root, title: d.title, url: url && urlOf(url, d) }))));
     if (command === "list") {
       const state = await shell.running();
@@ -1688,9 +1690,9 @@ async function main(argv) {
       }
       const state = await shell.ensure(port);
       const res = { url: state.url, pid: state.pid, reused: state.reused, stop: `node ${JSON.stringify(ME)} stop` };
-      if (!d) return print(res);
+      if (!d) return print(shell.phone(state, res));
       const s = summary(d.root, d.id);
-      return print({ ...res, url: urlOf(state.url, d, node), id: d.id, project: s.project, root: d.root, ...(s.missing ? { note: `no ${path.relative(d.root, loadProject(d.root).files.manifest)} yet: run \`parse\`` } : { parsedAt: s.parsedAt, stale: s.stale }), counts: s.counts });
+      return print(shell.phone(state, { ...res, url: urlOf(state.url, d, node), id: d.id, project: s.project, root: d.root, ...(s.missing ? { note: `no ${path.relative(d.root, loadProject(d.root).files.manifest)} yet: run \`parse\`` } : { parsedAt: s.parsedAt, stale: s.stale }), counts: s.counts }));
     }
     if (command === "parse") {
       const root = folder("parse");

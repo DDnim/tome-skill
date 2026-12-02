@@ -751,6 +751,7 @@ board.mjs new TITLE     make an empty drawing; prints its address, files and the
 board.mjs list          the drawings: [{name, path, file, png, mtime}]
 board.mjs status        whether it runs for the vault, its port and address
 board.mjs stop          end it
+board.mjs share         let devices on your tailnet (Tailscale) open the vault's boards, by a link that holds a key; prints {tailscale, …}; --off ends it
 board.mjs serve         run it here, in the foreground
 
 board.mjs comments [NAME]             the open comments (of that drawing; none: of every drawing); --all: the resolved ones too
@@ -773,7 +774,7 @@ async function main(argv) {
   const flags = new Set();
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (["--all", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
+    if (["--all", "--off", "--wait", "--resolve", "--reopen"].includes(a)) flags.add(a.slice(2));
     else if (a === "-") words.push(a);
     else if (a === "--vault" || a === "--port") {
       const v = rest[++i];
@@ -796,16 +797,18 @@ async function main(argv) {
   if (command === "serve") return void (await serve(vault, port));
   if (command === "stop") return print(await shellOf(vault).stop());
   if (command === "status") return print(await shellOf(vault).status(() => undefined));
+  if (command === "share") return print(await shellOf(vault).share(!flags.has("off"), port));
   if (command === "list") {
     const boards = new Boards(vault);
     return print(boards.list().map((b) => ({ name: b.name, path: b.path, file: path.join(boards.root, b.path), png: b.png ? path.join(boards.root, pngPath(b.path)) : null, mtime: new Date(b.mtime).toISOString() })));
   }
   if (command === "open" || command === "new") {
     const boards = new Boards(vault);
+    const shell = shellOf(vault);
     if (command === "new" && words.length === 0) fail("new needs a title");
     let state;
     try {
-      state = await shellOf(vault).ensure(port);
+      state = await shell.ensure(port);
     } catch (e) {
       fail(e.message);
     }
@@ -818,14 +821,14 @@ async function main(argv) {
       } catch (e) {
         fail(e.message);
       }
-      return print({ ...out, ...about(boards, rel, state.url), created: true });
+      return print(shell.phone(state, { ...out, ...about(boards, rel, state.url), created: true }));
     }
     if (words.length === 1) {
       const rel = boards.find(words[0]);
-      if (rel) return print({ ...out, ...about(boards, rel, state.url) });
-      return print({ ...out, url: boardUrl(state.url, words[0]), exists: false, note: "No drawing of that name: the page asks whether to make it. `new` makes it now." });
+      if (rel) return print(shell.phone(state, { ...out, ...about(boards, rel, state.url) }));
+      return print(shell.phone(state, { ...out, url: boardUrl(state.url, words[0]), exists: false, note: "No drawing of that name: the page asks whether to make it. `new` makes it now." }));
     }
-    return print(out);
+    return print(shell.phone(state, out));
   }
   if (command === "comments") {
     const boards = new Boards(vault);
