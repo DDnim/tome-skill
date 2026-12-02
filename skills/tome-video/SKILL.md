@@ -65,13 +65,19 @@ layout file and comments. Pass that file wherever a project is asked for.
 
 - `open "<project>"` → starts the page in the background (once; later calls reuse it), puts the project on its
   list and prints `{url, …}`: `http://127.0.0.1:4800/v/<id>` (the next free port when 4800 is taken).
-  `--segment <id>`: the address of that segment. Give the user the `url` once. It opens on this computer only.
+  `--segment <id>`: the address of that segment. Give the user the `url` once. It opens on this computer only,
+  and on the tailnet while shared (`share`).
 - `check "<project>"` → `{problems, issues}`: what is wrong with `tome-video.json`, its segments command and
   its layout file. Exits 1 while there are problems.
 - `stills "<project>" [S03-02,S07-05] [--version b]` → draws the stills of those segments again (none: every segment; `--version`: that version of them), waits,
   and prints each one's `file` (a PNG you can look at), `error` and the movable `elements` in it. Run it after
   you change the picture's code or the voice (the timing moves), then look at the PNG before you reply.
 - `list`, `close "<project>"`, `stop`.
+- `status` → whether the page runs, its `port` and `url`, and what it has open (`opened`).
+- `share` → the page also opens from the user's phone, over Tailscale: prints `tailscale`, a link that only
+  devices on their tailnet can open, and only with the key it holds (not the home Wi-Fi, not the internet).
+  Off until `share`, then on (across restarts) until `share --off`, which also forgets the key. While
+  shared, `open` prints that page's `tailscale` link beside `url`: give the user both. Keep the link to them.
 
 ## Setting a project up
 
@@ -168,7 +174,7 @@ thread at once, start the wait again, and reply again when it is done and checke
 - It does not render the video; the project's own commands do, when the user asks.
 - Moving is the only change the page makes itself. A move changes an element's place in every segment; to
   move it in one segment only, the user asks you (a comment) and you change the code.
-- It listens on this computer only.
+- It listens on this computer only, and on the tailnet while shared (`share`).
 
 ## Files this skill touches
 

@@ -32,6 +32,11 @@ Tell the user what they see on the page and what you changed, never the mechanis
   `http://127.0.0.1:4790/p/<id>` (the next free port up when 4790 is taken; `--port n` starts from n).
   `--select <model>`: the address that shows that model and what is around it.
   `open` alone: the list. `list`, `close "<project>"`, `stop`.
+- `status` (no project) → whether the page runs, its `port` and `url`, and what it has open (`opened`).
+- `share` → the page also opens from the user's phone, over Tailscale: prints `tailscale`, a link that only
+  devices on their tailnet can open, and only with the key it holds (not the home Wi-Fi, not the internet).
+  Off until `share`, then on (across restarts) until `share --off`, which also forgets the key. While
+  shared, `open` prints that page's `tailscale` link beside `url`: give the user both. Keep the link to them.
 - `parse "<project>"` → runs `dbt parse` there, so `target/manifest.json` is new. `{ok, exit, log}`; exits 1
   when dbt failed (read `log`: it names the file and the line).
 - `status "<project>"` → dbt's version, when the manifest was written, `stale: true` when project files changed
@@ -203,7 +208,7 @@ written, and compiled when dbt compiled it) and tests. Right: the comments.
   own VS Code extension, Power User for dbt, or Recce.
 - No editing on the page: the user asks, you change the files.
 - Dataform projects are not read yet.
-- It listens on this computer only.
+- It listens on this computer only, and on the tailnet while shared (`share`).
 
 ## Files this skill touches
 

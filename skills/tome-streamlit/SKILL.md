@@ -38,6 +38,11 @@ Tell the user what happens on the page, never the mechanism.
   before its page shows. Errors in the app's code show in the app itself, as Streamlit shows them.
 - `close "<app>"` ends the app and takes it off the list (its comments stay). `stop` ends the page and every
   app it runs.
+- `status` → whether the page runs, its `port` and `url`, and what it has open (`opened`).
+- `share` → the page and its apps also open from the user's phone, over Tailscale: prints `tailscale`, a link that only
+  devices on their tailnet can open, and only with the key it holds (not the home Wi-Fi, not the internet).
+  Off until `share`, then on (across restarts) until `share --off`, which also forgets the key. While
+  shared, `open` prints that page's `tailscale` link beside `url`: give the user both. Keep the link to them.
 
 `<app>` is the app's `.py` file or its `id`. Quote a path that has spaces.
 
@@ -106,7 +111,7 @@ Handling one:
   on this computer.
 - Other frameworks (Gradio, Dash, a web app of its own): the line of code comes from Streamlit's own tree.
 - The page does not edit the app: the user asks, you change the code.
-- It listens on this computer only: no link for a phone or another computer.
+- It listens on this computer only, and on the tailnet while shared (`share`).
 
 ## Files this skill touches
 

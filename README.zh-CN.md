@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文 · [日本語](README.ja.md)
 
-Agent Tome 的 skill。每个 skill 是 `skills/<名字>/`：`SKILL.md` 告诉 agent 怎么用，`scripts/` 是它跑的命令。skill 不在 Agent Tome 的应用里，也不在 `tomed` 里，不装 Agent Tome 也能单独用。
+Agent Tome 的 skill。每个 skill 是 `skills/<名字>/`：`SKILL.md` 告诉 agent 怎么用，`scripts/` 是它跑的命令。skill 不在 Agent Tome 的应用里，也不在 `tomed` 里，不装 Agent Tome 也能单独用。每个 skill 的 `status` 说页面在不在跑、在哪里；`share` 让手机也能通过 Tailscale 打开页面（只有 tailnet 里的设备，用带钥匙的链接；在那之前不开，`share --off` 关掉）。
 
 | skill | 做什么 |
 | --- | --- |

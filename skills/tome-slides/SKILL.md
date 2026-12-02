@@ -41,6 +41,11 @@ Tell the user what happens on the page, never the mechanism.
   or Brave on this machine (`$CHROME_PATH` names one). The page's Export PDF and Export PPTX buttons make the
   same files in `exports/` and download them; without Chrome, Export PDF opens the print dialog instead.
 - `close "<folder>"` takes it off the list; the files stay. `stop` ends the page's process.
+- `status` → whether the page runs, its `port` and `url`, and what it has open (`opened`).
+- `share` → the page also opens from the user's phone, over Tailscale: prints `tailscale`, a link that only
+  devices on their tailnet can open, and only with the key it holds (not the home Wi-Fi, not the internet).
+  Off until `share`, then on (across restarts) until `share --off`, which also forgets the key. While
+  shared, `open` prints that page's `tailscale` link beside `url`: give the user both. Keep the link to them.
 
 Quote a path that has spaces.
 
@@ -170,7 +175,7 @@ beside the slide.
 
 - The page shows, presents and comments; it does not edit. There is no retyping text or dragging things on a
   slide: the user asks, you change the files.
-- It listens on this computer only: no link for a phone or another computer.
+- It listens on this computer only, and on the tailnet while shared (`share`).
 - The PowerPoint file is pictures of the slides: it plays and carries the notes, but its text and shapes can not
   be changed in PowerPoint or Keynote, and steps show all at once. Changes go through the HTML files.
 

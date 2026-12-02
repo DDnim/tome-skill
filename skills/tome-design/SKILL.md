@@ -36,6 +36,11 @@ Tell the user what happens on the canvas, never the mechanism.
 - `check "<folder>"` → `{problems, issues: [{file, problem}]}`: what is wrong in `design.json` and the boards'
   HTML, read from the files (it does not run them or look at them). Exits 1 while there are problems.
 - `close "<folder>"` takes it off the list; the files stay. `stop` ends the page's process.
+- `status` → whether the page runs, its `port` and `url`, and what it has open (`opened`).
+- `share` → the page also opens from the user's phone, over Tailscale: prints `tailscale`, a link that only
+  devices on their tailnet can open, and only with the key it holds (not the home Wi-Fi, not the internet).
+  Off until `share`, then on (across restarts) until `share --off`, which also forgets the key. While
+  shared, `open` prints that page's `tailscale` link beside `url`: give the user both. Keep the link to them.
 
 Quote a path that has spaces.
 
@@ -161,7 +166,7 @@ Finding the place: open `file` and look for `element.path` (or `element.html`, o
   Comments work there too (C, then a click or a drag on the board), with the panel beside it.
 - The page shows and comments; it does not edit. There is no retyping text or dragging boards on the page: the
   user asks, you change the files.
-- It listens on this computer only: no link for a phone or another computer.
+- It listens on this computer only, and on the tailnet while shared (`share`).
 - No export: the boards are HTML files the user can open, print or screenshot.
 
 ## Files this skill touches

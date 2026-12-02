@@ -46,6 +46,11 @@ Tell the user what happens, never the mechanism.
   nothing.
 - `open "<folder>"` → starts the page (once; later calls reuse it) and prints `url`,
   `http://127.0.0.1:4780/p/<id>`. `open` alone: the list. `list`, `close "<folder>"`, `stop`.
+- `status` (no folder) → whether the page runs, its `port` and `url`, and what it has open (`opened`).
+- `share` → the page also opens from the user's phone, over Tailscale: prints `tailscale`, a link that only
+  devices on their tailnet can open, and only with the key it holds (not the home Wi-Fi, not the internet).
+  Off until `share`, then on (across restarts) until `share --off`, which also forgets the key. While
+  shared, `open` prints that page's `tailscale` link beside `url`: give the user both. Keep the link to them.
 
 `run` and `resume` end with one line, and exit with a code:
 

@@ -30,6 +30,11 @@ Tell the user what happens on the board, never the mechanism.
 - `new "<title>"` → makes an empty board now (` 2`, ` 3`… when the name is taken) and prints the same keys.
 - `list` → every board: `name`, `path`, `file`, `png` (null: no picture yet), `mtime`.
 - `stop` ends the page's process; the files stay.
+- `status` → whether the page runs, its `port` and `url`, and its vault (`root`).
+- `share` → the page also opens from the user's phone, over Tailscale: prints `tailscale`, a link that only
+  devices on their tailnet can open, and only with the key it holds (not the home Wi-Fi, not the internet).
+  Off until `share`, then on (across restarts) until `share --off`, which also forgets the key. While
+  shared, `open` prints that page's `tailscale` link beside `url`: give the user both. Keep the link to them.
 - `--vault <folder>` names the vault. Without it: `$TOME_BOARD_VAULT`, then the vault Agent Tome is set to,
   then the nearest folder above the working directory that holds `.obsidian`.
 
@@ -115,7 +120,7 @@ change that part, or asking a question about it; text drawn on the board stays d
 
 ## What is not here yet
 
-- The page listens on this computer only: no link for a phone or another computer.
+- The page listens on this computer only, and on the tailnet while shared (`share`).
 
 ## Files this skill touches
 

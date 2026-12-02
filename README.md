@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-Skills for coding agents, made for Agent Tome and usable without it. Each skill is a folder `skills/<name>/`: `SKILL.md` tells the agent how to use it, and `scripts/` holds the commands it runs. A skill starts a small page on your own computer; the agent hands you the address, you work in the browser, and the agent reads what you did and answers.
+Skills for coding agents, made for Agent Tome and usable without it. Each skill is a folder `skills/<name>/`: `SKILL.md` tells the agent how to use it, and `scripts/` holds the commands it runs. A skill starts a small page on your own computer; the agent hands you the address, you work in the browser, and the agent reads what you did and answers. Every skill's `status` says whether its page runs and where, and `share` opens the page to your phone over Tailscale (only devices on your tailnet, by a link that holds a key; off until then, `share --off` ends it).
 
 | skill | what it does |
 | --- | --- |

@@ -26,6 +26,11 @@ Tell the user what happens on the page, never the mechanism.
 - `list` → the opened files: `id`, `file`, `url`, `comments` (how many are open).
 - `close "<file>"` takes a file off the list; the file stays.
 - `stop` ends the page's process.
+- `status` → whether the page runs, its `port` and `url`, and what it has open (`opened`).
+- `share` → the page also opens from the user's phone, over Tailscale: prints `tailscale`, a link that only
+  devices on their tailnet can open, and only with the key it holds (not the home Wi-Fi, not the internet).
+  Off until `share`, then on (across restarts) until `share --off`, which also forgets the key. While
+  shared, `open` prints that page's `tailscale` link beside `url`: give the user both. Keep the link to them.
 
 Quote a path that has spaces.
 
@@ -72,7 +77,7 @@ it. Change only what the comment asks for.
 - The page does not edit the file, and shows no Obsidian embeds (`![[…]]`) or wikilinks as links.
 - Pictures show when they are files beside the Markdown file (inside its vault or repository); pictures on
   the web do not load.
-- It listens on this computer only: no link for a phone or another computer.
+- It listens on this computer only, and on the tailnet while shared (`share`).
 
 ## Files this skill touches
 
