@@ -114,7 +114,7 @@ test("a run: steps in order, side by side, files passed on; the next run takes u
   assert.deepEqual(calls(dir), ["fetch"]);
   assert.deepEqual(Object.fromEntries(Object.entries(second.steps).map(([k, s]) => [k, [s.state, s.from ?? null]])), { fetch: ["done", null], upper: ["skipped", first.run], count: ["skipped", first.run], join: ["skipped", first.run] });
   assert.equal(fs.readFileSync(path.join(dir, "runs", second.run, "join/d.txt"), "utf8"), "NEWS4\n");
-  assert.match(out.out.at(-1), /^DONE Test · run /);
+  assert.match(out.out.at(-1), /^DONE Test · run \S+ · took \d+(\.\d)?s$/);
 
   // A changed script runs again, and the steps after it whose input changed.
   fs.writeFileSync(path.join(dir, "calls.log"), "");

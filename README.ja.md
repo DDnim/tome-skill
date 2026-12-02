@@ -166,6 +166,7 @@ node skills/tome-pipeline/scripts/pipeline.mjs resume pipelines/毎日のニュ�
 node skills/tome-pipeline/scripts/pipeline.mjs answer pipelines/毎日のニュース pick "…" --resume   # 待っている質問に答えて続きを実行
 node skills/tome-pipeline/scripts/pipeline.mjs status pipelines/毎日のニュース
 node skills/tome-pipeline/scripts/pipeline.mjs schedule pipelines/毎日のニュース --cron "0 6 * * *"   # 定期実行に渡すコマンドを出力
+node skills/tome-pipeline/scripts/pipeline.mjs skill pipelines/毎日のニュース    # "skill" 欄から skill にする。--print：SKILL.md を出力するだけで何も書かない
 node skills/tome-pipeline/scripts/pipeline.mjs open | list | close <フォルダー> | stop
 node skills/tome-pipeline/scripts/pipeline.mjs comments --wait         # 人がコメントをエージェントに送るまで待ち、そのコメントを出力して終了
 node skills/tome-pipeline/scripts/pipeline.mjs comment-reply <id> "…"  # 返信（--resolve で解決も）。comments：未解決のコメント
@@ -173,7 +174,8 @@ node skills/tome-pipeline/scripts/pipeline.mjs comment-reply <id> "…"  # 返�
 
 - **ステップは 3 種類**：`sh` はフォルダー内のスクリプト（またはシェルコマンド）を、この実行のそのステップ用フォルダーで動かします。前提のステップのフォルダーは `$IN_<ID>` にあります。`agent` は Markdown のプロンプトを `claude -p`（または `codex exec` など別のコマンド）に渡し、入力の場所と書くファイルを伝えます。`human` は人に質問し、選択肢は前のステップが出したファイルの各行です。
 - **1 回の実行**は前提の順に進み、並べられるものは並行して動きます（`parallel`、既定 4）。ステップごとに `retry` と `timeout` を設定できます。定義・スクリプトかプロンプト・入力がどれも変わらないステップは、以前の実行の結果を使い（ファイルをリンク）、動かしません。外部を読むステップには `fresh: true` を付けます。
-- **終わり方**：最後の 1 行が `DONE …`、`FAIL … · <ステップ> · <理由> · log <パス>`、`WAIT … · <ステップ> waits for a person` のどれかで、終了コードは 0・1・3（4：すでに実行中）。`resume` は失敗・回答待ち・中断した実行を同じフォルダーで続けます。
+- **終わり方**：最後の 1 行が `DONE …`、`FAIL … · <ステップ> · <理由> · log <パス>`、`WAIT … · <ステップ> waits for a person` のどれかで、終了コードは 0・1・3（2：パラメータが足りない、4：すでに実行中）。`resume` は失敗・回答待ち・中断した実行を同じフォルダーで続けます。
+- **パラメータと、単体の skill**：`params` は実行ごとに変わる値（`--set day=2026-12-01`。ステップは `$PARAM_DAY` で読み、値が変わると読むステップだけ実行し直す）。`skill` はパイプラインを、どの agent でも実行できる skill にします。SKILL.md にパイプラインとこのランナーの写しが付き、単体で別のマシンでも動きます（`"link": true` なら、フォルダーを指す SKILL.md だけで、このマシン専用）。
 - **常駐もスケジューラーもしない**：1 回の実行が終われば終了します。起動は Bot Tome・launchd・cron・CI などに任せ、起動した側が終了コードと最後の 1 行を読みます。
 - **ページ**：ステップを前提の順にグラフで描き、ある実行での状態で色分けします（破線：未実装）。上で実行を切り替えられます。ステップをクリックすると定義・ログ・出力が見られ、画像・音声・動画はその場で再生、テキストは表示、CSV・TSV は表になります。待っている質問にはページで答えられ、答えると続きを実行します。
 - **コメント**：ステップを選んで「コメント」を押すか、右のパネル上部の欄にパイプライン全体について書きます。「メモを追加」は送らずに保存します。エージェントが `comments --wait` を実行している間は「Agent に送る」も出て、このコメントとそれまでのメモをまとめて渡します（文章、どのステップか、そのスクリプトかプロンプト、見ていた実行とそのステップのログ）。エージェントはステップを直してそこから再実行し、返信がコメントの下に表示されます。

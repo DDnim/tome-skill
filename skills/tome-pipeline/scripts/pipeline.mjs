@@ -957,10 +957,16 @@ function latestResult(root, step, except) {
 
 const seconds = (ms) => (ms >= 60000 ? `${Math.floor(ms / 60000)}m${String(Math.round((ms % 60000) / 1000)).padStart(2, "0")}s` : `${Math.round(ms / 100) / 10}s`);
 
+/** How long a run took; carried on after a wait or a fix: the time its steps took, not the time between. */
+const runMs = (p, st) => (st.resumedAt ? p.steps.reduce((a, s) => a + (st.steps?.[s.id]?.ms ?? 0), 0) : Date.parse(st.endedAt) - Date.parse(st.startedAt));
+
 /** The one line a run ends with: what a watcher (a person, a scheduler, a bot) reads. */
 export function lastLine(root, p, status) {
   const head = `${p.title} · run ${status.run}`;
-  if (status.state === "done") return `DONE ${head}`;
+  if (status.state === "done") {
+    const ms = runMs(p, status);
+    return `DONE ${head}${Number.isFinite(ms) ? ` · took ${seconds(ms)}` : ""}`;
+  }
   if (status.state === "waiting") {
     const w = Object.entries(status.steps).filter(([, s]) => s.state === "waiting").map(([id]) => id);
     const s = p.steps.find((x) => x.id === w[0]);
@@ -1262,8 +1268,7 @@ function wholeRun(root, p) {
   for (const run of listRuns(root).slice(0, CACHE_LOOKBACK)) {
     const st = readStatus(root, run);
     if (st?.state !== "done" || st.only || !p.steps.every((s) => st.steps?.[s.id]?.state === "done")) continue;
-    // Carried on after a wait or a fix: the time the steps took, not the time between.
-    const ms = st.resumedAt ? p.steps.reduce((a, s) => a + (st.steps[s.id].ms ?? 0), 0) : Date.parse(st.endedAt) - Date.parse(st.startedAt);
+    const ms = runMs(p, st);
     if (Number.isFinite(ms) && ms > 0) return { run, ms };
   }
   return null;
@@ -1322,10 +1327,10 @@ export function skillText(root, p, plan) {
   const sets = p.params.length ? ` --set ${p.params[0].name}=…` : "";
   L.push("## Run", "");
   L.push(`1. ${code(`pipeline.mjs run "<pipeline>"${sets}`)} as a background command that tells you when it exits${whole ? ` (about ${humanTime(whole.ms)})` : ""}: don't wait in the foreground, don't poll. Without background commands, start it detached (${code("nohup … >/dev/null 2>&1 &")}) and look with ${code('pipeline.mjs status "<pipeline>"')} when the person asks.`);
-  L.push(`2. Give the person the page once: ${code('pipeline.mjs open "<pipeline>"')} prints its ${code("url")}. It shows each step as it goes, with its log and files.`);
+  L.push(`2. Right after starting it, give the person the page once: ${code('pipeline.mjs open "<pipeline>"')} prints its ${code("url")}. It shows each step as it goes, with its log and files.`);
   L.push("3. When it exits, read its last line and its exit code:", "");
   L.push("| last line | exit | then |", "| --- | --- | --- |");
-  L.push(`| ${code("DONE …")} | 0 | Tell the person it is done and how long it took: ${sk.results.length ? "the files above with their full paths, and what a short text among them says" : "what it made, with full paths"}. |`);
+  L.push(`| ${code("DONE …")} | 0 | Tell the person it is done and how long it took (the line says, after \`took\`): ${sk.results.length ? "the files above with their full paths, and what a short text among them says" : "what it made, with full paths"}. |`);
   L.push(`| ${code("FAIL … · <step> · <why> · log <path> · …")} | 1 | See "When a step fails". |`);
   if (asks) L.push(`| ${code("WAIT … · <step> waits for a person: <question> · answer: …")} | 3 | Ask the person the question in chat. If the step offers choices, read the file it names and list its lines, numbered. Then ${code('pipeline.mjs answer "<pipeline>" <step> "<their answer>" --resume')}, in the background again. If they answered on the page instead, the page carries the run on: look with ${code("status")}. |`);
   L.push(`| ${code("STOP …")} | 1 | Someone stopped it. Say so; resume only when asked. |`);
@@ -2048,7 +2053,7 @@ pipeline.mjs comment-reply ID TEXT     reply to a comment (TEXT "-": from stdin)
 pipeline.mjs comment-resolve ID        close a comment; --reopen opens it again
 
 run and resume print a line per step and end with one line: DONE …, FAIL …, WAIT … or STOP …;
-they exit 0 (done), 1 (a step failed), 3 (a step waits for a person) or 4 (the pipeline is running already).
+they exit 0 (done), 1 (a step failed), 2 (a param is missing or unknown), 3 (a step waits for a person) or 4 (the pipeline is running already).
 
 --port N      the page's first port to try (default ${DEFAULT_PORT})
 `;

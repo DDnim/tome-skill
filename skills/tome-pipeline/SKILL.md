@@ -2,15 +2,15 @@
 name: tome-pipeline
 description: >-
   Design, build and run a pipeline: a folder whose pipeline.json lists steps (a script, a prompt for an
-  agent, or a question for a person) with what each needs and makes. A run carries it from start to end
-  in order, side by side where it can, with retries and time limits, takes a step whose inputs did not
-  change from an earlier run, and records every step's log and files in runs/<time>/; resume carries a
-  failed or waiting run on. A local page in the browser draws the steps colored by their state, shows
-  each one's log and files, takes a person's answer, and takes comments on a step that you answer by
-  changing it. Use when the user asks to design or build a
-  pipeline, a workflow of steps, a production line, a batch job to run on a schedule, 流水线, 工作流,
-  パイプライン, names tome-pipeline, or wants to change or run a folder that holds pipeline.json. Not for
-  data warehouse transforms (dbt: tome-etl), not a scheduler, not a service that stays running.
+  agent, or a question for a person) with what each needs and makes. A run carries it from start to end,
+  side by side where it can, with retries and time limits, takes a step whose inputs did not change from
+  an earlier run, and records every step's log and files; resume carries a failed or waiting run on. A
+  local page draws the steps colored by their state, shows each one's log and files, takes a person's
+  answer, and takes comments on a step that you answer by changing it. A pipeline can also be made a
+  skill any agent runs. Use when the user asks to design or build a pipeline, a workflow of steps, a
+  production line, a batch job to run on a schedule, to make a pipeline a skill, 流水线, 工作流,
+  パイプライン, names tome-pipeline, or wants to change or run a folder that holds pipeline.json. Not
+  for data warehouse transforms (dbt: tome-etl), not a scheduler, not a service that stays running.
 ---
 
 # Pipeline: a folder of steps
@@ -36,14 +36,19 @@ Tell the user what happens, never the mechanism.
   written yet. Exits 1 while there are problems (todo is fine while designing).
 - `run "<folder>"` → one run in a new `runs/<time>/`. Prints a line per step and ends with one line (below).
   `--all`: run every step, take none from earlier runs. `--only <step>`: that step alone, what it needs taken
-  from the latest runs that have it (to try a step while building it).
+  from the latest runs that have it (to try a step while building it). `--set name=value` (again for each):
+  a param of this run (below).
 - `resume "<folder>"` → carries the latest run on in its own folder: done steps stay, failed / waiting /
   unreached ones run. `--from <step>`: run that step and every step after it again. `--run <name>`: that run.
+  `--set name=value`: change a param of that run; the done steps that read it, and the steps after them, run
+  again (a person's answers stay).
 - `answer "<folder>" <step> "<text>"` → answers a human step that waits (`-`: the text on stdin). `--resume`
-  carries the run on right after.
-- `status "<folder>"` → the latest run's state and each step's.
-- `schedule "<folder>" --cron "0 6 * * *"` → prints the command a scheduled job runs, and a crontab line. Writes
-  nothing.
+  carries the run on right after (`--set` with it, as for `resume`).
+- `status "<folder>"` → the latest run's state and each step's, and its params.
+- `schedule "<folder>" --cron "0 6 * * *"` → prints the command a scheduled job runs, and a crontab line
+  (`--set` goes into them). Writes nothing.
+- `skill "<folder>"` → makes the pipeline a skill, from its `skill` field (below): prints `{skill, mode, file,
+  link, state}`, `state` `written` or `unchanged`. `--print`: the SKILL.md on stdout, nothing written.
 - `open "<folder>"` → starts the page (once; later calls reuse it) and prints `url`,
   `http://127.0.0.1:4780/p/<id>`. `open` alone: the list. `list`, `close "<folder>"`, `stop`.
 - `status` (no folder) → whether the page runs, its `port` and `url`, and what it has open (`opened`).
@@ -56,10 +61,11 @@ Tell the user what happens, never the mechanism.
 
 | last line | exit | meaning |
 | --- | --- | --- |
-| `DONE <title> · run <name>` | 0 | every step done |
+| `DONE <title> · run <name> · took <time>` | 0 | every step done |
 | `FAIL <title> · run <name> · <step> · <why> · log <path> · after fixing: … resume …` | 1 | a step failed after its retries |
 | `WAIT <title> · run <name> · <step> waits for a person: <question> · answer: …` | 3 | a question waits |
 | `STOP …` | 1 | the run was stopped (SIGTERM / Ctrl-C) |
+| (an error on stderr) | 2 | a param is missing, or not one of this pipeline's |
 | (an error on stderr) | 4 | another process runs this pipeline now |
 
 Quote a path that has spaces.
@@ -70,14 +76,21 @@ Quote a path that has spaces.
 {
   "format": 1,
   "title": "AI news, daily",
+  "note": "Today's AI news as a short video, uploaded unlisted.",
   "parallel": 4,
+  "params": [
+    {"name": "day", "default": "{today}", "steps": ["fetch"], "note": "the day of the news, YYYY-MM-DD"},
+    {"name": "privacy", "default": "unlisted", "steps": ["upload"], "note": "unlisted, private or public"}
+  ],
+  "skill": {"name": "ai-news-daily", "description": "Makes today's AI news video and uploads it. Use when asked for the daily AI news video."},
   "steps": [
     {"id": "fetch",  "kind": "sh",    "run": "steps/fetch.sh",  "out": ["news.json"], "fresh": true},
     {"id": "script", "kind": "agent", "prompt": "steps/script.md", "needs": ["fetch"], "out": ["script.md"], "model": "opus"},
     {"id": "tts",    "kind": "sh",    "run": "steps/tts.sh",    "needs": ["script"], "out": ["narration.wav"], "retry": 2, "timeout": "15m"},
     {"id": "copy",   "kind": "agent", "prompt": "steps/copy.md",   "needs": ["script"], "out": ["options.md"]},
     {"id": "pick",   "kind": "human", "ask": "Which cover line?",  "needs": ["copy"], "choices": "copy/options.md"},
-    {"id": "render", "kind": "sh",    "run": "steps/render.sh", "needs": ["tts", "pick"], "out": ["video.mp4"], "timeout": "40m"}
+    {"id": "render", "kind": "sh",    "run": "steps/render.sh", "needs": ["tts", "pick"], "out": ["video.mp4"], "timeout": "40m"},
+    {"id": "upload", "kind": "sh",    "run": "steps/upload.sh", "needs": ["render"], "out": ["url.txt"], "outside": "uploads the video to YouTube"}
   ]
 }
 ```
@@ -86,7 +99,13 @@ A step: `id` (lowercase letters, digits, `-`, `_`), `title` (what the page shows
 before it), `out` (the files it writes in its own folder), and as it needs: `retry` (0–10 more tries), `timeout`
 (`"90s"`, `"15m"`, `"2h"`), `fresh: true` (it reads the outside world, so it runs every time), `in` (files of the
 pipeline's folder it reads besides its script, such as a config: a change to them runs it again), `env`
-(`{"NAME": "text"}`), `note` (for people: what the step does, shown on the page; a change to it runs nothing again).
+(`{"NAME": "text"}`), `note` (for people: what the step does, shown on the page; a change to it runs nothing again),
+`outside` (what it changes outside the run, such as "uploads the video to YouTube": shown as ↗ on the page and in
+the skill's SKILL.md, so the person knows before a run; a change to it runs nothing again).
+
+Top level besides `steps`: `title`, `note` (what the pipeline is for, in a sentence), `parallel` (steps side by
+side, at most), `agent`, `params`, `skill`, and `runs` (where the runs go instead of `runs/` in the folder: a path
+from the folder, or `~/…`).
 
 - **`sh`**: `run` is a file in the folder (`steps/x.sh`, `.mjs`, `.py`; words after it are passed on) or a shell
   command. It runs in its own folder of the run, `runs/<time>/<id>/`, with `$OUT` (that folder), `$PIPELINE_DIR`,
@@ -100,8 +119,22 @@ pipeline's folder it reads besides its script, such as a config: a change to the
   as choices. The run stops there with WAIT; the person answers on the page or you run `answer`; the answer is
   the file `answer.txt` (or its one `out`) for the steps after it.
 
-A step whose fingerprint (its definition, its script or prompt, its `in` files, and what the steps it needs
-made) matches a done step of an earlier run is taken from it: its files are linked into this run, it shows as
+### Params
+
+What changes from one run to the next (the day, who it is for, private or public) is a param, not an edit of a
+step. Each: `name` (lowercase letters, digits, `_`), `note` (what it is, in the form to give it), `default` (left
+out: it must be given; `""`: empty; `{today}`: the day the run starts, YYYY-MM-DD), `steps` (the steps that read
+it; left out: every step). A step reads it as `$PARAM_<NAME>` (`$PARAM_DAY`); an agent step's prompt gets a line
+"Params of this run: …". A run's values are in its `status.json`, and the run says them as it starts. A param is part
+of the fingerprint of the steps that read it only: another `day` runs `fetch` and what follows it again, and
+nothing before.
+
+A step that does something only for real (publish, send) reads a param that says so, such as `privacy` or a
+`trial` that is `1` while trying; `resume --set trial=` then makes that run real: only the steps that read it,
+and those after them, run again.
+
+A step whose fingerprint (its definition, its script or prompt, its `in` files, the params it reads, and what
+the steps it needs made) matches a done step of an earlier run is taken from it: its files are linked into this run, it shows as
 "unchanged", and it does not run. So a fixed script reruns only itself and the steps its new files change.
 
 ## Designing a pipeline
@@ -131,6 +164,36 @@ made) matches a done step of an earlier run is taken from it: its files are link
   from them in chat, `answer "<folder>" <step> "<text>" --resume`.
 - A run whose process died (sleep, reboot, kill) shows as interrupted; `resume` carries it on.
 - `runs/` grows by one folder per run. Delete old run folders when they take too much space (not one that runs).
+
+## Making it a skill
+
+A pipeline people run again and again can be a skill of its own: `/ai-news-daily` (or "make today's AI news
+video") and the agent runs it, asks the person's questions in chat, and says what it made. Its `skill` field:
+`name` (the skill's name), `description` (what it makes and when to use it, in the words people say), and as it
+needs: `results` (`"<step>/<file>"`, the files to tell about when it is done; left out: the files of the last
+steps), `to` (the folder for SKILL.md, from the pipeline's folder; left out: `.claude/skills/<name>` in the
+nearest folder above that has a `.claude/`), `link`.
+
+`skill "<folder>"` writes it. Two kinds:
+
+- A copy (the default): SKILL.md, `pipeline/` (the pipeline's folder without `runs/`, dotfiles, `node_modules` and
+  folders of their own git) and `scripts/` (this runner). It is whole by itself: copy the folder to another
+  machine or give it to someone, and it runs there with Node alone. Its runs go to `~/.tome-pipeline/runs/<name>`.
+  A pipeline whose steps name a path of this machine (`/Users/…`, `~/`, `$HOME`, `$PIPELINE_DIR/..`) or hold a
+  symlink can not be copied: `skill` says where, and exits 2. Make those paths the pipeline's own (a file in the
+  folder, a param), or use a link.
+- A link (`"link": true`): only SKILL.md, pointing at the pipeline's folder, for a pipeline that needs this
+  machine (its tools, its accounts, files elsewhere). It runs here only.
+
+When `.agents/skills/` is beside that `.claude/`, a link to the skill goes in it too, for other agents. SKILL.md
+says the params (and how to turn the words after `/<name>` into them), what it makes and how long a whole run
+took, which steps change the outside (`outside`), and how to run it, answer a question, and fix a failed step.
+Write the params' and steps' notes for that agent: it knows only SKILL.md.
+
+After a change to the pipeline the skill tells the old one: `check` lists it in `todo` (`{skill, state, why,
+file, fix}`) and the page marks it; run `skill` again. A SKILL.md at that place that was not made from this
+pipeline is never written over. Make it again after each change you finish; a copy goes on running the old
+pipeline until then.
 
 ## Comments
 
@@ -182,7 +245,10 @@ The steps as a graph, left to right in the order of their needs, each box colore
 run), blue = running, red = failed, orange = waits for a person. A click on a step shows what it is, its log, and
 its files: pictures, sound and video play in the page, text shows, CSV and TSV as a table. A step that waits for
 a person shows its question with the choices; the answer carries the run on. Right: the comments; a step with an
-open comment carries its number.
+open comment carries its number. Over the graph: the run's params, each with where it came from (default,
+`--set`, or what it was before a `resume --set`); a step with `outside` carries ↗. A pipeline with `skill` has a
+chip in the bar, `/<name>`, marked when it is to be made again; a click shows where it is, how it runs, and its
+SKILL.md.
 
 ## What is not here
 
@@ -192,6 +258,7 @@ open comment carries its number.
 
 ## Files this skill touches
 
-It reads the pipeline's folder and writes only in its `runs/` (each run's folder, `.lock` while a run goes on)
-and the folders `new` makes. Its own notes are in `~/.tome-pipeline/` (`$TOME_PIPELINE_HOME` moves it): the
+It reads the pipeline's folder and writes only in its `runs/` (or where `runs` says: each run's folder, `.lock`
+while a run goes on), the folders `new` makes, and the skill's folder `skill` makes (and its link in
+`.agents/skills/`). Its own notes are in `~/.tome-pipeline/` (`$TOME_PIPELINE_HOME` moves it): the
 opened pipelines, the running page, the comments.
