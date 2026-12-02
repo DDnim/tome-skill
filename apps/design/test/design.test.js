@@ -182,6 +182,7 @@ test("review: pending ones change, go together, queue in order, and come back", 
   const single = await mk(a, "alone, first in line", true);
   assert.equal((await post(a, { op: "edit", id: single.id, text: "x" })).status, 400);
   assert.equal((await post(a, { op: "drop", id: single.id })).status, 400);
+  await new Promise((r) => setTimeout(r, 5)); // sent a moment later than it, as a person would
   const all = json(await post(c, { op: "send-all" }));
   assert.deepEqual(all.threads.map(said), ["first, changed", "third"]);
   assert.match(all.batch, /^[0-9a-f]{8}$/);

@@ -127,6 +127,7 @@ test("comments: saved with the line of the part, sent, taken by a waiting agent,
   const take = (ms) => handle(ctx, req("POST", `/api/comments/take?id=${app.id}&ms=${ms}`));
   assert.equal(json(await take(0)).thread, null);
   await handle(ctx, req("POST", `/api/comments?id=${app.id}`, { op: "new", anchor: null, text: "and the title", send: true }));
+  await new Promise((r) => setTimeout(r, 5)); // sent a moment later than it, as a person would
   await handle(ctx, req("POST", `/api/comments?id=${app.id}`, { op: "send-all" }));
   const got = json(await take(0));
   const all = [got.thread, ...got.also];
@@ -168,6 +169,7 @@ test("review: pending ones change, go together, queue in order, and come back", 
   const single = await mk("alone, first in line", true);
   assert.equal((await post({ op: "edit", id: single.id, text: "x" })).status, 400);
   assert.equal((await post({ op: "drop", id: single.id })).status, 400);
+  await new Promise((r) => setTimeout(r, 5)); // sent a moment later than it, as a person would
   const all = json(await post({ op: "send-all" }));
   assert.deepEqual(all.threads.map(said), ["first, changed", "third"]);
   assert.match(all.batch, /^[0-9a-f]{8}$/);
