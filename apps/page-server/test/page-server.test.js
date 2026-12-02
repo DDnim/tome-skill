@@ -85,10 +85,10 @@ test("only this machine by name, the page's own origin, and writes with the skil
 });
 
 test("the Tailscale address: 100.64.0.0/10, IPv4, not internal", () => {
-  for (const a of ["100.64.0.1", "100.65.104.62", "100.127.255.254", "::ffff:100.98.20.6"]) assert.ok(isTailnet(a), a);
+  for (const a of ["100.64.0.1", "100.101.102.103", "100.127.255.254", "::ffff:100.98.20.6"]) assert.ok(isTailnet(a), a);
   for (const a of ["100.63.0.1", "100.128.0.1", "10.0.0.1", "192.168.1.5", "127.0.0.1", "::1", "fd7a:115c:a1e0::1", undefined, "1100.65.1.1"]) assert.ok(!isTailnet(a), String(a));
-  const nets = { lo0: [{ family: "IPv4", internal: true, address: "127.0.0.1" }], en0: [{ family: "IPv4", internal: false, address: "192.168.1.5" }], utun4: [{ family: "IPv6", internal: false, address: "fd7a:115c:a1e0::1" }, { family: "IPv4", internal: false, address: "100.65.104.62" }] };
-  assert.equal(tailnetAddress(nets), "100.65.104.62");
+  const nets = { lo0: [{ family: "IPv4", internal: true, address: "127.0.0.1" }], en0: [{ family: "IPv4", internal: false, address: "192.168.1.5" }], utun4: [{ family: "IPv6", internal: false, address: "fd7a:115c:a1e0::1" }, { family: "IPv4", internal: false, address: "100.101.102.103" }] };
+  assert.equal(tailnetAddress(nets), "100.101.102.103");
   assert.equal(tailnetAddress({ en0: nets.en0 }), null);
 });
 
@@ -116,8 +116,8 @@ test("the door on the Tailscale address: only the tailnet, and only with the key
 });
 
 test("open's link from the tailnet: the same page and its query, at the Tailscale address, with the key", () => {
-  const state = { tailscale: `http://100.65.104.62:4750/?${SHARE_PARAM}=abc` };
-  assert.deepEqual(shell.phone(state, { url: "http://127.0.0.1:4750/d/1?b=x", pid: 1 }), { url: "http://127.0.0.1:4750/d/1?b=x", tailscale: `http://100.65.104.62:4750/d/1?b=x&${SHARE_PARAM}=abc`, pid: 1 });
+  const state = { tailscale: `http://100.101.102.103:4750/?${SHARE_PARAM}=abc` };
+  assert.deepEqual(shell.phone(state, { url: "http://127.0.0.1:4750/d/1?b=x", pid: 1 }), { url: "http://127.0.0.1:4750/d/1?b=x", tailscale: `http://100.101.102.103:4750/d/1?b=x&${SHARE_PARAM}=abc`, pid: 1 });
   assert.deepEqual(shell.phone({}, { url: "http://127.0.0.1:4750/" }), { url: "http://127.0.0.1:4750/" });
 });
 
