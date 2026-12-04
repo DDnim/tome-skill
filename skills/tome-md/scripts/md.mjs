@@ -6,7 +6,8 @@
 //
 // It reads the opened Markdown files and the pictures they show, and
 // writes nothing but its own notes (`~/.tome-md`): which files are open,
-// the running process, the comments.
+// the running process, the comments. What the person rewrites on the page
+// is a comment too (an edit): an agent writes it into the file.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -20,6 +21,7 @@ const MAX_BODY = 1024 * 1024;
 const MAX_DOC = 8 * 1024 * 1024;
 const MAX_COMMENT = 8000;
 const MAX_QUOTE = 4000;
+const MAX_EDIT = 200000;
 const WRITE_HEADER = "x-tome-md";
 const WAIT_MS = 25000;
 const WAIT_STEP_MS = 200;
@@ -168,11 +170,14 @@ function asset(doc, src) {
 // heading} for a comment on selected text, null for one on the whole file.
 // `sent`: when the person handed it to an agent; `taken`: when an agent got
 // it; `batch`: the threads the person sent together (Send all) share one,
-// null for one sent alone.
+// null for one sent alone. `edit`: {before, after}, on a thread that is a
+// part of the file the person rewrote on the page: the Markdown as it was
+// and as they want it ("": that part deleted). Such a thread's first words
+// may be empty. The page never writes the file: an agent does.
 
-function commentText(v) {
+function commentText(v, { empty = false } = {}) {
   const text = typeof v === "string" ? v.trim() : "";
-  if (!text) throw new Fail("Invalid", "the comment has no text");
+  if (!text && !empty) throw new Fail("Invalid", "the comment has no text");
   if (text.length > MAX_COMMENT) throw new Fail("Invalid", "the comment is too long");
   return text;
 }
@@ -182,6 +187,16 @@ function cleanAnchor(a) {
   if (typeof a !== "object" || typeof a.quote !== "string" || !a.quote.trim()) throw new Fail("Invalid", "anchor");
   const lines = Array.isArray(a.lines) && a.lines.length === 2 && a.lines.every((n) => Number.isInteger(n) && n > 0) ? [a.lines[0], Math.max(a.lines[0], a.lines[1])] : null;
   return { quote: a.quote.trim().slice(0, MAX_QUOTE), lines, heading: typeof a.heading === "string" && a.heading ? a.heading.slice(0, 200) : null };
+}
+
+/** A rewritten part: its Markdown before and after. `after` (a string: the new one) replaces the one of `e`. */
+function cleanEdit(e, after) {
+  const before = e?.before;
+  const next = after ?? e?.after;
+  if (typeof before !== "string" || !before.trim() || typeof next !== "string") throw new Fail("Invalid", "edit");
+  if (before.length > MAX_EDIT || next.length > MAX_EDIT) throw new Fail("Invalid", "the edit is too long");
+  if (before.trim() === next.trim()) throw new Fail("Invalid", "the edit changes nothing");
+  return { before, after: next };
 }
 
 // What a thread waits for, read from it (the same in every tome skill):
@@ -243,12 +258,14 @@ export class Comments {
     return got;
   }
 
-  add(doc, { anchor, text, send }) {
-    const body = commentText(text);
+  add(doc, { anchor, text, send, edit }) {
+    const change = edit === undefined || edit === null ? null : cleanEdit(edit);
+    const body = commentText(text, { empty: change !== null });
     const where = cleanAnchor(anchor);
+    if (change && !where?.lines) throw new Fail("Invalid", "an edit says which lines it is at");
     const data = this.load(doc);
     const at = now();
-    const thread = { id: crypto.randomBytes(5).toString("hex"), n: data.next, at, anchor: where, messages: [{ from: "user", text: body, at }], sent: send ? at : null, taken: null, batch: null, resolved: false };
+    const thread = { id: crypto.randomBytes(5).toString("hex"), n: data.next, at, anchor: where, messages: [{ from: "user", text: body, at }], sent: send ? at : null, taken: null, batch: null, resolved: false, ...(change ? { edit: change } : {}) };
     data.next += 1;
     data.threads.push(thread);
     this.store(data);
@@ -280,11 +297,21 @@ export class Comments {
     return { data, thread };
   }
 
-  /** Sends every pending thread of the file together, as one batch: {data, threads (in the order written), batch}. */
-  sendAll(doc) {
+  /**
+   * Sends every pending thread of the file together, as one batch: {data, threads (in the order written), batch}.
+   * `ids`: only those of them. `note`: words about the whole file that go with them, as one more thread of the batch.
+   */
+  sendAll(doc, { ids = null, note = "" } = {}) {
     const data = this.load(doc);
-    const threads = data.threads.filter((t) => !t.resolved && threadState(t) === "pending").sort(byQueue);
+    const threads = data.threads.filter((t) => !t.resolved && threadState(t) === "pending" && (ids === null || ids.includes(t.id))).sort(byQueue);
     const at = now();
+    const words = commentText(note, { empty: true });
+    if (words && threads.length) {
+      const thread = { id: crypto.randomBytes(5).toString("hex"), n: data.next, at, anchor: null, messages: [{ from: "user", text: words, at }], sent: null, taken: null, batch: null, resolved: false };
+      data.next += 1;
+      data.threads.push(thread);
+      threads.push(thread);
+    }
     const batch = threads.length > 1 ? crypto.randomBytes(4).toString("hex") : null;
     for (const t of threads) Object.assign(t, { sent: at, taken: null, batch });
     if (threads.length) this.store(data);
@@ -301,10 +328,14 @@ export class Comments {
     return { data, thread };
   }
 
-  /** Rewrites a pending thread's last words. */
-  edit(id, text) {
+  /** Rewrites a pending thread's last words; `after` (a string): what its edit changes the part to. */
+  edit(id, text, after) {
     const { data, thread } = this.pending(id);
-    lastOf(thread).text = commentText(text);
+    if (typeof after === "string") {
+      if (!thread.edit || thread.messages.length !== 1) throw new Fail("Invalid", "the comment is not an edit waiting to be sent");
+      thread.edit = cleanEdit(thread.edit, after);
+    }
+    if (text !== undefined || typeof after !== "string") lastOf(thread).text = commentText(text, { empty: Boolean(thread.edit) && thread.messages.length === 1 });
     this.store(data);
     return { data, thread };
   }
@@ -357,6 +388,7 @@ function describeThread(file, thread) {
     sent: Boolean(thread.sent),
     batch: thread.batch ?? null,
     resolved: thread.resolved,
+    ...(thread.edit ? { edit: thread.edit } : {}),
     ...(isFile(file) ? {} : { note: "this file is gone" }),
   };
 }
@@ -452,17 +484,18 @@ export async function handle(ctx, req) {
       return json(200, { threads: comments.load(docs.get(id)).threads, listening: listening(id) });
     }
     if (route === "POST /api/comments") {
-      // What the page does: {op: "new", anchor, text, send?}, {op: "say", id, text, send?} (send: alone, now; else
-      // it waits, pending), {op: "send", id}, {op: "send-all"}, {op: "unsend", id}, {op: "edit", id, text},
-      // {op: "drop", id}, {op: "resolve", id, resolved}.
+      // What the page does: {op: "new", anchor, text, send?, edit?: {before, after}}, {op: "say", id, text, send?}
+      // (send: alone, now; else it waits, pending), {op: "send", id}, {op: "send-all", ids?, note?}, {op: "unsend", id},
+      // {op: "edit", id, text?, after?}, {op: "drop", id}, {op: "resolve", id, resolved}.
       const id = req.query.get("id");
       if (id === null) return bad("id");
       const doc = docs.get(id);
       const b = body();
       if (!b) return bad("the body is not a JSON object");
-      if (b.op === "new") return json(200, { thread: comments.add(doc, { anchor: b.anchor, text: b.text, send: b.send === true }) });
+      if (b.op === "new") return json(200, { thread: comments.add(doc, { anchor: b.anchor, text: b.text, send: b.send === true, edit: b.edit }) });
       if (b.op === "send-all") {
-        const r = comments.sendAll(doc);
+        if (b.ids !== undefined && !(Array.isArray(b.ids) && b.ids.every((x) => typeof x === "string"))) return bad("ids");
+        const r = comments.sendAll(doc, { ids: b.ids ?? null, note: b.note });
         return json(200, { threads: r.threads, batch: r.batch });
       }
       if (typeof b.id !== "string") return bad("id");
@@ -470,7 +503,7 @@ export async function handle(ctx, req) {
       if (b.op === "say") return json(200, { thread: comments.say(b.id, "user", b.text, { send: b.send === true }).thread });
       if (b.op === "send") return json(200, { thread: comments.send(b.id).thread });
       if (b.op === "unsend") return json(200, { thread: comments.unsend(b.id).thread });
-      if (b.op === "edit") return json(200, { thread: comments.edit(b.id, b.text).thread });
+      if (b.op === "edit") return json(200, { thread: comments.edit(b.id, b.text, b.after).thread });
       if (b.op === "drop") return json(200, { thread: comments.drop(b.id).thread });
       if (b.op === "resolve") return json(200, { thread: comments.resolve(b.id, b.resolved !== false).thread });
       return bad("op");

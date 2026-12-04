@@ -94,3 +94,20 @@ export function locate(blocks, anchor, textOf) {
   const after = blocks.findIndex((b) => b.line > line);
   return after === -1 ? blocks.length - 1 : after;
 }
+
+/**
+ * Where a rewritten part (an edit: {before, after}, at `lines`) is in the file now: {at, written}.
+ * `at`: the block that still reads as `before`, the nearest to its old line (-1: none does).
+ * `written`: no block reads as `before` any more and the file holds `after`: it was written in.
+ */
+export function placeEdit(blocks, text, edit, lines) {
+  const before = edit.before.trim();
+  const line = lines?.[0] ?? 1;
+  let at = -1;
+  blocks.forEach((b, i) => {
+    if (b.raw.trim() !== before) return;
+    if (at === -1 || Math.abs(b.line - line) < Math.abs(blocks[at].line - line)) at = i;
+  });
+  const after = edit.after.replace(/\r\n/g, "\n").trim();
+  return { at, written: at === -1 && (after === "" || text.replace(/\r\n/g, "\n").includes(after)) };
+}

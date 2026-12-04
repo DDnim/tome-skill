@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 process.env.TOME_MD_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-md-home-")));
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-md/scripts");
 const { Comments, Docs, handle, isDoc, threadState } = await import(path.join(scripts, "md.mjs"));
-const { changedBlocks, locate, split } = await import(path.join(scripts, "page/doc.js"));
+const { changedBlocks, locate, placeEdit, split } = await import(path.join(scripts, "page/doc.js"));
 
 function folder() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-md-")));
@@ -219,6 +219,63 @@ test("review: pending ones change, go together, queue in order, and come back", 
   comments.say(queued.id, "agent", "answered from the list");
   assert.equal((await take(1)).thread, null);
   assert.deepEqual(json(await post(c, { op: "send-all" })).threads, []);
+});
+
+test("edits: a rewritten part is a draft, saved by handing it to an agent; the page never writes the file", async () => {
+  const dir = folder();
+  const file = path.join(dir, "notes/e.md");
+  const text = "# E\n\nfirst part\n\nsecond part\n\nthird part\n";
+  fs.writeFileSync(file, text);
+  const doc = new Docs().add(file);
+  const ctx = { build: "b1" };
+  const post = (body) => handle(ctx, req("POST", `/api/comments?id=${doc.id}`, body));
+  const anchor = (line, quote) => ({ quote, lines: [line, line], heading: "E" });
+  const draft = (line, before, after, more = {}) => post({ op: "new", anchor: anchor(line, before), text: "", edit: { before, after }, ...more });
+
+  // A draft: no words needed, its lines are; one that changes nothing is refused.
+  const one = json(await draft(3, "first part", "first part, rewritten")).thread;
+  assert.deepEqual(one.edit, { before: "first part", after: "first part, rewritten" });
+  assert.equal(threadState(one), "pending");
+  assert.equal((await draft(3, "first part", "first part\n")).status, 400);
+  assert.equal((await post({ op: "new", anchor: null, text: "", edit: { before: "a", after: "b" } })).status, 400);
+  assert.equal((await post({ op: "new", anchor: anchor(3, "x"), text: "" })).status, 400);
+  // Rewritten again while it is a draft; "" deletes the part.
+  assert.equal(json(await post({ op: "edit", id: one.id, after: "first part, again" })).thread.edit.after, "first part, again");
+  assert.equal((await post({ op: "edit", id: one.id, after: "first part" })).status, 400);
+  const two = json(await draft(5, "second part", "")).thread;
+  const three = json(await draft(7, "third part", "3")).thread;
+  const plain = json(await post({ op: "new", anchor: null, text: "a comment, kept pending" })).thread;
+  assert.equal((await post({ op: "edit", id: plain.id, after: "x" })).status, 400);
+
+  // Save: the chosen edits and a note go together as one batch; the rest stays pending. The file is as it was.
+  const saved = json(await post({ op: "send-all", ids: [one.id, two.id], note: " renumber the list too " }));
+  assert.deepEqual(saved.threads.map((x) => x.edit?.after ?? x.messages[0].text), ["first part, again", "", "renumber the list too"]);
+  assert.match(saved.batch, /^[0-9a-f]{8}$/);
+  assert.equal((await post({ op: "edit", id: one.id, after: "late" })).status, 400);
+  assert.equal((await post({ op: "send-all", ids: "x" })).status, 400);
+  assert.equal(fs.readFileSync(file, "utf8"), text);
+  const got = json(await handle(ctx, req("POST", "/api/comments/take?ms=500")));
+  const list = [got.thread, ...got.also];
+  assert.deepEqual(list.map((x) => [x.edit ?? null, x.lines, x.batch]), [
+    [{ before: "first part", after: "first part, again" }, [3, 3], saved.batch],
+    [{ before: "second part", after: "" }, [5, 5], saved.batch],
+    [null, null, saved.batch],
+  ]);
+  const left = json(await handle(ctx, req("GET", `/api/comments?id=${doc.id}`))).threads.filter((x) => threadState(x) === "pending");
+  assert.deepEqual(left.map((x) => x.id), [three.id, plain.id]);
+
+  // Where an edit is on the page: over the part that still reads as before; written once the file holds it.
+  const blocks = split(text).blocks;
+  assert.deepEqual(placeEdit(blocks, text, one.edit, [3, 3]), { at: 1, written: false });
+  const after = text.replace("first part", "first part, again").replace("second part\n\n", "");
+  assert.deepEqual(placeEdit(split(after).blocks, after, { before: "first part", after: "first part, again" }, [3, 3]), { at: -1, written: true });
+  assert.deepEqual(placeEdit(split(after).blocks, after, two.edit, [5, 5]), { at: -1, written: true });
+  // Someone else rewrote that part meanwhile: nowhere, and not written.
+  const other = text.replace("first part", "something else");
+  assert.deepEqual(placeEdit(split(other).blocks, other, one.edit, [3, 3]), { at: -1, written: false });
+  // Two parts that read the same: the one nearest to its old line.
+  const twice = "same\n\nx\n\nsame\n";
+  assert.equal(placeEdit(split(twice).blocks, twice, { before: "same", after: "y" }, [5, 5]).at, 2);
 });
 
 test("every word the page says has its 中文 and 日本語", () => {
