@@ -13,6 +13,7 @@
 | `tome-pipeline` | パイプライン：ステップ（スクリプト、エージェントへのプロンプト、人への質問）を並べたフォルダー。各ステップが何を必要とし何を出すかを書く。定期実行でも手動でも動き、入力が変わらないステップは前回の結果を使い、失敗や回答待ちの実行は続きから再開できる。ページでは状態ごとに色分けしたステップと、それぞれのログ・出力を見られる。ステップにコメントすると、エージェントが直して再実行し、返信する |
 | `tome-etl` | dbt プロジェクトをグラフで見る：モデル・ソース・seed・snapshot を「どれがどれを読むか」で並べ、モデルを選ぶと SQL・列・テスト・直近の結果が見られる。まだ書いていないモデルは計画として破線で描き、エージェントがファイルを作る。レビューはテスト・キーのテスト・説明が足りないモデルを挙げる。モデルや列にコメントすると、エージェントが SQL と YAML を直して返信する |
 | `tome-streamlit` | Streamlit アプリをブラウザで：いつもどおり操作し、要素・その外側のブロック・範囲を指してコメントすると、その部分を描いたコードの行がコメントに付き、エージェントがコードを直して返信、アプリはすぐ再実行される |
+| `tome-sheet` | 表（.csv・.tsv・.xlsx）をブラウザーで見る（読むだけ）：値は Excel の表示形式どおり、数式はファイルに保存された結果つき、画像は置かれた位置に、各列の見出しの下に型と空欄。Check がデータの問題を並べ、Changes が開いてからエージェントが変えた所を示す。セル・範囲・列・行・画像・ファイル全体にコメントすると、エージェントが答えてファイルを直す |
 | `tome-video` | 動画プロジェクトをセグメントごとに：各セグメントのセリフ・音声・静止画。画面の要素をドラッグで動かし（プロジェクトの位置ファイルにすぐ書かれる）、セリフを直すとエージェントが音声を作り直し、画面の場所にコメントするとエージェントがコードを直して返信 |
 
 ## インストール
@@ -28,9 +29,10 @@ ln -s "$PWD/skills/tome-pipeline" ~/.claude/skills/tome-pipeline
 ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
 ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
+ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ```
 
-`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
+`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -246,6 +248,28 @@ node skills/tome-video/scripts/video.mjs comments --wait          # 直したセ
 
 - 一つのフォルダに複数の動画を置ける：`tome-video.json` の隣の `tome-video.<名前>.json` は別のプロジェクトとして開く（`open path/to/tome-video.trial.json`）。
 - ページ自身がする変更は二つ：要素の移動（その要素の `{dx, dy, s}` を位置ファイルに書き、その要素が映る静止画を描き直す）と、画面の文字のダブルクリック編集（コードに一か所だけ書かれた文字はそこを直接書き換え、それ以外はエージェントへ）。同じ段に複数の**バージョン**を置ける：静止画の下に並べて表示し、一枚を大きく見て、「このバージョンを使う」で動画がそれを描く（プロジェクトのコードはバージョンファイルから選ばれたものを読む）。「もう一つ作る」はエージェントに頼む。「最初から再生」（P）は全体を続けて流し、左の段落がついていく：完成動画が変更より新しければ動画、古ければ各段の静止画と音声。セリフの変更とコメントは、プロジェクトの `howto`（セリフの場所、音声の作り直し方と確かめ方）と一緒にエージェントへ。
+
+## tome-sheet：表を見る
+
+`scripts/sheet.mjs` がコマンドとローカルサーバーを兼ねます（Node 20 以上、依存なし。.xlsx の読み取りは zip も含めて自前です）。`scripts/page/` がページで、素の JavaScript なのでビルド不要です。
+
+```sh
+node skills/tome-sheet/scripts/sheet.mjs open orders.xlsx      # 動いていなければ起動し、出力 {"url": "http://127.0.0.1:4820/d/<id>", …}
+node skills/tome-sheet/scripts/sheet.mjs read orders.xlsx "Orders!A1:H40" --profile   # セルのブロックと数式、各列の型・空欄・範囲
+node skills/tome-sheet/scripts/sheet.mjs check orders.csv      # 数式エラー、重複行、文字列の数値、日付の書き方の混在、空欄、見出し、項目数
+node skills/tome-sheet/scripts/sheet.mjs diff orders.csv       # 開いてから何が変わったか。restore で元に戻す
+node skills/tome-sheet/scripts/sheet.mjs comments --wait       # コメントが送られるまで待ち、出力して終了
+node skills/tome-sheet/scripts/sheet.mjs comment-reply <id> "…"
+```
+
+- **ページはファイルを読むだけで、書き換えません。** 画面に見えている行だけを描くので、10 万行のファイルもスクロールできます。下にシートのタブ、上に数式バー（数式、または入力したときの形の値）、各列の見出しの下にその列の中身：型、空欄、値の種類の数や範囲。おかしな所があると下のバーが黄色になります。
+- **読めるもの**：csv・tsv（UTF-8、BOM 付き、Shift_JIS、GBK。区切り文字は自動で判定）。.xlsx・.xlsm の値、数式とファイルに保存された結果（再計算はしません）、表示形式（和暦も）、列幅、行の高さ、結合セル、ウィンドウ枠の固定、太字と配置、シートに置かれた画像（png・jpg・gif・svg）。emf・wmf の画像は枠、グラフは置かれた位置に枠で表示します。ピボットテーブル、マクロ、図形、セル内の画像は表示せず、ファイルに含まれていることをページに書きます。セルの色、罫線、条件付き書式は描きません。.xls は読めません。
+- **コメント**：セル、範囲、列や行の見出し、画像、ファイル全体に（選んで C）。シート・セル・その行のキー・その時の値を覚えているので、上に行が増えたり減ったりしても行についていきます。見つからなければ「位置が変わりました」と出ます。**送信**（⌘↵）で 1 件、**保留に追加**（⌥↵）でためておき、**まとめて送信**（⇧⌘↵）でまとめて送ります。
+- **Check**：数式エラー、結果が保存されていない数式、重複行、文字列として入った数値、日付の書き方の混在、埋まっている列の空欄、列のほかと違う数式、空の見出しと重複した見出し、csv の項目数が違う行。クリックでそのセルへ移り、「Agent に直してもらう」でそのセルにコメントを送ります。
+- **Changes**：開いた時にファイルの写しを残します（`~/.tome-sheet/copies/`）。それから変わったセルは緑の枠、旧値 → 新値、追加・削除された行。D で元の値をその場に表示します。Restore はエージェントにファイルを元に戻すよう頼みます（`restore`）。
+- **エージェントは csv を自分のファイルツールで直し**、文字コードと区切り文字はそのまま保ちます。このスキルは .xlsx を書きません。
+- **コンピューターごとに 1 プロセス**です。127.0.0.1 だけで待ち受け（4820、使用中なら空いている次のポート）、このコンピューター宛てのリクエストにだけ応えます。**自分の記録**はすべて `~/.tome-sheet/` にあります（`$TOME_SHEET_HOME` で場所を変えられます）：開いたファイル、その写し、動いているプロセス（`servers/main.json`、`kind: "sheet"`）、コメント。
+- **テスト**：`cd apps/sheet && npm test`（サンプルのファイルとそれを作ったスクリプトは `apps/sheet/test/fixture/`）。
 
 ## ライセンス
 

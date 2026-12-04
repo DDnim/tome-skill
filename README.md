@@ -13,6 +13,7 @@ Skills for coding agents, made for Agent Tome and usable without it. Each skill 
 | `tome-pipeline` | A pipeline: a folder of steps (scripts, prompts for an agent, questions for a person) with what each needs and makes; run it on a schedule or by hand, steps whose inputs did not change taken from the last run, a failed or waiting run carried on; a page draws the steps colored by their state, with each one's log and files; comment on a step, and the agent changes it, runs it again and replies |
 | `tome-etl` | A dbt project as a graph: the models, sources, seeds and snapshots by who reads whom, one model's SQL, columns, tests and last results; models not written yet are plans drawn dashed, and the agent writes their files; a review names what lacks tests, a tested key or a description; comment on a model or a column, and the agent changes the SQL and YAML and replies |
 | `tome-streamlit` | A Streamlit app in the browser: use it as usual, point at an element, the block around it or an area and comment; the comment carries the line of code that made that part, the agent changes the code and replies, and the app reruns at once |
+| `tome-sheet` | A spreadsheet (.csv, .tsv, .xlsx) in the browser, read-only: values as Excel shows them, formulas with their stored results, pictures where they sit, and each column's type and blanks under its header; Check lists the data's problems, Changes shows what the agent changed since it was opened; comment on a cell, a range, a column, a row, a picture or the whole file, and the agent answers and changes the file |
 | `tome-video` | A video project segment by segment: each segment's line, voice and a still of its picture; drag the picture's elements into place (written to the project's layout at once), edit a line and the agent makes its voice again, or comment on a place in the picture and the agent changes the code and replies |
 
 ## Install
@@ -28,9 +29,10 @@ ln -s "$PWD/skills/tome-pipeline" ~/.claude/skills/tome-pipeline
 ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
 ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
+ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ```
 
-`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit` and `tome-video` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
+`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video` and `tome-sheet` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -251,6 +253,28 @@ node skills/tome-video/scripts/video.mjs comment-reply <id> "…"   # replies (-
 - The page makes two changes itself: **moving** an element (it writes `{dx, dy, s}` for that element to the project's layout file and draws the stills that show it again), and **a text double-clicked** in the picture (written into the code when the code has it in exactly one place, else sent to the agent). A changed line and every comment go to the agent, with the project's own `howto` (where lines live, how the voice is made again and checked).
 - A segment can have **versions**: shown side by side under the still, one looked at large, one chosen for the video (the project's code reads the choice from its versions file); "make another version" asks the agent for one more.
 - **Play from the start** (P) plays the whole video with the segment list following along: the rendered video when it is newer than every change, else each segment's still with its voice.
+
+## tome-sheet: a spreadsheet, looked through
+
+`scripts/sheet.mjs` is both the command and the local server (Node 20+, no dependencies: the .xlsx reader, zip included, is its own). `scripts/page/` is the page: plain JavaScript, no build.
+
+```sh
+node skills/tome-sheet/scripts/sheet.mjs open orders.xlsx      # starts it if needed; prints {"url": "http://127.0.0.1:4820/d/<id>", …}
+node skills/tome-sheet/scripts/sheet.mjs read orders.xlsx "Orders!A1:H40" --profile   # a block, its formulas, and each column's type, blanks and range
+node skills/tome-sheet/scripts/sheet.mjs check orders.csv      # formula errors, duplicate rows, numbers as text, mixed dates, blanks, headers, field counts
+node skills/tome-sheet/scripts/sheet.mjs diff orders.csv       # what changed since it was opened; restore puts it back
+node skills/tome-sheet/scripts/sheet.mjs comments --wait       # waits until you send comments, prints them and ends
+node skills/tome-sheet/scripts/sheet.mjs comment-reply <id> "…"
+```
+
+- **The page reads the file and never writes it.** It draws only the rows on screen, so a file of 100,000 rows scrolls. Sheet tabs at the bottom, a formula bar at the top (a formula, or the value as typed), and under each column's header what the column holds: its type, blanks, distinct values or range, a bar that turns yellow when something is off.
+- **What it reads**: csv and tsv in UTF-8 (with or without a BOM), Shift_JIS or GBK, the delimiter found by itself; .xlsx and .xlsm with their values, formulas and the results stored with them (no recalculation), number formats (Japanese eras too), column widths, row heights, merged cells, frozen panes, bold and alignment, and pictures (png, jpg, gif, svg) where they are placed. An emf or wmf picture is a box; charts are boxes where they sit; pivot tables, macros, shapes and pictures inside cells are not shown, and the page says the file has them. Cell colors, borders and conditional formatting are not drawn. No .xls.
+- **Comments** on a cell, a range, a column or row header, a picture or the whole file (select, then C). Each is pinned to its sheet, its cells, the key of its row and what its cells showed, so it follows its row when rows are added or removed above it; when it cannot be found it says so. **Send** (⌘↵) sends one, **Add to pending** (⌥↵) keeps it, **Send all** (⇧⌘↵) sends the pending ones together.
+- **Check** lists formula errors, formulas with no stored result, duplicate rows, numbers stored as text, mixed date formats, blanks in a filled column, formulas that differ from their column, empty and repeated headers, and csv rows with another number of fields. A click goes to the cells; "Ask agent to fix" sends a comment on them.
+- **Changes**: a copy of the file is kept when it is opened (`~/.tome-sheet/copies/`). What changed since shows as green outlines, old value → new value, rows added and removed; D shows the old values in place. Restore asks the agent to put the file back (`restore`).
+- **The agent edits a csv with its own file tool**, keeping its encoding and delimiter. This skill does not write .xlsx files.
+- **One process per computer.** It listens on 127.0.0.1 only (4820, or the next free port up) and answers only requests addressed to this computer. **Its own notes** are all in `~/.tome-sheet/` (`$TOME_SHEET_HOME` moves it): the opened files, their copies, the running process (`servers/main.json`, `kind: "sheet"`), the comments.
+- **Tests**: `cd apps/sheet && npm test` (the sample files and the script that made them are in `apps/sheet/test/fixture/`).
 
 ## License
 

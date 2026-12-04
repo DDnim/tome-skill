@@ -23,6 +23,7 @@ const SCRIPTS = {
   "tome-etl": "etl.mjs",
   "tome-streamlit": "app.mjs",
   "tome-video": "video.mjs",
+  "tome-sheet": "sheet.mjs",
 };
 
 process.env.TOME_ECHO_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-echo-home-")));

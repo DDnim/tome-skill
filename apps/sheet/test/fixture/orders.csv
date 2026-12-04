@@ -1,0 +1,16 @@
+order_id,date,customer,region,qty,unit_price,amount,status
+SO-1101,2026-11-04,Aoba Trading,Kanto,12,4800,57600,shipped
+SO-1102,2026-11-04,Minato Foods,Kansai,3,48000,144000,shipped
+SO-1103,2026-11-05,Kita Printing,Tohoku,40,1200,48000,paid
+SO-1104,2026-11-05,Aoba Trading,Kanto, 12,4800,0,paid
+SO-1105,2026-11-06,Hoshi Clinic,Kanto,8,9500,76000,shipped
+SO-1106,2026/11/07,Sora Design,Kyushu,5,22000,110000,paid
+SO-1107,2026-11-07,Minato Foods,Kansai,6,48000,,open
+SO-1108,2026-11-10,Tsubame Works,Kanto,20,3600,72000,shipped
+SO-1108,2026-11-10,Tsubame Works,Kanto,20,3600,72000,shipped
+SO-1109,2026-11-11,Kita Printing,Tohoku,15,1200,18000,
+SO-1110,2026-11-12,Umi Logistics,Kyushu,2,36000,72000,open
+SO-1111,2026-11-13,Hoshi Clinic,Kanto,10,9500,95000,paid
+SO-1112,2026-11-14,Sora Design,Kyushu,4,22000,88000,open
+SO-1113,2026-11-17,Aoba Trading,Kanto,30,4800,144000,paid
+SO-1114,2026-11-18,Yama Bakery,Kansai,9,6400,57600,open

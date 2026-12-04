@@ -17,6 +17,7 @@ const SCRIPTS = {
   "tome-streamlit": "app.mjs",
   "tome-video": "video.mjs",
   "tome-board": "board.mjs",
+  "tome-sheet": "sheet.mjs",
 };
 const read = (...p) => fs.readFileSync(path.join(skills, ...p), "utf8");
 
