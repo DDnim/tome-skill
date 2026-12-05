@@ -15,7 +15,10 @@ process.env.TOME_GAME_LIBRARY = path.join(tmp("lib"), "library");
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-game/scripts");
 const { cleanAnchor, cleanReplay, cleanShot, Comments, Games, handle, handlePlay, writeTuning } = await import(path.join(scripts, "game.mjs"));
 const { parseLevel, parsePalette, parseSprite, swapped, tileAt, tilePlace } = await import(path.join(scripts, "lib/formats.mjs"));
-const { boardsOf, loadGame, normalizeGame, openScene, ROWS, Run, sameState } = await import(path.join(scripts, "lib/run.mjs"));
+const { boardsOf, decodeInput, loadGame, normalizeGame, openScene, ROWS, rowsOf, Run, sameState } = await import(path.join(scripts, "lib/run.mjs"));
+const { holds, measure, spread, tally } = await import(path.join(scripts, "lib/tally.mjs"));
+const font = await import(path.join(scripts, "lib/font.mjs"));
+const here = path.dirname(fileURLToPath(import.meta.url));
 const { checkGame } = await import(path.join(scripts, "lib/check.mjs"));
 const { encodePng, pngSize } = await import(path.join(scripts, "lib/png.mjs"));
 const sim = await import(path.join(scripts, "lib/sim.mjs"));
@@ -26,6 +29,13 @@ function game(title = "Test") {
   const lib = library.ensureLibrary();
   const dest = path.join(tmp("game"), "g");
   library.newGame(lib.root, "platformer", dest, { title });
+  return fs.realpathSync(dest);
+}
+/** A game made from the factory's deckbuilder: cards clicked, fights counted. */
+function cardGame(title = "Cards") {
+  const lib = library.ensureLibrary();
+  const dest = path.join(tmp("cards"), "g");
+  library.newGame(lib.root, "deckbuilder", dest, { title });
   return fs.realpathSync(dest);
 }
 function req(method, target, body, headers = {}, port = 4830) {
@@ -71,7 +81,11 @@ test("game.json as the page reads it: its boards in rows, and what is wrong with
   assert.deepEqual(problems, []);
   const { boards, notes } = boardsOf(g);
   assert.deepEqual(boards.map((b) => b.id), ["play:a", "level:a", "palette", "art:art/hero.sprite", "tuning", "table:data/x.json", "doc:GAME.md"]);
-  assert.deepEqual(notes.map((n) => n.text), ROWS);
+  assert.deepEqual(notes.map((n) => n.text), ROWS.slice(0, 4));
+  // A kept result of counted runs is a board of its own, in a row of its own.
+  const counted = boardsOf(g, { runs: ["runs/a-bot.json"] });
+  assert.equal(counted.boards.at(-1).id, "sim:runs/a-bot.json");
+  assert.deepEqual(counted.notes.map((n) => n.text), ROWS);
   // A row under the one before it, a board beside the one before it.
   assert.ok(boards[1].y > boards[0].y + boards[0].h && boards[3].x > boards[2].x + boards[2].w);
   assert.ok(normalizeGame({ size: [4, 4], rules: "../x.js", scenes: [{ name: "a b" }] }).problems.length >= 3);
@@ -159,7 +173,7 @@ test("the library: the factory's once, then the person's own; modules pulled and
   const lib = library.ensureLibrary();
   assert.equal(lib.root, process.env.TOME_GAME_LIBRARY);
   assert.ok(library.listEngine(path.join(lib.root, "engine")).some((m) => m.name === "body" && m.side === "rules" && m.needs.includes("tilemap")));
-  assert.deepEqual(library.listTemplates(lib.root).map((t) => t.name), ["platformer"]);
+  assert.deepEqual(library.listTemplates(lib.root).map((t) => t.name), ["deckbuilder", "platformer"]);
   // What the person changed or deleted in their library stays so: the factory offers a thing once.
   const text = path.join(lib.root, "engine/text.js");
   edit(text, (s) => s + "\n// mine\n");
@@ -205,6 +219,161 @@ test("the library: the factory's once, then the person's own; modules pulled and
   assert.deepEqual(await checkGame(dest), []);
   assert.throws(() => library.newGame(lib.root, "my-kind", dest, {}), /already|exists|empty/);
   assert.throws(() => library.newGame(lib.root, "no-such", path.join(tmp("game"), "x"), {}), /no template/);
+});
+
+test("a starter module the person never changed takes the skill's newer version; a changed one stays", () => {
+  const lib = library.ensureLibrary();
+  const file = path.join(lib.root, "engine/text.js");
+  const now = fs.readFileSync(file, "utf8");
+  const v1 = fs.readFileSync(path.join(here, "fixtures/text-v1.js"), "utf8");
+  assert.notEqual(v1, now);
+  fs.writeFileSync(file, v1);
+  const got = library.ensureLibrary();
+  assert.equal(got.updated.length, 1);
+  assert.match(got.updated[0], /^engine\/text v\d+$/);
+  assert.equal(fs.readFileSync(file, "utf8"), fs.readFileSync(path.join(library.FACTORY, "engine/text.js"), "utf8"));
+  fs.writeFileSync(file, `${v1}\n// mine\n`);
+  assert.deepEqual(library.ensureLibrary().updated, []);
+  assert.match(fs.readFileSync(file, "utf8"), /\/\/ mine/);
+  fs.writeFileSync(file, now);
+});
+
+test("runs added up: stages, what a run had, and a target held against the sum", () => {
+  assert.deepEqual(spread([4, 1, 3, 2, 5]), { min: 1, q1: 2, median: 3, q3: 4, max: 5 });
+  assert.equal(spread([]), null);
+  const rec = (won, stages, having, hp) => ({ seed: 1, won, why: won ? "cleared" : `lost to ${stages[stages.length - 1].name}`, ticks: 120, score: { hp }, stages, with: having });
+  const sum = tally([
+    rec(true, [{ name: "a", passed: true, hp: 30 }, { name: "b", passed: true, hp: 12 }], ["pot"], 12),
+    rec(true, [{ name: "a", passed: true, hp: 28 }, { name: "b", passed: true, hp: 8 }], ["pot", "tea"], 8),
+    rec(false, [{ name: "a", passed: true, hp: 20 }, { name: "b", passed: false }], ["tea"], 0),
+    rec(false, [{ name: "a", passed: false }], [], 0),
+  ]);
+  assert.equal(sum.share, 0.5);
+  assert.deepEqual(sum.stages.map((s) => [s.name, s.reached, s.passed, s.ended]), [["a", 4, 3, 1], ["b", 3, 2, 1]]);
+  assert.equal(sum.stages[1].values.hp.median, 12);
+  assert.deepEqual(sum.ends, { cleared: 2, "lost to b": 1, "lost to a": 1 });
+  // pot: both runs that had it won, neither of the two without it did.
+  assert.deepEqual(sum.with.map((w) => [w.name, w.runs, w.delta]), [["pot", 2, 100], ["tea", 2, 0]]);
+  assert.equal(measure(sum, "won"), 0.5);
+  assert.equal(measure(sum, "stage.b"), 0.667);
+  assert.equal(measure(sum, "stage.a.hp"), 28);
+  assert.equal(measure(sum, "with.pot"), 100);
+  assert.equal(measure(sum, "score.hp"), 8);
+  assert.equal(measure(sum, "stage.nowhere"), null);
+  assert.equal(measure(sum, "nonsense"), undefined);
+  assert.ok(holds({ min: 0.4, max: 0.6 }, 0.5) && !holds({ max: 0.4 }, 0.5) && !holds({ min: 0.1 }, null));
+});
+
+test("a click is an input: the thing clicked by its id, from a hand, a bot and a replay alike", async () => {
+  const root = cardGame();
+  assert.deepEqual(await checkGame(root), []);
+  const g = await sim.load(root);
+  const s = openScene(g, "night");
+  const run = new Run(g, s.scene, s.world, { seed: 3 });
+  const hand = () => g.rules.things(run.state, s.world).filter((t) => t.kind === "card");
+  const first = hand()[0];
+  assert.ok(first.tap && first.from.startsWith("data/cards.json#"));
+  // Only what can be clicked says so: an enemy not until a card waits for its target.
+  assert.ok(g.rules.things(run.state, s.world).filter((t) => t.kind === "foe").every((t) => !t.tap));
+  run.step({ tap: first.id });
+  assert.ok(!hand().some((t) => t.id === first.id));
+  assert.deepEqual(decodeInput(run.inputs[0]), { tap: first.id });
+  // The same clicks again give the same game; a click on what is not there does nothing.
+  const again = new Run(g, s.scene, s.world, { seed: 3 });
+  again.step(run.inputs[0]);
+  assert.ok(sameState(run.state, again.state));
+  const before = JSON.stringify({ ...run.state, t: 0, down: 0, tune: 0, fx: 0 });
+  run.step({ tap: "card:999" });
+  assert.equal(JSON.stringify({ ...run.state, t: 0, down: 0, tune: 0, fx: 0 }), before);
+
+  // A bot gives the same input; its runs say how far they got and what they took.
+  const out = tmp("out");
+  const r = await sim.simBot(root, { bot: "greedy", scene: "night", seeds: 60, opts: {}, out });
+  assert.equal(r.runs, 60);
+  assert.deepEqual(r.stages.map((x) => x.name), ["student", "critic", "crowd+crowd", "inspector", "queue"]);
+  assert.ok(r.stages[0].share > 0.9 && r.stages[0].values.hp.median > 30);
+  assert.ok(r.with.length >= 6 && r.with.every((w) => typeof w.delta === "number" && w.runs > 0));
+  assert.deepEqual((await sim.simBot(root, { bot: "greedy", scene: "night", seeds: 60, opts: {}, out })).ends, r.ends);
+  const replay = await sim.simReplay(root, r.replays.won ?? r.replays.lost, {});
+  assert.equal(replay.status.over, true);
+  const targets = await sim.simTargets(root, { out });
+  assert.equal(targets.ok, true);
+  assert.ok(targets.targets.some((t) => t.of === "stage.inspector" && t.value > 0.5));
+});
+
+test("results kept in the game's folder: a board each, what they were before, and stale after a change", async () => {
+  const root = cardGame("Kept");
+  const out = tmp("out");
+  const one = await sim.simBot(root, { bot: "greedy", scene: "night", seeds: 40, opts: {}, out, keep: true });
+  assert.equal(one.kept, "runs/night-greedy.json");
+  const kept = () => JSON.parse(fs.readFileSync(path.join(root, one.kept), "utf8"));
+  assert.ok(kept().counted_under && kept().at && kept().before === undefined);
+  await sim.simBot(root, { bot: "greedy", scene: "night", seeds: 40, opts: {}, out, keep: true, set: { "foe.hit": 2 } });
+  assert.equal(kept().before.share, one.share);
+  assert.ok(kept().share < one.share);
+  assert.equal((await sim.simTargets(root, { out, keep: true })).kept, "runs/targets.json");
+
+  const ctx = { port: 4830, play: 4831 };
+  const d = new Games().add(root);
+  const read = async () => json(await handle(ctx, req("GET", `/api/game?id=${d.id}`)));
+  const g = await read();
+  const board = (x, id) => x.boards.find((b) => b.id === id);
+  assert.ok(board(g, "sim:runs/night-greedy.json") && board(g, "sim:runs/targets.json"));
+  assert.ok(!board(g, "sim:runs/night-greedy.json").stale);
+  // A card's number changed: the kept results were counted before it, and the cards' table (it shows what the runs said) is drawn again.
+  edit(path.join(root, "data/cards.json"), (s) => s.replace('"deal": 6', '"deal": 7'));
+  const h = await read();
+  assert.equal(board(h, "sim:runs/night-greedy.json").stale, true);
+  assert.notEqual(board(h, "table:data/cards.json").rev, board(g, "table:data/cards.json").rev);
+  assert.equal(board(h, "doc:GAME.md").rev, board(g, "doc:GAME.md").rev);
+  // Counted again, it is fresh; keeping a result changes no board but its own and the tables.
+  await sim.simBot(root, { bot: "greedy", scene: "night", seeds: 40, opts: {}, out, keep: true });
+  const k = await read();
+  assert.ok(!board(k, "sim:runs/night-greedy.json").stale);
+  assert.equal(board(k, "play:night").rev, board(h, "play:night").rev);
+});
+
+test("text in any script: the font file holds the glyphs the game's files use, and check says which it lacks", async () => {
+  const root = cardGame("Glyphs");
+  const file = path.join(root, "art/font.hex");
+  assert.ok(font.glyphs().size > 50000);
+  assert.ok(font.readCodes(fs.readFileSync(file, "utf8")).has(0x41));
+  assert.match(fs.readFileSync(`${file}.license.txt`, "utf8"), /SIL OPEN FONT LICENSE Version 1\.1/);
+  edit(path.join(root, "data/cards.json"), (s) => s.replace('"name": "Chop"', '"name": "快刀"'));
+  const said = await checkGame(root);
+  assert.equal(said.length, 1);
+  assert.match(said[0].problem, /2 characters it has no glyph for \(快 刀\)/);
+  const made = font.writeFont(root, normalizeGame(JSON.parse(fs.readFileSync(path.join(root, "game.json"), "utf8"))).game);
+  assert.equal(made.added, "刀 快");
+  assert.deepEqual(await checkGame(root), []);
+  assert.match(fs.readFileSync(file, "utf8"), /^5FEB:[0-9A-F]{64}$/m);
+  // The engine's reader takes the file as it is: a wide glyph is 16 px, a Latin one 8, and a line wraps where it must.
+  const { readFont, widthOf, wrap } = await import(path.join(root, "engine/text.js"));
+  const f = readFont(fs.readFileSync(file, "utf8"));
+  assert.equal(widthOf(f, "快刀 ab"), 16 + 16 + 8 + 8 + 8);
+  assert.deepEqual(wrap(f, "Deal 6. Block 5.", 64), ["Deal 6.", "Block 5."]);
+  assert.deepEqual(wrap(f, "快刀快刀快", 32), ["快刀", "快刀", "快"]);
+});
+
+test("a row of data as the game draws it: the faces of a file, in one picture", async () => {
+  const root = cardGame("Faces");
+  const out = tmp("out");
+  const g = await sim.load(root);
+  const cards = rowsOf(g.files["data/cards.json"]).map(([key]) => key);
+  assert.ok(cards.length >= 12 && rowsOf("[1, 2]") === null && rowsOf("{") === null);
+  const shot = await sim.shotFaces(root, "data/cards.json", { dir: out });
+  assert.deepEqual(shot.faces.map((f) => f.key), cards);
+  assert.deepEqual(pngSize(fs.readFileSync(shot.png)), [shot.w, shot.h]);
+  assert.deepEqual(shot.size, [100, 132]);
+  const one = await sim.shotFaces(root, "data/enemies.json", { dir: out, row: "inspector", scale: 3 });
+  assert.deepEqual(one.faces.map((f) => f.key), ["inspector"]);
+  await assert.rejects(() => sim.shotFaces(root, "data/cards.json", { dir: out, row: "nobody" }), /no row nobody/);
+  // check draws every face: one that fails is said with its row's file.
+  edit(path.join(root, "data/cards.json"), (s) => s.replace('"art": "knife"', '"art": "nothing-of-that-name"'));
+  assert.deepEqual(await checkGame(root), []);
+  edit(path.join(root, "src/draw.js"), (s) => s.replace("export function cardFace(frame, art, card, x, y, o = {}) {", "export function cardFace(frame, art, card, x, y, o = {}) {\n  if (card.cost === 3) throw new Error(\"no room for a 3\");"));
+  const said = await checkGame(root);
+  assert.ok(said.some((p) => /faces of data\/cards\.json/.test(p.file) && /no room for a 3/.test(p.problem)));
 });
 
 test("only opened games; a board's revision follows the files it reads; a slider writes the tuning file only", async () => {

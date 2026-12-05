@@ -6,7 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { inside, isFile, readGame, readJson, relParts } from "./folder.mjs";
 import { parseLevel, parsePalette, parseSprite } from "./formats.mjs";
-import { artOf, encodeInput, filesOf, openScene, readTweaks, Run } from "./run.mjs";
+import { artOf, encodeInput, filesOf, openScene, readTweaks, rowsOf, Run } from "./run.mjs";
+import { fontProblems } from "./font.mjs";
 import { load } from "./sim.mjs";
 
 /** An engine module's first line: `// engine/<name>.js · v<n> · <rules | draw | web>`. */
@@ -66,7 +67,7 @@ export async function checkGame(root) {
   // The files game.json names.
   const pkg = readJson(path.join(root, "package.json"));
   if (pkg?.type !== "module") bad("package.json", 'it has to say {"type": "module"}: the game\'s .js files are modules, and Node reads them as such only then');
-  for (const p of [game.rules, game.draw, game.palette, ...game.art, ...game.data, ...game.docs, ...game.scenes.map((s) => s.level)]) if (p && !inside(root, p)) bad(p, "game.json names it, and there is no such file");
+  for (const p of [game.rules, game.draw, game.palette, game.font, ...game.art, ...game.data, ...game.docs, ...game.scenes.map((s) => s.level)]) if (p && !inside(root, p)) bad(p, p === game.font ? "game.json names it as the font, and there is no such file: the `font` command writes it" : "game.json names it, and there is no such file");
 
   // The art and the levels, as text.
   const palReal = game.palette ? inside(root, game.palette) : null;
@@ -129,21 +130,31 @@ export async function checkGame(root) {
   for (const p of readTweaks(g.rules.tweaks).problems) bad(game.rules, p);
   for (const k of Object.keys(tuning ?? {})) if (!(k in g.tweaks)) bad(game.tuning, `\`${k}\` is not one of the rules' tweaks (${Object.keys(g.tweaks).join(", ") || "there are none"})`);
   for (const p of filesOf(game)) if (!(p in g.files)) bad(p, "it could not be read");
+  problems.push(...fontProblems(root, game));
   if (problems.length) return problems;
 
+  // A player with no plan: keys held at random, and now and then a click on one of the
+  // things that can be clicked. What it did is kept, to be done again exactly.
   const names = Object.keys(game.keys);
-  const script = [];
   let seed = 12345;
-  let held = {};
-  for (let i = 0; i < 240; i++) {
-    if (i % 7 === 0) {
-      held = {};
-      for (const n of names) {
-        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-        if (seed % 3 === 0) held[n] = true;
+  const roll = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff);
+  function playAtRandom(run, world) {
+    const script = [];
+    let held = {};
+    for (let i = 0; i < 240; i++) {
+      if (i % 7 === 0) {
+        held = {};
+        for (const n of names) if (roll() % 3 === 0) held[n] = true;
       }
+      const input = { ...held };
+      if (i % 5 === 2) {
+        const can = (g.rules.things(run.state, world) ?? []).filter((t) => t?.tap && typeof t.id === "string");
+        if (can.length) input.tap = can[roll() % can.length].id;
+      }
+      script.push(encodeInput(input));
+      run.step(script[i]);
     }
-    script.push(encodeInput(held));
+    return script;
   }
   let art = null;
   try {
@@ -156,7 +167,7 @@ export async function checkGame(root) {
     try {
       const s = openScene(g, sc.name);
       const a = new Run(g, s.scene, s.world, { seed: 7 });
-      for (const k of script) a.step(k);
+      const script = playAtRandom(a, s.world);
       const b = new Run(g, s.scene, s.world, { seed: 7 });
       for (const [i, k] of script.entries()) {
         if (i === 120) b.state = JSON.parse(JSON.stringify(b.state));
@@ -183,6 +194,22 @@ export async function checkGame(root) {
     } catch (e) {
       bad(where, `a run of 240 ticks failed: ${e.message}`);
     }
+  }
+  // The faces: a row of a data file drawn as a picture (a card as the hand shows it).
+  for (const [rel, face] of Object.entries(art !== null && g.picture.faces && typeof g.picture.faces === "object" ? g.picture.faces : {})) {
+    const where = `${game.draw} (faces of ${rel})`;
+    if (!game.data.includes(rel)) bad(where, "game.json's `data` does not name that file");
+    else if (!Array.isArray(face?.size) || typeof face.draw !== "function") bad(where, "a face is {size: [w, h], draw(frame, row, art, key)}");
+    else
+      try {
+        for (const [key, row] of (rowsOf(g.files[rel]) ?? []).slice(0, 400)) {
+          const frame = { w: face.size[0], h: face.size[1], data: new Uint8ClampedArray(face.size[0] * face.size[1] * 4) };
+          face.draw(frame, row, art, key);
+          if (!frame.data.some((v, i) => i % 4 === 3 && v > 0)) bad(where, `the face of ${key} is empty`);
+        }
+      } catch (e) {
+        bad(where, `drawing a face failed: ${e.message}`);
+      }
   }
   for (const t of game.targets) if (typeof t.bot === "string" && !isFile(path.join(root, "bots", `${t.bot}.js`))) bad("game.json", `a target names the bot ${t.bot}, and there is no bots/${t.bot}.js`);
   return problems;

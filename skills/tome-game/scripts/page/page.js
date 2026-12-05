@@ -70,6 +70,7 @@ const zh = {
   "Levels": "关卡",
   "Art": "图像",
   "Numbers, tables and notes": "数值・表・说明",
+  "Simulations": "模拟",
   "Palette": "调色板",
   "Tuning": "数值",
   "tick {n}": "第 {n} 帧",
@@ -141,6 +142,7 @@ const ja = {
   "Levels": "ステージ",
   "Art": "アート",
   "Numbers, tables and notes": "数値・表・メモ",
+  "Simulations": "シミュレーション",
   "Palette": "パレット",
   "Tuning": "数値",
   "tick {n}": "{n} フレーム目",
@@ -331,7 +333,9 @@ async function showGame(id) {
   // -- the boards' frames: another port, reached by messages only --
 
   const playOrigin = () => `${location.protocol}//${location.hostname}:${state.game.play}`;
-  const frameSrc = (b, mode) => `${playOrigin()}/b/board.html?` + q({ id, board: b.id, mode, from: location.origin, lang, r: b.rev });
+  // A table is told the kept results of runs, to say beside a row what the runs said of it (! before one counted before the last change).
+  const runsOf = () => state.game.boards.filter((x) => x.kind === "sim").map((x) => `${x.stale ? "!" : ""}${x.file}`).join(",");
+  const frameSrc = (b, mode) => `${playOrigin()}/b/board.html?` + q({ id, board: b.id, mode, from: location.origin, lang, r: b.rev, ...(b.stale ? { stale: 1 } : {}), ...(b.kind === "table" && runsOf() ? { runs: runsOf() } : {}) });
   const iframes = () => [...page.querySelectorAll(".screen iframe, .focus-fill iframe")];
   /** Says something to a board that has said it is there (before that its frame is not the board's yet). */
   const tell = (frame, msg) => frame.dataset.ready && frame.contentWindow?.postMessage({ tome: 1, ...msg }, playOrigin());

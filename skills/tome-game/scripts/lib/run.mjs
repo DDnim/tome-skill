@@ -61,6 +61,8 @@ export function normalizeGame(raw) {
   }
   game.palette = v.palette === undefined ? null : pathOk(v.palette) ? v.palette : null;
   if (v.palette !== undefined && !game.palette) problems.push("`palette` is a path in the folder (art/palette.txt)");
+  game.font = v.font === undefined ? null : pathOk(v.font) ? v.font : null;
+  if (v.font !== undefined && !game.font) problems.push("`font` is a path in the folder (art/font.hex: the `font` command writes it)");
   for (const key of ["art", "data", "docs"]) {
     const list = v[key] === undefined ? [] : Array.isArray(v[key]) ? v[key] : null;
     if (!list) problems.push(`\`${key}\` is a list of paths in the folder`);
@@ -75,11 +77,12 @@ export function normalizeGame(raw) {
   return { game, problems };
 }
 
-/** The files a game's rules and picture are given as text: the palette, the art, the data and every scene's level. */
+/** The files a game's rules and picture are given as text: the palette, the font, the art, the data and every scene's level. */
 export function filesOf(game) {
   const out = [];
   const add = (p) => typeof p === "string" && p && !out.includes(p) && out.push(p);
   add(game.palette);
+  add(game.font);
   game.art.filter((p) => !/\.(png|jpe?g|gif|webp)$/i.test(p)).forEach(add);
   game.data.forEach(add);
   for (const s of game.scenes) add(s.level);
@@ -134,6 +137,19 @@ export function openScene(g, name) {
   return { scene, world: g.rules.load(g.files, scene, g.game) };
 }
 
+/** A data file's rows: [[key, row]…] when it is a list or an object of objects (a row a thing), or null. */
+export function rowsOf(text) {
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const isObject = (v) => v && typeof v === "object" && !Array.isArray(v);
+  const rows = Array.isArray(data) ? data.map((v, i) => [String(v?.id ?? v?.name ?? i), v]) : isObject(data) ? Object.entries(data) : null;
+  return rows && rows.length && rows.every(([, v]) => isObject(v)) ? rows : null;
+}
+
 /** The art a game's picture is drawn with, read once. */
 export const artOf = (g) => (g.picture.prepare ? g.picture.prepare(g.files, g.game) : null);
 
@@ -176,8 +192,9 @@ const copy = (v) => JSON.parse(JSON.stringify(v));
  * state has had; `inputs` may be longer (the rest is what comes next when replayed).
  */
 export class Run {
-  constructor(g, scene, world, { seed = 1, tuning = g.tuning } = {}) {
-    Object.assign(this, { g, scene, world, seed, tuning: { ...tuning }, inputs: [] });
+  /** light: a run that is only counted (no path kept, no way back but from the start). */
+  constructor(g, scene, world, { seed = 1, tuning = g.tuning, light = false } = {}) {
+    Object.assign(this, { g, scene, world, seed, tuning: { ...tuning }, inputs: [], light });
     this.reset();
   }
 
@@ -200,6 +217,7 @@ export class Run {
   apply(key) {
     const events = this.g.rules.step(this.state, decodeInput(key), this.world, this.tuning);
     this.tick++;
+    if (this.light) return;
     for (const e of Array.isArray(events) ? events : []) this.events.push(typeof e === "string" ? { tick: this.tick, what: e } : { tick: this.tick, ...e });
     const box = this.main();
     this.trail[this.tick - 1] = box ? [box[0] + box[2] / 2, box[1] + box[3] / 2] : null;
@@ -278,16 +296,17 @@ export const copyState = copy;
 
 // ---- the boards a game is shown as ----
 //
-// A row for each kind of thing: what is played, the levels as written, the art, and the
-// numbers, tables and notes. A board's id says what it shows ("play:1-1", "art:art/hero.sprite").
+// A row for each kind of thing: what is played, the levels as written, the art, the numbers,
+// tables and notes, and what was counted (the kept results of bots' runs, `runs/*.json`).
+// A board's id says what it shows ("play:1-1", "art:art/hero.sprite", "sim:runs/act-1-greedy.json").
 
 const GAP = 80;
 const ROW_GAP = 240;
-export const ROWS = ["Play", "Levels", "Art", "Numbers, tables and notes"];
+export const ROWS = ["Play", "Levels", "Art", "Numbers, tables and notes", "Simulations"];
 
-/** {boards: [{id, kind, title, file, scene, x, y, w, h, row}], notes: [{id, x, y, text, kind}]}. */
-export function boardsOf(game) {
-  const rows = [[], [], [], []];
+/** {boards: [{id, kind, title, file, scene, x, y, w, h, row}], notes: [{id, x, y, text, kind}]}. runs: the kept results' files. */
+export function boardsOf(game, { runs = [] } = {}) {
+  const rows = [[], [], [], [], []];
   const [w, h] = [game.size[0] * game.scale, game.size[1] * game.scale];
   for (const s of game.scenes) rows[0].push({ id: `play:${s.name}`, kind: "play", scene: s.name, title: s.title, file: s.level, w, h });
   for (const s of game.scenes) if (s.level) rows[1].push({ id: `level:${s.name}`, kind: "level", scene: s.name, title: s.title, file: s.level, w: 1280, h: 460 });
@@ -296,6 +315,7 @@ export function boardsOf(game) {
   rows[3].push({ id: "tuning", kind: "tuning", title: "Tuning", file: game.tuning, w: 460, h: 560 });
   for (const p of game.data) rows[3].push({ id: `table:${p}`, kind: "table", title: p.split("/").pop().replace(/\.[^.]+$/, ""), file: p, w: 760, h: 560 });
   for (const p of game.docs) rows[3].push({ id: `doc:${p}`, kind: "doc", title: p.split("/").pop(), file: p, w: 760, h: 560 });
+  for (const p of runs) rows[4].push({ id: `sim:${p}`, kind: "sim", title: p.split("/").pop().replace(/\.[^.]+$/, ""), file: p, w: 860, h: 640 });
   const boards = [];
   const notes = [];
   let y = 0;

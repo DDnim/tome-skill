@@ -88,6 +88,19 @@ export function signature(root, skip = []) {
   return shortHash(walk(root).filter((f) => !skip.includes(f.rel)).map((f) => `${f.rel}:${f.size}:${f.mtime}`).join("\n"));
 }
 
+/** The folder a game keeps its counted runs in, and each one's file there. */
+export const RUNS = "runs";
+export const runFiles = (root) => walk(root).map((f) => f.rel).filter((rel) => /^runs\/[\w.-]+\.json$/.test(rel));
+
+/**
+ * One signature of what a count depends on: every file but the kept results themselves and
+ * the notes. A kept result says which one it was counted under; when the folder's differs,
+ * the result is from before a change.
+ */
+export function playSignature(root, game) {
+  return shortHash(walk(root).filter((f) => !f.rel.startsWith(`${RUNS}/`) && !game.docs.includes(f.rel)).map((f) => `${f.rel}:${f.size}:${f.mtime}`).join("\n"));
+}
+
 export function readJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));

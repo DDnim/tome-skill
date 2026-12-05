@@ -1,0 +1,7 @@
+{
+  "student":   { "name": "Hungry Student", "hp": 28, "art": "student", "plan": [{ "attack": 7 }, { "attack": 9 }, { "block": 6 }] },
+  "critic":    { "name": "Food Critic", "hp": 40, "art": "critic", "plan": [{ "attack": 6, "times": 2 }, { "tire": 2 }, { "attack": 14 }] },
+  "crowd":     { "name": "Rush Crowd", "hp": 22, "art": "crowd", "plan": [{ "attack": 5 }, { "attack": 9 }] },
+  "inspector": { "name": "The Inspector", "hp": 76, "art": "inspector", "plan": [{ "block": 12 }, { "attack": 15 }, { "attack": 25 }] },
+  "queue":     { "name": "Midnight Queue", "hp": 88, "art": "queue", "plan": [{ "attack": 10 }, { "attack": 6, "times": 2 }, { "rage": 3 }, { "attack": 14 }] }
+}

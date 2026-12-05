@@ -9,6 +9,8 @@ const P = new URLSearchParams(location.search);
 export const ID = P.get("id") ?? "";
 export const BOARD = P.get("board") ?? "";
 export const MODE = P.get("mode") === "focus" ? "focus" : "canvas";
+/** A kept result that was counted before the game's last change. */
+export const STALE = P.get("stale") === "1";
 const FROM = P.get("from");
 
 // ---- words ----
@@ -20,6 +22,10 @@ const zh = {
   "Colours": "换色", "Double-click to play": "双击来玩", "This board could not be shown.": "这块板显示不出来。", "nothing here": "这里没有东西",
   "Speed": "速度", "row": "行", "column": "列", "frame": "帧", "Click the picture, then play with the keys.": "点一下画面，再用键盘玩。",
   "Palette": "调色板", "No tweaks: the rules export none.": "没有可调的数值：规则里没有声明。",
+  "Back to before the last thing you did": "回到上一步操作之前", "On past the next thing you did": "前进到下一步操作之后",
+  "No result here.": "这里没有结果。", "counted": "统计于", "Counted before the game's last change: count it again.": "这是游戏上一次改动之前统计的：请重新统计。", "Targets": "目标", "target": "目标", "what is measured": "量的是什么", "wanted": "想要", "now": "现在", "was": "之前", "runs": "局", "of the runs were won": "的局赢了", "Stage by stage": "一关一关看", "got there": "走到这里", "passed it": "通过", "ended here": "在这里结束", "after": "过关后", "How the runs ended": "这些局是怎么结束的", "What the runs had, and what it did to winning": "这些局带着什么，对胜率有什么影响", "runs with it": "带着它的局", "won with": "带着时胜率", "won without": "不带时胜率", "difference": "相差", "is quiet": "以内算正常", "Numbers of a run": "一局的数字", "middle": "中位", "middle half": "中间一半", "least to most": "最小到最大", "seconds": "秒数",
+  "Points of win rate: the runs that had it, less the runs that did not": "胜率差（百分点）：带着它的那些局，减去没带的那些局",
+  "Under a picture: points of win rate with it less without, who played, and the share of runs that had it.": "图下面：带它与不带它的胜率差（百分点）、谁玩的、多少局带了它。",
 };
 const ja = {
   "Play": "再生", "Pause": "一時停止", "Again": "やり直す", "Back a tick": "1 フレーム戻る", "On a tick": "1 フレーム進む", "Trail": "軌跡", "Boxes": "当たり判定",
@@ -28,6 +34,10 @@ const ja = {
   "Colours": "色替え", "Double-click to play": "ダブルクリックで遊ぶ", "This board could not be shown.": "このボードを表示できません。", "nothing here": "ここには何もありません",
   "Speed": "速度", "row": "行", "column": "列", "frame": "フレーム", "Click the picture, then play with the keys.": "画面をクリックしてからキーで遊ぶ。",
   "Palette": "パレット", "No tweaks: the rules export none.": "調整できる数値はありません（ルールが宣言していません）。",
+  "Back to before the last thing you did": "直前の操作の前へ戻る", "On past the next thing you did": "次の操作の後へ進む",
+  "No result here.": "ここに結果はありません。", "counted": "集計", "Counted before the game's last change: count it again.": "ゲームの最後の変更より前の集計です。もう一度集計してください。", "Targets": "目標", "target": "目標", "what is measured": "測るもの", "wanted": "ねらい", "now": "今", "was": "前回", "runs": "回", "of the runs were won": "のプレイで勝ち", "Stage by stage": "ステージごと", "got there": "到達", "passed it": "通過", "ended here": "ここで終了", "after": "通過後", "How the runs ended": "プレイの終わり方", "What the runs had, and what it did to winning": "プレイが持っていたものと、勝率への影響", "runs with it": "持っていたプレイ", "won with": "ありの勝率", "won without": "なしの勝率", "difference": "差", "is quiet": "以内は平常", "Numbers of a run": "1 プレイの数字", "middle": "中央値", "middle half": "中央の半分", "least to most": "最小〜最大", "seconds": "秒数",
+  "Points of win rate: the runs that had it, less the runs that did not": "勝率の差（ポイント）：それを持っていた回から、持っていなかった回を引いたもの",
+  "Under a picture: points of win rate with it less without, who played, and the share of runs that had it.": "絵の下：それがある時とない時の勝率の差（ポイント）、誰が遊んだか、それを持っていた回の割合。",
 };
 export const tables = { zh, ja };
 const language = P.get("lang") || navigator.language || "en";
@@ -187,6 +197,7 @@ async function start() {
   if (kind === "art" || kind === "palette") return (await import("/b/art.mjs")).art(ctx);
   if (kind === "tuning") return (await import("/b/play.mjs")).tuningBoard(ctx);
   if (kind === "table" || kind === "doc") return (await import("/b/table.mjs")).table(ctx);
+  if (kind === "sim") return (await import("/b/sim.mjs")).sim(ctx);
   throw new Error(`no board ${BOARD}`);
 }
 

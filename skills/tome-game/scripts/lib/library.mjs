@@ -248,11 +248,19 @@ export function ensureLibrary() {
   const note = path.join(root, "library.json");
   const seen = new Set(readJson(note)?.factory ?? []);
   const added = [];
+  const updated = [];
+  // The earlier versions of the starter modules, by the hash of their text: a library that
+  // still holds one of them unchanged takes the newer one. What the person changed stays.
+  const past = readJson(path.join(FACTORY, "engine", "past.json")) ?? {};
   for (const m of listEngine(path.join(FACTORY, "engine"))) {
     const key = `engine/${m.name}`;
+    const to = path.join(root, "engine", `${m.name}.js`);
+    if (isFile(to) && Array.isArray(past[m.name]) && past[m.name].includes(shortHash(fs.readFileSync(to, "utf8")))) {
+      fs.writeFileSync(to, m.text);
+      updated.push(`${key} v${m.version}`);
+    }
     if (seen.has(key)) continue;
     seen.add(key);
-    const to = path.join(root, "engine", `${m.name}.js`);
     if (isFile(to)) continue;
     fs.writeFileSync(to, m.text);
     added.push(key);
@@ -271,7 +279,7 @@ export function ensureLibrary() {
   }
   if (added.length || !isFile(note)) fs.writeFileSync(note, JSON.stringify({ note: "What the tome-game skill has put here once (it does not put it again, or overwrite it).", factory: [...seen].sort() }, null, 2) + "\n");
   if (!isFile(path.join(root, "README.md"))) fs.writeFileSync(path.join(root, "README.md"), README);
-  return { root, added };
+  return { root, added, updated };
 }
 
 /** What the factory has that differs from the library's: ["engine/body", …] (the library's may be the person's change). */

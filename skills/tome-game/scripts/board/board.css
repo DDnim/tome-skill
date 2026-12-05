@@ -125,3 +125,46 @@ pre.json { font: 12px/1.6 var(--mono); white-space: pre-wrap; margin: 0; }
 .doc .li { padding-left: 18px; position: relative; }
 .doc .li::before { content: "•"; position: absolute; left: 6px; color: var(--dim); }
 .doc code { font: 12px var(--mono); background: var(--wash); padding: 0 4px; border-radius: 3px; }
+
+/* -- what was counted -- */
+.sim .stale { display: inline-block; margin: -4px 0 10px; padding: 3px 9px; border-radius: 4px; background: var(--pin-wash); color: var(--pin-text); font-size: 12px; }
+.sim .headline { display: flex; align-items: center; gap: 16px; margin: 4px 0 6px; padding: 6px 4px; }
+.sim .headline .big { font: 700 40px/1 var(--mono); letter-spacing: -1px; }
+.sim .headline .what { flex: 1; font-size: 13px; }
+.sim .headline .bar { margin-top: 6px; height: 10px; }
+.sim .small { font-size: 11px; }
+.sim .mono { font: 12px var(--mono); }
+.sim table.wide { width: 100%; }
+.sim td.barcell { width: 38%; min-width: 150px; vertical-align: middle; }
+.sim td.loud { font-weight: 700; color: var(--pin-text); }
+.sim .bar { position: relative; height: 8px; border-radius: 4px; background: var(--wash); overflow: hidden; }
+.sim .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--dim); border-radius: 4px; }
+.sim .bar.ok .fill { background: var(--new); }
+.sim .bar.off .fill { background: #d9584b; }
+.sim .bar .band { position: absolute; top: 0; bottom: 0; background: rgba(63, 181, 122, 0.28); }
+.sim .bar .was { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); opacity: 0.75; }
+.sim .bar.mid .band { background: rgba(127, 127, 127, 0.22); }
+.sim .bar.mid .fill { border-radius: 0; }
+.sim .bar.mid .fill.pos { background: var(--pin); }
+.sim .bar.mid .fill.neg { background: #6f8fd6; }
+.sim .bar.mid .zero { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--dim); }
+.sim .verdict { display: inline-block; margin-top: 3px; padding: 0 6px; border-radius: 3px; font-size: 11px; line-height: 16px; white-space: nowrap; }
+.sim .verdict.ok { background: rgba(63, 181, 122, 0.2); color: var(--new); }
+.sim .verdict.off { background: rgba(217, 88, 75, 0.18); color: #d9584b; }
+.sim table.targets td.mark { font-weight: 700; }
+.sim table.targets tr.ok td.mark, .sim table.targets tr.ok td.now { color: var(--new); }
+.sim table.targets tr.off td.mark, .sim table.targets tr.off td.now { color: #d9584b; font-weight: 700; }
+
+/* a table's rows as the game draws them */
+.faces { display: flex; flex-wrap: wrap; gap: 14px 12px; margin-bottom: 8px; }
+.face { margin: 0; position: relative; }
+.face canvas { display: block; image-rendering: pixelated; border-radius: 3px; }
+.face figcaption { font: 11px var(--mono); margin-top: 4px; line-height: 1.45; }
+.face .said { color: var(--dim); white-space: nowrap; }
+.face .said .up { color: var(--new); font-weight: 700; }
+.face .said .down { color: #d9584b; font-weight: 700; }
+.face .said.old { opacity: 0.5; }
+.face .bad { color: #d9584b; font: 11px var(--mono); max-width: 200px; }
+.face.pickable.hot { outline: 2px solid var(--pin); outline-offset: 3px; border-radius: 4px; }
+.faces-note { color: var(--dim); font-size: 11.5px; margin: 0 0 16px; }
+.faces-note .old { color: var(--pin-text); }

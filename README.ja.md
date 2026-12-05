@@ -289,6 +289,10 @@ node skills/tome-game/scripts/game.mjs check games/sprout         # game.json、
 node skills/tome-game/scripts/game.mjs shot games/sprout --replay run.json --tick 120 --boxes   # その瞬間の PNG（ブラウザーなし）
 node skills/tome-game/scripts/game.mjs sim games/sprout --bot runner --seeds 200   # bot が 200 回プレイ：何回クリアしたか、何秒かかったか、残りはどう終わったか
 node skills/tome-game/scripts/game.mjs sim games/sprout --targets # game.json の目標を測る。外れていれば終了コード 1
+node skills/tome-game/scripts/game.mjs new games/stall --from deckbuilder   # カードで戦うゲーム：クリックで遊ぶ
+node skills/tome-game/scripts/game.mjs sim games/stall --bot greedy --seeds 1000 --keep   # …結果をゲームのフォルダー（runs/）に残す。ページではボードになる
+node skills/tome-game/scripts/game.mjs shot games/stall data/cards.json   # そのファイルの各行をゲームの描き方で：全カードの顔を 1 枚の PNG に
+node skills/tome-game/scripts/game.mjs font games/stall           # ゲームのフォントファイル：ファイルで使っている文字すべて、どの文字でも
 node skills/tome-game/scripts/game.mjs engine list                # ライブラリのエンジンモジュール。engine status | pull | promote <フォルダー>
 node skills/tome-game/scripts/game.mjs template save games/sprout --as my-platformer   # ゲームを自分のテンプレートとして残す
 node skills/tome-game/scripts/game.mjs comments --wait            # コメントが送られるまで待ち、出力して終了
@@ -305,8 +309,12 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 - **ゲームのコードは 2 つ目のポートで動きます**（4831、使用中なら次）：別オリジンで、ページにもこのサーバーの呼び出しにも届きません。配信するのは開いたゲームの、そのフォルダーのファイルだけです。
 - **コンピューターごとに 1 プロセス**です。127.0.0.1 だけで待ち受け（4830、使用中なら空いている次のポート）、このコンピューター宛てのリクエストにだけ応えます。自分の記録は `~/.tome-game/` にあります（`$TOME_GAME_HOME` で場所を変えられます）：開いたゲーム、動いているプロセス（`servers/main.json`、`kind: "game"`）、コメントとそのリプレイ・画像、shot。
 - **まだ無いもの**：音、タッチ用のボタン（スマホは見てコメントするだけ）、マウスでのドット打ちやタイル編集、1 ファイルへの書き出し。ゲーム単体はフォルダーの `index.html` で、http 経由で動きます（モジュールを読み込むため）。
+- **数えて、残す**：ルールが 1 回の進み具合（`stages`）と持っていた物（`with`：取ったカード）を言うとき、`sim` は各段階の通過率と、カードごとの勝率への影響を出します。`--keep` で結果をゲームのフォルダーに書き、ページではボードになります：目標の幅、前回の数字、数えたあとにゲームが変わっていればその印。
+- **顔のある行**：ゲームの描画は、データの 1 行がどう見えるかを言えます（`faces`：手札に出るそのカード）。そのファイルのボードは各行をその絵で見せ、残した集計がその行について言ったことを下に添えます。1 枚を指せばそのカードへのコメントです。
+- **どの文字でも**：ゲームの文字は、ゲーム自身のフォントファイル（`art/font.hex`、高さ 16px、ラテン文字は幅 8、日中韓は幅 16）からピクセルで描きます。`font` が、skill に入っている GNU Unifont からゲームが使う文字だけを取り出して書きます。
+- **クリックも入力**：シーンはキーでも、ゲームがクリックできると言った物（カード、敵、ボタン）のクリックでも遊べます。クリックはキーと同じ入力（クリックした物の id）なので、リプレイも bot も同じ入力を出します。`<` と `>`（« »）で直前の操作の前へ、次の操作の後へ。
 - **テスト**：`cd apps/game && npm test`。
 
 ## ライセンス
 
-MIT。[LICENSE](LICENSE) を参照してください。
+MIT。[LICENSE](LICENSE) を参照してください。`skills/tome-game/scripts/font/` は GNU Unifont 16.0.04 をそのまま収めたもので、それ自身のライセンス（SIL Open Font License 1.1、およびフォント埋め込み例外つきの GNU GPL v2 以降）に従います。そこの `NOTICE.md` を見てください。ゲームの `art/font.hex` はそのフォントの一部で、SIL Open Font License です。

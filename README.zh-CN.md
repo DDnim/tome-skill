@@ -289,6 +289,10 @@ node skills/tome-game/scripts/game.mjs check games/sprout         # game.json、
 node skills/tome-game/scripts/game.mjs shot games/sprout --replay run.json --tick 120 --boxes   # 那一刻的 PNG，不开浏览器
 node skills/tome-game/scripts/game.mjs sim games/sprout --bot runner --seeds 200   # bot 玩 200 局：赢了几局、用了多久、其余怎么结束的
 node skills/tome-game/scripts/game.mjs sim games/sprout --targets # 量 game.json 里写的目标；有一条不达标时退出码是 1
+node skills/tome-game/scripts/game.mjs new games/stall --from deckbuilder   # 卡牌战斗的游戏：用鼠标点着玩
+node skills/tome-game/scripts/game.mjs sim games/stall --bot greedy --seeds 1000 --keep   # ……并把结果留在游戏文件夹里（runs/），页面上是一块板
+node skills/tome-game/scripts/game.mjs shot games/stall data/cards.json   # 这个文件的每一行按游戏自己的画法画出来：所有牌面在一张 PNG 里
+node skills/tome-game/scripts/game.mjs font games/stall           # 游戏的字形文件：它的文件里用到的每个字，什么文字都行
 node skills/tome-game/scripts/game.mjs engine list                # 你库里的引擎模块；engine status | pull | promote <文件夹>
 node skills/tome-game/scripts/game.mjs template save games/sprout --as my-platformer   # 把一个游戏存成自己的模板
 node skills/tome-game/scripts/game.mjs comments --wait            # 等人在页面上发评论，打印后结束
@@ -305,8 +309,12 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 - 游戏的代码在第二个端口上跑（4831，被占就往上找）：是另一个来源，碰不到页面，也调不了这个服务的接口。只提供打开过的游戏、且只是它自己文件夹里的文件。
 - 一台机器一个进程。只听 127.0.0.1（默认 4830，被占就往上找），只接受发给这台机器的请求。自己的记录在 `~/.tome-game/`（`$TOME_GAME_HOME` 可以换地方）：打开过的游戏、在跑的进程（`servers/main.json`，`kind: "game"`）、评论和它们的回放・画面、出的图。
 - 现在还没有：声音、触屏按键（手机只能看和评论）、用鼠标画像素或摆格子、导出成单个文件。游戏单独跑是文件夹里的 `index.html`，要经 http 打开（它加载模块）。
+- 统计并留下来：规则说了一局走到哪（`stages`）、带了什么（`with`：拿到的牌）时，`sim` 会给出每一段的通过率，以及每张牌对胜率的影响。`--keep` 把结果写进游戏文件夹，页面上是一块板：目标区间、上一次的数字，游戏在统计之后改过的话会标出来。
+- 有牌面的行：游戏的画面代码可以说明数据的一行长什么样（`faces`：手牌里看到的那张牌）。这个文件的板子就先把每一行画成牌面，下面带着留下来的统计对它的说法；点一张牌就是评论这张牌。
+- 什么文字都能写：游戏里的字是用它自己的字形文件（`art/font.hex`，16 像素高，拉丁字母宽 8、中日韩宽 16）一个像素一个像素画的。`font` 从 skill 自带的 GNU Unifont 里取出游戏用到的字写成这个文件。
+- 一个场景可以用键盘玩，也可以点游戏说了能点的东西（一张牌、一个敌人、一个按钮）：点击和按键一样是输入（被点的东西的 id），所以回放和 bot 给出的是同样的输入。`<` 和 `>`（« »）回到上一步操作之前、前进到下一步之后。
 - 测试：`cd apps/game && npm test`。
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](LICENSE)。`skills/tome-game/scripts/font/` 里是原样的 GNU Unifont 16.0.04，按它自己的许可（SIL Open Font License 1.1，以及带字体嵌入例外的 GNU GPL v2 或更高版本），见那里的 `NOTICE.md`。游戏里的 `art/font.hex` 是这套字体的一部分，按 SIL Open Font License。

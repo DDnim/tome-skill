@@ -1,0 +1,9 @@
+{
+  "hp": 40,
+  "energy": 3,
+  "hand": 5,
+  "rest": 6,
+  "foe.hp": 1,
+  "foe.hit": 1,
+  "tired": 0.25
+}

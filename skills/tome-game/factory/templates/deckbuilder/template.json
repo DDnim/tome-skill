@@ -1,0 +1,5 @@
+{
+  "name": "deckbuilder",
+  "title": "Deckbuilder",
+  "about": "A run of card fights: a deck drawn hand by hand, energy to play cards, enemies that show what they will do, a card to take after each fight. Cards and enemies are rows of data with their faces drawn from them; a bot plays hundreds of runs to say how hard each fight is and what each card is worth."
+}

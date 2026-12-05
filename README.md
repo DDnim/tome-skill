@@ -294,6 +294,10 @@ node skills/tome-game/scripts/game.mjs check games/sprout         # game.json, t
 node skills/tome-game/scripts/game.mjs shot games/sprout --replay run.json --tick 120 --boxes   # a PNG of that moment, without a browser
 node skills/tome-game/scripts/game.mjs sim games/sprout --bot runner --seeds 200   # a bot plays 200 runs: how many it won, how long, how the rest ended
 node skills/tome-game/scripts/game.mjs sim games/sprout --targets # measures the targets game.json names; exits 1 when one does not hold
+node skills/tome-game/scripts/game.mjs new games/stall --from deckbuilder   # a game of card fights: played by clicking
+node skills/tome-game/scripts/game.mjs sim games/stall --bot greedy --seeds 1000 --keep   # … and kept in the game's folder (runs/), where the page shows it as a board
+node skills/tome-game/scripts/game.mjs shot games/stall data/cards.json   # the file's rows as the game draws them: every card's face in one PNG
+node skills/tome-game/scripts/game.mjs font games/stall           # the game's font file: the glyphs of every character its files use, any script
 node skills/tome-game/scripts/game.mjs engine list                # your library's engine modules; engine status | pull | promote <folder>
 node skills/tome-game/scripts/game.mjs template save games/sprout --as my-platformer   # keep a game as a template of your own
 node skills/tome-game/scripts/game.mjs comments --wait            # waits until you send comments, prints them and ends
@@ -301,10 +305,13 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 ```
 
 - **The canvas**: the game's boards in rows: the scenes, the levels as written, the art, and the numbers, tables and notes. Drag or scroll to move, pinch or ⌘ + scroll to zoom, F fits everything. Double-click a board to work on it alone (Esc back).
-- **A scene**: play it with the keys. Enter pauses, `,` and `.` step a tick, the bar under the picture drags back to any moment, `[` `]` slow it down, R starts again. The path of the run is drawn (T), every thing's box on demand (B).
+- **A scene**: play it with the keys, or by clicking what the game says can be clicked (a card, an enemy, a button): a click is an input like a key, the id of the thing clicked, so a replay and a bot give the same. `<` and `>` (« ») go to before the last thing you did and past the next. Enter pauses, `,` and `.` step a tick, the bar under the picture drags back to any moment, `[` `]` slow it down, R starts again. The path of the run is drawn (T), every thing's box on demand (B).
 - **The numbers**: the rules declare what a slider moves (`tweaks`). Move one and the same keys are played again under the new number at once, the path before in white beside the new one, with what the numbers mean in the game's own terms (a jump's height in tiles). The value is written to `data/tuning.json`: the one file the page writes.
 - **The agent writes the files** and the open page follows: the boards whose files changed are drawn again, outlined in green, and a scene being played goes on from the same keys.
 - **Comments**: press Comment (or C), then click a thing in a scene, a tile of a level, a pixel of a frame, a slider, a row of a table or a line of a note, or drag over an area, and write. The agent gets what it is and where it is written (`levels/1-1.txt:19:22`), the numbers you moved, the keys you pressed up to that moment as a replay, and a picture of the moment; it plays the replay again after its change.
+- **Counted, and kept**: when the rules say how far a run got (`stages`) and what it had (`with`: the cards it took), `sim` says the share that passed each stage and what each card did to winning. `--keep` writes the result into the game's folder; the page shows it as a board, with the targets' bands, what the numbers were the time before, and a mark when the game changed after it was counted.
+- **Rows with a face**: a game's picture may say how a row of data looks (`faces`: a card as the hand shows it). The file's board then shows the rows as those pictures, each with what the kept runs said of it; point at one to comment on that card.
+- **Text in any script**: a game's text is drawn in pixels from a font file of its own (`art/font.hex`, 16 px, Latin 8 wide, Chinese, Japanese and Korean 16). `font` writes it from the characters the game uses, out of GNU Unifont, which the skill carries.
 - **Without a screen**: the rules and the picture are pure (no clock, no dice of their own, no browser), so `shot` draws any moment into a PNG, pixel for pixel what the page shows, and `sim` plays a replay or hundreds of bot runs in a second. `targets` in `game.json` say what should hold ("a slow-handed runner reaches the end nine times in ten").
 - **Your own engine**: the engine is not the skill's. It is a library of yours (`library` prints where; `~/tome-game-library` unless you choose): `engine/*.js`, each module with its side (`rules`, `draw`, `web`) and version, and `templates/`. The skill puts a starter set there once and never overwrites it. A game copies the modules it uses; `engine promote` takes what a game changed or added back to the library, `engine pull` brings a game up to date, `template save` keeps a game as a template with its `RECIPE.md`.
 - **A game's code runs on a second port** (4831, or the next free one): another origin, with no access to the page or to this server's calls. Only opened games are served, and only files of their own folder.
@@ -314,4 +321,4 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). `skills/tome-game/scripts/font/` holds GNU Unifont 16.0.04 unaltered, under its own licences (SIL Open Font License 1.1, and GNU GPL v2 or later with the font embedding exception): see the `NOTICE.md` there. A game's `art/font.hex` is a part of that font, under the SIL Open Font License.

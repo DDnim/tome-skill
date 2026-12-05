@@ -18,7 +18,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkGame } from "./lib/check.mjs";
-import { atomicWrite, INDEX, inside, isDir, isFile, readGame, readJson, relParts, shortHash, walk } from "./lib/folder.mjs";
+import { atomicWrite, INDEX, inside, isDir, isFile, playSignature, readGame, readJson, relParts, runFiles, RUNS, shortHash, walk } from "./lib/folder.mjs";
 import * as library from "./lib/library.mjs";
 import { pngSize } from "./lib/png.mjs";
 import { boardsOf } from "./lib/run.mjs";
@@ -40,7 +40,7 @@ const PAGE = path.join(here, "page");
 const BOARD = path.join(here, "board");
 const LIB = path.join(here, "lib");
 /** The modules of lib/ a board also runs. */
-const SHARED = ["formats.mjs", "run.mjs"];
+const SHARED = ["formats.mjs", "run.mjs", "tally.mjs"];
 const homeDir = library.homeDir;
 
 class Fail extends Error {
@@ -116,7 +116,7 @@ export class Games {
   read(id) {
     const d = this.get(id);
     const { game, problems } = readGame(d.root);
-    const layout = boardsOf(game);
+    const layout = boardsOf(game, { runs: runFiles(d.root) });
     const tuneReal = inside(d.root, game.tuning);
     const tuneBytes = tuneReal ? fs.readFileSync(tuneReal) : null;
     const tuning = {};
@@ -129,12 +129,22 @@ export class Games {
     for (const [k, v] of Object.entries(parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {})) if (num(v)) tuning[k] = v;
     // What a board shows changes with the files it reads: each board has a revision of its own,
     // and the page draws again only the boards whose files changed.
+    // The kept results of runs (`runs/`) are what their own boards show: no other board reads them.
     const files = walk(d.root).filter((f) => f.rel !== game.tuning);
-    const sig = (keep) => shortHash(files.filter((f) => keep(f.rel)).map((f) => `${f.rel}:${f.size}:${f.mtime}`).join("\n"));
+    const counted = (rel) => rel.startsWith(`${RUNS}/`);
+    const sigOf = (list) => shortHash(list.map((f) => `${f.rel}:${f.size}:${f.mtime}`).join("\n"));
+    const sig = (keep) => sigOf(files.filter((f) => !counted(f.rel) && keep(f.rel)));
+    const under = playSignature(d.root, game);
+    /** Whether a kept result was counted before the game's last change. */
+    const stale = (b) => b.kind === "sim" && (readJson(path.join(d.root, b.file))?.counted_under ?? under) !== under;
     const js = (rel) => /\.m?js$/.test(rel) || rel === INDEX;
-    const art = (rel) => rel === game.palette || game.art.includes(rel);
+    const art = (rel) => rel === game.palette || rel === game.font || game.art.includes(rel);
     const revOf = (b) =>
-      ["doc", "table", "palette"].includes(b.kind)
+      b.kind === "sim"
+        ? shortHash(`${sigOf(files.filter((f) => f.rel === b.file))}${stale(b) ? " stale" : ""}`)
+        : b.kind === "table"
+        ? shortHash(`${sig((rel) => rel === b.file || js(rel) || art(rel))} ${sigOf(files.filter((f) => counted(f.rel)))} ${layout.boards.filter((x) => stale(x)).map((x) => x.file).join(",")}`)
+        : ["doc", "palette"].includes(b.kind)
         ? sig((rel) => rel === b.file)
         : b.kind === "art"
           ? sig((rel) => rel === b.file || rel === game.palette)
@@ -143,14 +153,14 @@ export class Games {
             : b.kind === "level"
               ? sig((rel) => js(rel) || art(rel) || rel === b.file || game.data.includes(rel))
               : sig((rel) => !game.docs.includes(rel));
-    const code = sig(() => true);
+    const code = sigOf(files);
     const tune = tuneBytes ? shortHash(tuneBytes) : "-";
     return {
       id: d.id,
       root: d.root,
       title: game.title,
       game: { size: game.size, scale: game.scale, tick: game.tick, tile: game.tile, tuning: game.tuning, scenes: game.scenes.map((s) => ({ name: s.name, title: s.title, level: s.level })) },
-      boards: layout.boards.map((b) => ({ ...b, rev: revOf(b), exists: !b.file || b.kind === "tuning" || inside(d.root, b.file) !== null })),
+      boards: layout.boards.map((b) => ({ ...b, rev: revOf(b), exists: !b.file || b.kind === "tuning" || inside(d.root, b.file) !== null, ...(stale(b) ? { stale: true } : {}) })),
       notes: layout.notes,
       tuning,
       problems: problems.length,
@@ -769,6 +779,8 @@ game.mjs shot FOLDER [--scene S]        draw a scene into a PNG without a browse
            --whole | --boxes | --scale N   the whole level at once; every thing's box drawn; screen pixels a pixel
            -o FOLDER                    where the PNGs go (shot) and the bots' replays (sim); otherwise among the skill's notes
 game.mjs shot FOLDER FILE.sprite        a sprite sheet's frames side by side (--frame NAME: one), as a PNG
+game.mjs shot FOLDER FILE.json          a data file's rows as the game draws them (a card's face; --row KEY: one), as a PNG
+game.mjs font FOLDER                    write the game's font file (art/font.hex): the glyphs of every character its files use
 game.mjs sim FOLDER --replay FILE       play a replay without a screen: what happened at which tick (--until N: its first N ticks)
 game.mjs sim FOLDER --bot NAME          bots/NAME.js plays the scene once a seed: how many it won, how long, how the rest ended
            --seeds N --opt KEY=VALUE --limit TICKS
@@ -791,7 +803,7 @@ game.mjs comment-resolve ID             close a comment; --reopen opens it again
 --port N      the first port to try (default ${DEFAULT_PORT}; the games' files are served at the next free one)
 `;
 
-const VALUES = ["from", "title", "board", "scene", "replay", "tick", "scale", "frame", "until", "bot", "seeds", "limit", "as", "about", "side", "out"];
+const VALUES = ["from", "title", "board", "scene", "replay", "tick", "scale", "frame", "row", "until", "bot", "seeds", "limit", "as", "about", "side", "out"];
 
 async function main(argv) {
   const [command, ...rest] = argv;
@@ -810,7 +822,7 @@ async function main(argv) {
     };
     if (a === "-o") opt.out = value(a);
     else if (!a.startsWith("--") || a === "-") words.push(a);
-    else if (["--all", "--off", "--wait", "--resolve", "--reopen", "--whole", "--boxes", "--targets", "--force", "--replace"].includes(a)) flags.add(a.slice(2));
+    else if (["--all", "--off", "--wait", "--resolve", "--reopen", "--whole", "--boxes", "--targets", "--force", "--replace", "--keep"].includes(a)) flags.add(a.slice(2));
     else if (a === "--port") {
       const v = value(a);
       if (!/^\d+$/.test(v)) fail("--port is a number");
@@ -887,6 +899,7 @@ async function main(argv) {
       const root = folder("shot");
       const sim = await import("./lib/sim.mjs");
       const scale = whole("scale", 1);
+      if (words[1] && /\.json$/.test(words[1])) return print(await sim.shotFaces(root, words[1], { dir: kept("shots", root), row: opt.row ?? null, ...(scale ? { scale } : {}) }));
       if (words[1]) return print(sim.shotSheet(root, words[1], { dir: kept("shots", root), frame: opt.frame ?? null, ...(scale ? { scale } : {}) }));
       const ticks = opt.tick === undefined ? null : opt.tick.split(",").map((v) => (/^\d+$/.test(v.trim()) ? Number(v) : fail("--tick is a whole number, or several with commas")));
       return print(await sim.shotScene(root, { scene: opt.scene ?? null, replay: opt.replay ? path.resolve(opt.replay) : null, ticks, whole: flags.has("whole"), boxes: flags.has("boxes"), scale, dir: kept("shots", root), set: pairs.set }));
@@ -895,18 +908,23 @@ async function main(argv) {
       const root = folder("sim");
       const sim = await import("./lib/sim.mjs");
       if (flags.has("targets")) {
-        const r = await sim.simTargets(root, { set: pairs.set, out: kept("sims", root) });
+        const r = await sim.simTargets(root, { set: pairs.set, out: kept("sims", root), keep: flags.has("keep") });
         print(r);
         process.exit(r.ok ? 0 : 1);
       }
       if (opt.replay) return print(await sim.simReplay(root, path.resolve(opt.replay), { until: whole("until"), scene: opt.scene ?? null, set: pairs.set }));
-      if (opt.bot) return print(await sim.simBot(root, { bot: opt.bot, scene: opt.scene ?? null, seeds: whole("seeds", 1) ?? 100, opts: pairs.opt, limit: whole("limit", 1), set: pairs.set, out: kept("sims", root) }));
+      if (opt.bot) return print(await sim.simBot(root, { bot: opt.bot, scene: opt.scene ?? null, seeds: whole("seeds", 1) ?? 100, opts: pairs.opt, limit: whole("limit", 1), set: pairs.set, out: kept("sims", root), keep: flags.has("keep") }));
       fail("sim needs --replay FILE, --bot NAME or --targets");
+    }
+    if (command === "font") {
+      const root = folder("font");
+      const { writeFont } = await import("./lib/font.mjs");
+      return print(writeFont(root, readGame(root).game));
     }
     if (command === "library") {
       if (words.length) library.setLibrary(words[0]);
       const lib = library.ensureLibrary();
-      return print({ library: lib.root, added: lib.added, engine: library.listEngine(path.join(lib.root, "engine")).map((m) => m.name), templates: library.listTemplates(lib.root).map((t) => t.name), factory_differs: library.factoryDiffers(lib.root) });
+      return print({ library: lib.root, added: lib.added, ...(lib.updated.length ? { updated: lib.updated } : {}), engine: library.listEngine(path.join(lib.root, "engine")).map((m) => m.name), templates: library.listTemplates(lib.root).map((t) => t.name), factory_differs: library.factoryDiffers(lib.root) });
     }
     if (command === "template") {
       const lib = library.ensureLibrary();

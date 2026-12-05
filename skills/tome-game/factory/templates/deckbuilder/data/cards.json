@@ -1,0 +1,14 @@
+{
+  "chop":   { "name": "Chop", "type": "attack", "cost": 1, "deal": 6, "art": "knife", "start": 4 },
+  "lid":    { "name": "Pot Lid", "type": "skill", "cost": 1, "block": 5, "art": "lid", "start": 4 },
+  "sear":   { "name": "Sear", "type": "attack", "cost": 2, "deal": 12, "art": "pan", "start": 1 },
+  "taste":  { "name": "Quick Taste", "type": "skill", "cost": 0, "draw": 2, "art": "spoon", "start": 1 },
+  "flurry": { "name": "Knife Work", "type": "attack", "cost": 1, "deal": 3, "times": 3, "art": "knives", "pool": "common" },
+  "stock":  { "name": "Slow Stock", "type": "skill", "cost": 1, "block": 8, "draw": 1, "art": "pot", "pool": "common" },
+  "chili":  { "name": "Chili Oil", "type": "skill", "cost": 1, "heat": 2, "art": "chili", "pool": "common" },
+  "flambe": { "name": "Flambe", "type": "attack", "cost": 1, "deal": 7, "heat": 1, "art": "flame", "pool": "common" },
+  "smoke":  { "name": "Smoke Out", "type": "skill", "cost": 1, "block": 4, "tire": 2, "art": "smoke", "pool": "common" },
+  "tea":    { "name": "Strong Tea", "type": "skill", "cost": 0, "energy": 1, "exhaust": true, "art": "tea", "pool": "rare" },
+  "wok":    { "name": "Wok Hei", "type": "power", "cost": 1, "each": "attack", "heat": 1, "limit": 3, "art": "wok", "pool": "rare" },
+  "feast":  { "name": "Late Feast", "type": "attack", "cost": 3, "deal": 22, "art": "feast", "pool": "rare" }
+}

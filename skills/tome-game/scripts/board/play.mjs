@@ -141,8 +141,10 @@ export async function play({ root, game, load, arg }) {
         <div class="row">
           <button class="toggle" title="Enter"></button>
           <button class="again" title="R">↺ ${esc(t("Again"))}</button>
+          <button class="back-act" title="${esc(t("Back to before the last thing you did"))} (&lt;)">«</button>
           <button class="back" title="${esc(t("Back a tick"))} (,)">‹</button>
           <button class="fwd" title="${esc(t("On a tick"))} (.)">›</button>
+          <button class="fwd-act" title="${esc(t("On past the next thing you did"))} (&gt;)">»</button>
           <input class="time" type="range" min="0" max="0" step="1" value="0" aria-label="${esc(t("tick"))}">
           <span class="where"></span>
         </div>
@@ -171,7 +173,7 @@ export async function play({ root, game, load, arg }) {
   const $ = (sel) => root.querySelector(sel);
 
   /** What the board holds besides the run. */
-  const ui = { k: game.scale, playing: false, taking: false, speed: 1, trail: focus, boxes: false, before: [], view: [0, 0], hot: null, spot: null, drag: null, dirty: true, started: false, failed: null };
+  const ui = { k: game.scale, playing: false, taking: false, speed: 1, trail: focus, boxes: false, before: [], view: [0, 0], hot: null, spot: null, drag: null, dirty: true, started: false, failed: null, tap: null, hover: null };
   const SPEEDS = [1, 0.5, 0.25];
   const down = new Set();
 
@@ -260,7 +262,7 @@ export async function play({ root, game, load, arg }) {
     }
     const list = thingsNow();
     ui.view = guard(() => g.picture.view?.(run.state, world, game.size)) ?? [0, 0];
-    guard(() => g.picture.draw(frame, run.state, world, art, ui.view, {}));
+    guard(() => g.picture.draw(frame, run.state, world, art, ui.view, ui.hover ? { hover: ui.hover } : {}));
     pctx.putImageData(image, 0, 0);
     const scale = over.width / W;
     octx.setTransform(1, 0, 0, 1, 0, 0);
@@ -357,9 +359,27 @@ export async function play({ root, game, load, arg }) {
     for (const [name, codes] of keyNames) if (codes.some((c) => down.has(c))) out[name] = true;
     return out;
   };
+  /** What is held, and for this one tick the thing that was clicked (`tap`: its id). */
+  const inputNow = () => {
+    const input = held();
+    if (ui.tap) input.tap = ui.tap;
+    ui.tap = null;
+    return input;
+  };
   function stepOnce() {
     if (run.tick < run.inputs.length && !ui.taking) run.next();
-    else run.step(held());
+    else run.step(inputNow());
+  }
+  // The ticks where what the player did changed (a key pressed, a thing clicked): going back
+  // and on by these is going by what was done, whatever time passed between.
+  const acted = (i) => i < run.inputs.length && run.inputs[i] !== "" && (i === 0 || run.inputs[i] !== run.inputs[i - 1]);
+  function seekAct(dir) {
+    if (dir < 0) {
+      for (let i = Math.min(run.tick, run.inputs.length) - 1; i >= 0; i--) if (acted(i)) return seek(i);
+      return seek(0);
+    }
+    for (let i = run.tick; i < run.inputs.length; i++) if (acted(i)) return seek(i + 1);
+    return seek(run.inputs.length);
   }
   function setPlaying(on) {
     if (ui.playing === on) return;
@@ -425,7 +445,7 @@ export async function play({ root, game, load, arg }) {
         }
         return;
       }
-      const act = { Enter: () => setPlaying(!ui.playing), KeyP: () => setPlaying(!ui.playing), Comma: () => seek(run.tick - 1), Period: () => stepKey(), KeyR: again, KeyT: () => (ui.trail = !ui.trail), KeyB: () => (ui.boxes = !ui.boxes), BracketLeft: () => speed(1), BracketRight: () => speed(-1) }[e.code];
+      const act = { Enter: () => setPlaying(!ui.playing), KeyP: () => setPlaying(!ui.playing), Comma: () => (e.shiftKey ? seekAct(-1) : seek(run.tick - 1)), Period: () => (e.shiftKey ? seekAct(1) : stepKey()), KeyR: again, KeyT: () => (ui.trail = !ui.trail), KeyB: () => (ui.boxes = !ui.boxes), BracketLeft: () => speed(1), BracketRight: () => speed(-1) }[e.code];
       if (!act) return;
       e.preventDefault();
       act();
@@ -438,7 +458,7 @@ export async function play({ root, game, load, arg }) {
     });
     const stepKey = () => {
       setPlaying(false);
-      guard(() => (run.tick < run.inputs.length ? run.next() : run.step(held())));
+      guard(() => (run.tick < run.inputs.length ? run.next() : run.step(inputNow())));
       tellSession();
     };
     const speed = (by) => (ui.speed = SPEEDS[clamp(SPEEDS.indexOf(ui.speed) + by, 0, SPEEDS.length - 1)]);
@@ -446,6 +466,8 @@ export async function play({ root, game, load, arg }) {
     $(".again").addEventListener("click", again);
     $(".back").addEventListener("click", () => seek(run.tick - 1));
     $(".fwd").addEventListener("click", stepKey);
+    $(".back-act").addEventListener("click", () => seekAct(-1));
+    $(".fwd-act").addEventListener("click", () => seekAct(1));
     $(".time").addEventListener("input", (e) => seek(Number(e.target.value)));
     $(".speed").addEventListener("click", () => {
       ui.speed = SPEEDS[(SPEEDS.indexOf(ui.speed) + 1) % SPEEDS.length];
@@ -463,6 +485,34 @@ export async function play({ root, game, load, arg }) {
     screen.addEventListener("pointerdown", () => {
       window.focus();
       screen.focus();
+    });
+    // A click on a thing the rules say can be clicked (`tap: true`) is an input for one tick:
+    // {tap: its id}. Of things one over another, the one drawn last (the last in the list) takes it.
+    const tappable = (e) => {
+      const [x, y] = worldAt(e);
+      return thingsNow().filter((th) => th.tap && inBox(th.box, x, y)).pop() ?? null;
+    };
+    screen.addEventListener("pointermove", (e) => {
+      if (host.picking) return;
+      const id = tappable(e)?.id ?? null;
+      if (id === ui.hover) return;
+      ui.hover = id;
+      screen.style.cursor = id ? "pointer" : "";
+      ui.dirty = true;
+    });
+    screen.addEventListener("pointerleave", () => {
+      if (!ui.hover) return;
+      ui.hover = null;
+      ui.dirty = true;
+    });
+    screen.addEventListener("pointerdown", (e) => {
+      if (host.picking || e.button !== 0 || ui.failed) return;
+      const th = tappable(e);
+      if (!th) return;
+      e.preventDefault();
+      ui.tap = th.id;
+      if (!ui.playing) setPlaying(true);
+      ui.taking = true;
     });
   }
   // A key the game or the bar under it uses is not the page's.
@@ -563,8 +613,11 @@ export async function play({ root, game, load, arg }) {
   });
   host.on("pick", () => {
     screen.classList.toggle("picking", host.picking);
-    if (host.picking) setPlaying(false);
-    else ui.hot = ui.drag = null;
+    if (host.picking) {
+      setPlaying(false);
+      ui.hover = null;
+      screen.style.cursor = "";
+    } else ui.hot = ui.drag = null;
     ui.dirty = true;
   });
   // The place of the comment being written stays marked until it is sent or dropped.
