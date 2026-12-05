@@ -293,6 +293,10 @@ test("the table: its header, its rows, a total row, a key column; each column's 
   assert.deepEqual([p[4].textNumbers, p[1].dateKinds, p[6].errors, p[7].blank], [1, 2, 1, 1]);
   const s = csv("note\n\nid,qty\n1,5\n2,6\n").sheets[0];
   assert.deepEqual([tableOf(s).header, tableOf(s).first, tableOf(s).key], [2, 3, 0]);
+  // A row of averages under the rows is theirs too, as a total is.
+  const avg = readBook(xlsx([{ name: "S", data: rows([["k", "v", "share"], ["a", 1, "=B2/4|0.25"], ["b", 3, "=B3/4|0.75"], ["Average", "=AVERAGE(B2:B3)|2", "=AVERAGE(C2:C3)|0.5"]]) }]), "a.xlsx");
+  assert.equal(tableOf(avg.sheets[0]).total, 3);
+  assert.deepEqual(check(avg).filter((x) => x.kind === "formula-differs"), []);
 });
 
 test("check: each problem it finds, on the cells that have it", () => {

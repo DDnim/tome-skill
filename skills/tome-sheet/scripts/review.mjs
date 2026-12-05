@@ -7,7 +7,7 @@
 import { a1, cellAt, colIndex, colName, DATE_TEXT, ERROR_TEXT, numberInText, parseAddress, rangeText, shown } from "./book.mjs";
 import { mapRefs } from "./write.mjs";
 
-const TOTAL = /^(grand\s+)?(total|totals|sum|subtotal)s?:?$|^(合計|合计|总计|總計|小計|小计|総計|总和)$/i;
+const TOTAL = /^(grand\s+)?(total|totals|sum|subtotal|average|avg|mean)s?:?$|^(合計|合计|总计|總計|小計|小计|総計|总和|平均|平均值|平均値)$/i;
 const KEY_NAME = /(^|[\s_\-.])(id|no|no\.|code|key|number|num|sku)$|^(id|code|key|sku)[\s_\-]|番号|コード|编号|編號|编码|代码|ＩＤ/i;
 const LIMIT_CELLS = 500;
 
@@ -65,10 +65,10 @@ export function tableOf(sheet) {
     const row = [];
     for (let c = 0; c <= lastCol; c++) row.push(cellAt(sheet, last, c));
     const label = row.find((x) => x && x.t === "s");
-    // A sum of the rows right above it (its range ends at the row before).
+    // A sum (or an average, a count, the least or most) of the rows right above it: its range ends at the row before.
     const sums = row.some((x) => {
       if (!x?.f) return false;
-      for (const m of x.f.matchAll(/\b(?:SUM|SUBTOTAL|AGGREGATE)\s*\([^)]*?\$?[A-Za-z]{1,3}\$?(\d+):\$?[A-Za-z]{1,3}\$?(\d+)/gi)) if (Number(m[2]) === last && Number(m[1]) <= first + 1) return true;
+      for (const m of x.f.matchAll(/\b(?:SUM|SUBTOTAL|AGGREGATE|AVERAGE|COUNTA?|MIN|MAX|MEDIAN)\s*\([^)]*?\$?[A-Za-z]{1,3}\$?(\d+):\$?[A-Za-z]{1,3}\$?(\d+)/gi)) if (Number(m[2]) === last && Number(m[1]) <= first + 1) return true;
       return false;
     });
     if ((label && TOTAL.test(label.w.trim())) || (sums && !row.some((x) => x && x.t === "s" && x !== label))) {
