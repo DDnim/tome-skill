@@ -13,7 +13,7 @@ Agent Tome 的 skill。每个 skill 是 `skills/<名字>/`：`SKILL.md` 告诉 a
 | `tome-pipeline` | 流水线：一个文件夹里的几步（脚本、给 agent 的提示词、问人的问题），每步写明需要什么、产出什么；定时或手动跑，输入没变的步骤直接用上次的结果，失败或等人的那次运行能接着跑；页面上按状态给每一步上色，看每步的日志和产出；对一步写评论，agent 改好重跑并回复 |
 | `tome-etl` | 把 dbt 项目看成一张图：模型、来源、seed、snapshot 按谁读谁排开，点一个模型看它的 SQL、列、测试和最近的结果；还没写的模型是计划，画成虚线，由 agent 生成文件；检视会指出缺测试、缺主键测试、缺说明的模型；对模型或某一列评论，agent 改 SQL 和 YAML 并回复 |
 | `tome-streamlit` | 在浏览器里用 Streamlit 应用：照常操作，指着一个元素、它外面那一块或拖出一块区域评论；评论带着画出那部分的代码行，agent 改代码并回复，应用马上重跑 |
-| `tome-sheet` | 在浏览器里看表格（.csv・.tsv・.xlsx，只读）：数值按 Excel 的格式显示，公式带着文件里存的结果，图片在原来的位置，每列表头下面显示类型和空格；Check 列出数据的问题，Changes 显示打开以后 agent 改了什么；对格子、范围、列、行、图片或整个文件评论，agent 回答并改文件 |
+| `tome-sheet` | 在浏览器里看表格（.csv・.tsv・.xlsx）：数值按 Excel 的格式显示，公式带着文件里存的结果，图片在原来的位置，每列表头下面显示类型和空格；Check 列出数据的问题，Changes 显示打开以后 agent 改了什么；对格子、范围、列、行、图片或整个文件评论，agent 回答并改文件（值、公式、格式、行、列、sheet；.xlsx 的图表和图片都留着），或者新做一份 |
 | `tome-video` | 按段落看一个视频工程：每段的台词、配音和画面静帧；直接拖动画面里的元素（马上写进工程的位置文件），改台词后由 agent 重新生成配音，或者在画面上评论、agent 改代码并回复 |
 
 ## 安装
@@ -249,25 +249,29 @@ node skills/tome-video/scripts/video.mjs comments --wait          # 等你发来
 - 一个文件夹里可以有几部片子：`tome-video.json` 旁边的 `tome-video.<名字>.json` 单独当一个工程打开（`open path/to/tome-video.trial.json`）。
 - 页面自己做两件事：拖动元素，把 `{dx, dy, s}` 写进工程的位置文件，并重画出现这个元素的静帧；双击画面上的字直接改，代码里只写了一处的字直接改进代码（否则交给 agent）。同一段可以有几个**版本**：静帧下面并排显示，点一张看大图，「用这个版本」后视频就画这一版（工程的代码从版本文件读选了哪个）；「再做一个版本」交给 agent 做。「从头播放」（P）把整片连着放、左边的段落跟着走：成片比改动新时放成片，否则放每段的静帧配语音。改台词和评论都交给 agent，附上工程自己的 `howto`（台词写在哪、怎么重新生成配音并检查）。
 
-## tome-sheet：看表格
+## tome-sheet：看表格、改表格
 
-`scripts/sheet.mjs` 是命令和本机服务（Node 20+，没有依赖：读 .xlsx 的部分连 zip 都是自己写的），`scripts/page/` 是页面（原生 JS，不用构建）。
+`scripts/sheet.mjs` 是命令和本机服务（Node 20+，没有依赖：读写 .xlsx 的部分连 zip 都是自己写的，公式计算器也是），`scripts/page/` 是页面（原生 JS，不用构建）。
 
 ```sh
 node skills/tome-sheet/scripts/sheet.mjs open orders.xlsx      # 没在跑就启动，打印 {"url": "http://127.0.0.1:4820/d/<id>", …}
 node skills/tome-sheet/scripts/sheet.mjs read orders.xlsx "Orders!A1:H40" --profile   # 一块格子、公式，以及每列的类型、空格和范围
 node skills/tome-sheet/scripts/sheet.mjs check orders.csv      # 公式错误、重复行、存成文本的数字、日期写法不一、空格、表头、字段数
 node skills/tome-sheet/scripts/sheet.mjs diff orders.csv       # 打开以后改了什么；restore 放回原样
+node skills/tome-sheet/scripts/sheet.mjs set orders.xlsx '[{"set":"Orders!E5","value":12},{"delete":"Orders!10:10"}]'
+node skills/tome-sheet/scripts/sheet.mjs new report.xlsx --sheets "Data,Summary"   # 然后用 set 填格子
+node skills/tome-sheet/scripts/sheet.mjs export orders.csv orders.xlsx              # 带类型、表头加粗冻结；也能把一个 sheet 导出成 csv
 node skills/tome-sheet/scripts/sheet.mjs comments --wait       # 等人在页面上发评论，打印后结束
 node skills/tome-sheet/scripts/sheet.mjs comment-reply <id> "…"
 ```
 
 - 页面只读文件，不改。只画屏幕上的行，10 万行也能滚。下面是 sheet 标签，上面是公式栏（公式，或者按输入时的样子显示值），每列表头下面写着这一列装的是什么：类型、空格、不同值的个数或范围，有问题时下面的条变黄。
-- 能读的：csv・tsv（UTF-8、带 BOM、Shift_JIS、GBK，分隔符自己判断）；.xlsx・.xlsm 的值、公式和文件里存的结果（不重算）、数字格式（含和历）、列宽、行高、合并单元格、冻结窗格、粗体和对齐、放在表上的图片（png・jpg・gif・svg）。emf・wmf 图片画成框，图表在原位置画成框；透视表、宏、形状和单元格内图片不显示，页面上写明文件里有。单元格颜色、边框和条件格式不画。不读 .xls。
+- 能读的：csv・tsv（UTF-8、带 BOM、Shift_JIS、GBK，分隔符自己判断）；.xlsx・.xlsm 的值、公式和文件里存的结果、数字格式（含和历）、列宽、行高、合并单元格、冻结窗格、粗体和对齐、放在表上的图片（png・jpg・gif・svg）。emf・wmf 图片画成框，图表在原位置画成框；透视表、宏、形状和单元格内图片不显示，页面上写明文件里有。单元格颜色、边框和条件格式不画。不读 .xls。
 - 评论：对格子、范围、列头或行头、图片或整个文件（选中后按 C）。每条记下 sheet、格子、这一行的 key 和当时格子里的值，上面插入或删除行时跟着它的行走；找不到时标「位置已变」。**发送**（⌘↵）单发，**加入待发**（⌥↵）先存着，**全部发送**（⇧⌘↵）一起发。
 - Check：公式错误、没有存结果的公式、重复行、存成文本的数字、日期写法不一、该填的列有空、和本列不一样的公式、空表头和重复表头、csv 里字段数不对的行。点一条跳到那些格子，「让 Agent 修」在那些格子上发一条评论。
 - Changes：打开时留一份副本（`~/.tome-sheet/copies/`）。之后改了的格子描绿框，旧值 → 新值，加的行和删的行；按 D 在原位置显示旧值。Restore 让 agent 把文件放回去（`restore`）。
-- agent 用自己的文件工具改 csv，保持原来的编码和分隔符。这个 skill 不写 .xlsx。
+- agent 用 `set` 改文件：值、公式（对一片范围写一个公式，会像拖动填充那样逐格移动）、日期、数字格式、粗体、对齐、清空、插入或删除行列、加・改名・删 sheet、列宽、冻结窗格；要么全改，要么一个都不改。.xlsx 是一包零件，只重写改到的那几个：图表、图片、透视表、宏、条件格式和不认识的部分原样留着。插入或删除行列时，所有 sheet 里指向那里的公式、名称、合并单元格、条件格式、数据验证、图表的范围、图片、批注和表格的范围都跟着移，和 Excel 一样。改到的格子影响到的公式用自带的计算器重算（常用函数）；算不了的不存结果，Excel 打开时会算。csv 保持编码、BOM、分隔符、引号和换行，没改的行一个字节都不动。文件在 Excel 里开着（旁边有 `~$` 文件）时不写。
+- 新做文件：`new` 做一份空的 .xlsx 或 csv，再用 `set` 填；`export` 把 csv 做成 .xlsx（数字、日期、真假值按类型存，前导零保留，表头加粗冻结，列宽合适），或把一个 sheet 导出成 csv（UTF-8、Shift_JIS 或 GBK）。
 - 一台机器一个进程。只听 127.0.0.1（默认 4820，被占就往上找），只接受发给这台机器的请求。自己的记录都在 `~/.tome-sheet/`（`$TOME_SHEET_HOME` 可以换地方）：打开过的文件、它们的副本、在跑的进程（`servers/main.json`，`kind: "sheet"`）、评论。
 - 测试：`cd apps/sheet && npm test`（样例文件和生成它们的脚本在 `apps/sheet/test/fixture/`）。
 

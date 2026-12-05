@@ -86,6 +86,7 @@ const zh = {
   "key": "主键",
   "text, leading space": "文本，开头有空格",
   "text, trailing space": "文本，结尾有空格",
+  "no result here: Excel works it out when it opens the file": "这里没有算出结果：Excel 打开文件时会算",
   "{e} errors · {w} warnings": "{e} 个错误 · {w} 个提醒",
   "No problems found.": "没找到问题。",
   "Click a problem to go to its cells. Ask agent to fix sends it as a comment on those cells.": "点一条跳到那些格子。「让 Agent 修」会在那些格子上发一条评论。",
@@ -230,6 +231,7 @@ const ja = {
   "key": "キー",
   "text, leading space": "文字列、先頭に空白",
   "text, trailing space": "文字列、末尾に空白",
+  "no result here: Excel works it out when it opens the file": "ここでは結果がありません：Excel で開くと計算されます",
   "{e} errors · {w} warnings": "エラー {e} · 注意 {w}",
   "No problems found.": "問題は見つかりませんでした。",
   "Click a problem to go to its cells. Ask agent to fix sends it as a comment on those cells.": "クリックでそのセルへ移動。「Agent に直してもらう」はそのセルへのコメントとして送ります。",
@@ -714,6 +716,7 @@ async function showBook(id) {
         if (v) {
           cls.push("t-" + v.t);
           if (v.f !== undefined) cls.push("f");
+          if (v.n) cls.push("nores");
           const st2 = v.s ? styles[v.s] : null;
           if (st2?.bold) cls.push("b");
           if (st2?.align) cls.push("al-" + st2.align);
@@ -903,6 +906,7 @@ async function showBook(id) {
     let note = "";
     if (v?.t === "s" && /^\s/.test(v.w)) note = t("text, leading space");
     else if (v?.t === "s" && /\s$/.test(v.w)) note = t("text, trailing space");
+    else if (v?.n) note = t("no result here: Excel works it out when it opens the file");
     const shownText = v ? (v.f !== undefined ? "=" + v.f : v.x ?? v.w) : "";
     val.innerHTML = esc(/^\s|\s$/.test(shownText) ? `"${shownText}"` : shownText) + (v?.f !== undefined && v.w ? ` <span class="dim">${esc(v.w)}</span>` : "") + (note ? ` <span class="dim">${esc(note)}</span>` : "");
     const ch = changed.get(sel.r0 * 16384 + sel.c0);

@@ -5,6 +5,7 @@
 // some cells is now that the file changed (locate).
 
 import { a1, cellAt, colIndex, colName, DATE_TEXT, ERROR_TEXT, numberInText, parseAddress, rangeText, shown } from "./book.mjs";
+import { mapRefs } from "./write.mjs";
 
 const TOTAL = /^(grand\s+)?(total|totals|sum|subtotal)s?:?$|^(合計|合计|总计|總計|小計|小计|総計|总和)$/i;
 const KEY_NAME = /(^|[\s_\-.])(id|no|no\.|code|key|number|num|sku)$|^(id|code|key|sku)[\s_\-]|番号|コード|编号|編號|编码|代码|ＩＤ/i;
@@ -431,15 +432,34 @@ function myers(a, b, cap) {
   return null;
 }
 
-/** A cell as diff compares it: its formula, whether it is text, what it shows (a number typed as text shows the same). */
-const cellSig = (cell) => (cell ? (cell.f !== undefined ? "=" + cell.f + "\u0001" : "") + (cell.t === "s" ? "\u0002" : "") + cell.w : "");
+/**
+ * A formula as it reads from its own cell (r, c): references without $ as
+ * offsets from it, so a formula that moved with its row (=E14*F14 in row 14,
+ * =E13*F13 in row 13) is the same formula.
+ */
+function relative(f, r, c) {
+  return mapRefs(f, (ref) => {
+    if (ref.kind === "error") return undefined;
+    const [ac0, ar0, ac1, ar1] = ref.abs;
+    const row = (n, abs) => (abs ? `R${n}` : `R[${n - r}]`);
+    const col = (n, abs) => (abs ? `C${n}` : `C[${n - c}]`);
+    const pre = ref.sheet === null ? "" : ref.sheet + "!";
+    if (ref.kind === "col") return `${pre}${col(ref.c0, ac0)}:${col(ref.c1, ac1)}`;
+    if (ref.kind === "row") return `${pre}${row(ref.r0, ar0)}:${row(ref.r1, ar1)}`;
+    return `${pre}${row(ref.r0, ar0)}${col(ref.c0, ac0)}:${row(ref.r1, ar1)}${col(ref.c1, ac1)}`;
+  });
+}
+
+/** A cell (at r, c) as diff compares it: its formula from where it is, whether it is text, what it shows (a number typed as text shows the same). */
+const cellSig = (cell, r, c) => (cell ? (cell.f !== undefined ? "=" + relative(cell.f, r, c) + "\u0001" : "") + (cell.t === "s" ? "\u0002" : "") + cell.w : "");
 const look = (cell) => ({ w: cell?.w ?? "", f: cell?.f ?? null });
 
-function changeKind(a, b) {
+/** What kind of change a cell had: a at (ra, ca) before, b at (rb, cb) now. */
+function changeKind(a, b, ra, ca, rb, cb) {
   if (!a) return "added";
   if (!b) return "cleared";
-  const fa = a.f;
-  const fb = b.f;
+  const fa = a.f === undefined ? undefined : relative(a.f, ra, ca);
+  const fb = b.f === undefined ? undefined : relative(b.f, rb, cb);
   if (fa !== fb) return fa !== undefined && fb !== undefined ? "formula" : fb !== undefined ? "value-to-formula" : "formula-to-value";
   if (fa !== undefined) return "recalculated";
   if (a.t === "s" && b.t === "n") return "text-to-number";
@@ -476,7 +496,7 @@ function diffSheet(a, b, cap = 2000) {
   } else {
     for (let c = 0; c <= Math.max(ta.lastCol, tb.lastCol); c++) pairs.push([c, c]);
   }
-  const rowSig = (s, r, side) => pairs.map((p) => cellSig(cellAt(s, r, p[side]))).join("\u001f");
+  const rowSig = (s, r, side) => pairs.map((p) => cellSig(cellAt(s, r, p[side]), r, p[side])).join("\u001f");
   const rowsA = Math.max(0, ta.lastCol >= 0 ? Math.max(ta.last, ta.total ?? -1) + 1 : 0);
   const rowsB = Math.max(0, tb.lastCol >= 0 ? Math.max(tb.last, tb.total ?? -1) + 1 : 0);
   const sa = [];
@@ -502,8 +522,8 @@ function diffSheet(a, b, cap = 2000) {
     let eq = 0;
     let any = 0;
     for (const [ca, cb] of pairs) {
-      const x = cellSig(cellAt(a, ra, ca));
-      const y = cellSig(cellAt(b, rb, cb));
+      const x = cellSig(cellAt(a, ra, ca), ra, ca);
+      const y = cellSig(cellAt(b, rb, cb), rb, cb);
       if (x || y) any++;
       if (x === y && x) eq++;
     }
@@ -513,12 +533,12 @@ function diffSheet(a, b, cap = 2000) {
     for (const [ca, cb] of pairs) {
       const x = cellAt(a, ra, ca);
       const y = cellAt(b, rb, cb);
-      if (cellSig(x) === cellSig(y)) continue;
+      if (cellSig(x, ra, ca) === cellSig(y, rb, cb)) continue;
       if (cells.length >= cap) {
         more++;
         continue;
       }
-      cells.push({ kind: changeKind(x, y), at: a1(rb, cb), r: rb, c: cb, was: a1(ra, ca), before: look(x), after: look(y) });
+      cells.push({ kind: changeKind(x, y, ra, ca, rb, cb), at: a1(rb, cb), r: rb, c: cb, was: a1(ra, ca), before: look(x), after: look(y) });
     }
   };
   // A hunk of rows that are not as they were: pairs of the same row (by its key when the table has one, else in

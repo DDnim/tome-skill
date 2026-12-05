@@ -6,19 +6,25 @@
 // agent starts it and hands the address to the person. No dependencies:
 // Node 20+.
 //
-// It reads the opened files and writes none of them (but `restore`, which an
-// agent runs: it puts the copy from when the file was opened back). Its own
-// notes are in `~/.tome-sheet`: which files are open, the running process,
-// the comments, and that copy of each file.
+// The page reads the opened files and writes none of them. An agent changes
+// a file with `set` (write.mjs: values, formulas, looks, rows, columns,
+// sheets; an .xlsx keeps every part it does not change, and the formulas a
+// change reaches are worked out again, recalc.mjs), makes one with `new` or
+// `export`, and puts back the copy kept from when it was opened with
+// `restore`. Its own notes are in `~/.tome-sheet`: which files are open, the
+// running process, the comments, and that copy of each file.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { a1, BookError, cellAt, colName, editText, isSheetFile, parseAddress, rangeText, readBook } from "./book.mjs";
+import { a1, BookError, cellAt, colName, DATE_TEXT, editText, GROUPED, isSheetFile, KINDS as FILE_KINDS, NUM, parseAddress, PERCENT, rangeText, readBook } from "./book.mjs";
+import { parseFormula } from "./calc.mjs";
 import { PageServer, refuse } from "./page-server.mjs";
+import { recalc } from "./recalc.mjs";
 import { check, diff, locate, profile, snapshot, tableOf } from "./review.mjs";
+import { applyCsv, applyXlsx, csvBytes, dateSerial, newXlsx, opsOf, WriteError } from "./write.mjs";
 
 export const DEFAULT_PORT = 4820;
 const MAX_BODY = 1024 * 1024;
@@ -473,6 +479,7 @@ function cellView(cell, date1904) {
   if (!cell) return null;
   const out = { w: cell.w, t: cell.t };
   if (cell.f !== undefined) out.f = cell.f;
+  if (cell.f !== undefined && (cell.v === null || cell.v === undefined)) out.n = 1;
   const x = editText(cell, date1904);
   if (cell.f === undefined && x !== cell.w) out.x = x;
   if (cell.s) out.s = cell.s;
@@ -789,6 +796,247 @@ export function readBlock(book, address, { withProfile = false } = {}) {
   return out;
 }
 
+// ---- changing a file ----
+
+/** An office program's mark that it has the file open: Excel's `~$name`, LibreOffice's `.~lock.name#`; null when there is none. */
+function lockOf(file) {
+  const dir = path.dirname(file);
+  const base = path.basename(file);
+  for (const n of ["~$" + base, `.~lock.${base}#`]) if (fs.existsSync(path.join(dir, n))) return n;
+  return null;
+}
+
+const shownOf = (v) => (v ? (v.f ? `=${v.f} → ${v.w}` : v.w) : "");
+
+/** What diff says changed, short enough to read: per sheet, the first cells. */
+/** Row numbers as runs: [5, "8:12"] for 5, 8, 9, 10, 11, 12; at most `most` of them. */
+function runs(list, most) {
+  const out = [];
+  for (const n of [...list].sort((a, b) => a - b)) {
+    const last = out[out.length - 1];
+    if (last && n === last[1] + 1) last[1] = n;
+    else out.push([n, n]);
+  }
+  const shown = out.slice(0, most).map(([a, b]) => (a === b ? a : `${a}:${b}`));
+  if (out.length > most) shown.push(`… ${out.length - most} more`);
+  return shown;
+}
+
+function changesSummary(d, most = 40) {
+  return {
+    changed: d.count,
+    ...(d.sheetsAdded.length ? { sheetsAdded: d.sheetsAdded } : {}),
+    ...(d.sheetsRemoved.length ? { sheetsRemoved: d.sheetsRemoved } : {}),
+    sheets: d.sheets
+      .filter((s) => s.count)
+      .map((s) => ({
+        sheet: s.name,
+        cells: s.cells.slice(0, most).map((x) => ({ at: x.at, kind: x.kind, before: shownOf(x.before), after: shownOf(x.after) })),
+        ...(s.cells.length > most || s.more ? { more: s.cells.length - Math.min(s.cells.length, most) + (s.more ?? 0) } : {}),
+        ...(s.rowsAdded.length ? { rowsAdded: runs(s.rowsAdded.map((x) => x.row), most) } : {}),
+        ...(s.rowsRemoved.length ? { rowsRemoved: runs(s.rowsRemoved.map((x) => x.row), most) } : {}),
+        ...(s.colsAdded.length ? { colsAdded: s.colsAdded } : {}),
+        ...(s.colsRemoved.length ? { colsRemoved: s.colsRemoved } : {}),
+      })),
+  };
+}
+
+/**
+ * Changes written into a file (write.mjs's ops, as JSON: one or a list).
+ * The file is put on the list of opened files first when it is not there,
+ * which keeps a copy of it from before: Changes shows what changed and
+ * `restore` puts it back. Nothing is written when one change cannot be.
+ */
+export function writeChanges(files, file, input, { today } = {}) {
+  const real = (() => {
+    try {
+      return fs.realpathSync(file);
+    } catch {
+      throw new Fail("NotFound", `no such file: ${file} (to make one: new)`);
+    }
+  })();
+  if (!isFile(real)) throw new Fail("NotFound", `not a file: ${file}`);
+  if (!isSheet(real)) throw new Fail("Invalid", `not a spreadsheet this writes (.csv, .tsv, .xlsx): ${file}`);
+  const lock = lockOf(real);
+  if (lock) throw new Fail("Invalid", `${path.basename(real)} is open in Excel or another program (${lock} is beside it): save and close it there first, or one will write over the other`);
+  let ops;
+  try {
+    ops = opsOf(input);
+  } catch (e) {
+    throw new Fail("Invalid", e.message);
+  }
+  const was = files.list().find((d) => d.file === real);
+  if (!was) files.add(real);
+  const before = readBytes(real);
+  const oldBook = parse(before, real);
+  let bytes;
+  const out = { file: real };
+  try {
+    if (oldBook.kind === "xlsx") {
+      const res = applyXlsx(before, ops, { checkFormula: (f) => parseFormula(f) });
+      const rc = recalc(res.bytes, res, { today });
+      bytes = rc.bytes;
+      if (rc.computed) out.recalculated = rc.computed;
+      if (rc.notComputed.length) {
+        out.notComputed = rc.notComputed.slice(0, 20);
+        if (rc.notComputed.length > 20) out.notComputedMore = rc.notComputed.length - 20;
+        out.note = "Formulas without a result here are worked out by Excel when it opens the file.";
+      }
+    } else {
+      bytes = applyCsv(before, real, ops).bytes;
+      out.encoding = oldBook.encoding;
+    }
+  } catch (e) {
+    if (e instanceof WriteError) throw new Fail("Invalid", e.message);
+    throw e;
+  }
+  let newBook;
+  try {
+    newBook = readBook(bytes, real);
+  } catch (e) {
+    throw new Fail("Io", `the changed file could not be read back, so it was not written (${e.message})`);
+  }
+  atomicWrite(real, bytes, fs.statSync(real).mode & 0o777);
+  return { ...out, ...changesSummary(diff(oldBook, newBook)), ...(was ? {} : { opened: "it was not open: a copy from before was kept (diff, restore)" }) };
+}
+
+const SHEET_NAME_BAD = /[:\\/?*[\]]/g;
+
+/** A csv's field as a value of an .xlsx cell, and the number format it wants: [value, format?]. */
+function typed(s) {
+  if (s === "") return [null];
+  const t = s.trim();
+  if (/^[+-]?\d+$/.test(t) && (t.replace(/^[+-]/, "").length > 15 || /^[+-]?0\d/.test(t))) return [{ text: s }];
+  const decimals = (x) => (/\.(\d+)/.exec(x)?.[1].length ?? 0);
+  if (t === s && NUM.test(t)) {
+    const n = Number(t);
+    if (!Number.isFinite(n)) return [{ text: s }];
+    const d = decimals(t);
+    return [n, d && /0$/.test(t) && !/e/i.test(t) ? "0." + "0".repeat(d) : undefined];
+  }
+  if (t === s && GROUPED.test(t)) {
+    const d = decimals(t);
+    return [Number(t.replace(/,/g, "")), "#,##0" + (d ? "." + "0".repeat(d) : "")];
+  }
+  if (t === s && PERCENT.test(t)) {
+    const d = decimals(t);
+    return [Number(t.slice(0, -1)) / 100, "0" + (d ? "." + "0".repeat(d) : "") + "%"];
+  }
+  if (t === s && DATE_TEXT.test(t) && dateSerial(t) !== null) return [{ date: t }];
+  if (/^(true|false)$/i.test(t) && t === s) return [/^true$/i.test(t)];
+  return [{ text: s }];
+}
+
+/** An .xlsx's bytes from a csv's rows: numbers, dates and true/false as such, a header in bold and frozen, columns as wide as what they hold. */
+function csvToXlsx(rows, name) {
+  const sheet = (name.replace(SHEET_NAME_BAD, " ").replace(/^'+|'+$/g, "").trim() || "Sheet1").slice(0, 31);
+  const ref = (a) => `'${sheet.replace(/'/g, "''")}'!${a}`;
+  const ops = [];
+  const values = [];
+  const formats = [];
+  rows.forEach((row, r) => {
+    const line = [];
+    row.forEach((f, c) => {
+      const [v, fmt] = typed(f);
+      line.push(v);
+      if (fmt) formats.push({ r, c, fmt });
+    });
+    values.push(line.length ? line : [null]);
+  });
+  if (values.length) ops.push({ set: ref("A1"), values });
+  // Formats, a run of a column at a time.
+  formats.sort((a, b) => a.c - b.c || a.r - b.r);
+  for (let i = 0; i < formats.length; ) {
+    let j = i;
+    while (j + 1 < formats.length && formats[j + 1].c === formats[i].c && formats[j + 1].r === formats[j].r + 1 && formats[j + 1].fmt === formats[i].fmt) j++;
+    ops.push({ set: ref(`${a1(formats[i].r, formats[i].c)}:${a1(formats[j].r, formats[i].c)}`), format: formats[i].fmt });
+    i = j + 1;
+  }
+  const cols = Math.max(0, ...rows.map((r) => r.length));
+  const isText = (v) => v && typeof v === "object" && "text" in v;
+  if (rows.length > 1 && cols && rows[0].every((f) => f !== "") && values[0].every(isText) && values.slice(1, 50).some((row) => row.some((v) => v !== null && !isText(v)))) {
+    ops.push({ set: ref(`A1:${a1(0, cols - 1)}`), bold: true });
+    ops.push({ freeze: ref("A2") });
+  }
+  for (let c = 0; c < cols; c++) {
+    let w = 0;
+    for (let r = 0; r < Math.min(rows.length, 2000); r++) {
+      let n = 0;
+      for (const ch of rows[r][c] ?? "") n += ch.charCodeAt(0) > 0x2e7f ? 2 : 1;
+      if (n > w) w = n;
+    }
+    ops.push({ width: ref(`${colName(c)}:${colName(c)}`), chars: Math.max(6, Math.min(50, w + 2)) });
+  }
+  let bytes = newXlsx([sheet]);
+  if (ops.length) bytes = applyXlsx(bytes, opsOf(ops)).bytes;
+  return bytes;
+}
+
+const ENCODINGS = ["utf-8", "utf-8-bom", "shift_jis", "gbk"];
+
+/** A new, empty file (.xlsx with these sheets, or .csv / .tsv), put on the list of opened files. */
+export function newFile(files, file, { sheets = null, encoding = null } = {}) {
+  const target = path.resolve(file);
+  if (fs.existsSync(target)) throw new Fail("Invalid", `${target} is there already: new makes a file that is not (to change it: set)`);
+  const kind = FILE_KINDS[path.extname(target).toLowerCase()];
+  if (!kind) throw new Fail("Invalid", `new makes a .xlsx, .csv or .tsv: ${file}`);
+  let bytes;
+  if (kind === "xlsx") {
+    const names = sheets ?? ["Sheet1"];
+    if (!names.length || names.some((n) => !n || n.length > 31 || /[:\\/?*[\]]/.test(n)) || new Set(names.map((n) => n.toLowerCase())).size !== names.length) throw new Fail("Invalid", "--sheets: names of 1 to 31 characters, without : \\ / ? * [ ], each once");
+    bytes = newXlsx(names);
+  } else {
+    const enc = encoding ?? "utf-8";
+    if (enc !== "utf-8" && enc !== "utf-8-bom") throw new Fail("Invalid", `a new csv is utf-8 or utf-8-bom (an empty file cannot keep another encoding; make it with export --encoding)`);
+    bytes = enc === "utf-8-bom" ? Buffer.from([0xef, 0xbb, 0xbf]) : Buffer.alloc(0);
+  }
+  if (!fs.existsSync(path.dirname(target))) throw new Fail("NotFound", `no folder ${path.dirname(target)}`);
+  atomicWrite(target, bytes, 0o644);
+  return files.add(target);
+}
+
+/** A file written as another kind: a csv as an .xlsx, a sheet of an .xlsx (or a csv) as a csv / tsv. */
+export function exportFile(file, outFile, { sheet = null, encoding = null } = {}) {
+  const src = path.resolve(file);
+  const out = path.resolve(outFile);
+  if (fs.existsSync(out)) throw new Fail("Invalid", `${out} is there already: export makes a file that is not`);
+  if (!fs.existsSync(path.dirname(out))) throw new Fail("NotFound", `no folder ${path.dirname(out)}`);
+  const book = parse(readBytes(src), src);
+  const kind = FILE_KINDS[path.extname(out).toLowerCase()];
+  if (!kind) throw new Fail("Invalid", `export makes a .xlsx, .csv or .tsv: ${outFile}`);
+  let bytes;
+  let rows;
+  let from = book.sheets[0];
+  if (kind === "xlsx") {
+    if (book.kind !== "csv") throw new Fail("Invalid", "export makes an .xlsx from a csv; this is an .xlsx already");
+    if (sheet || encoding) throw new Fail("Invalid", "--sheet and --encoding are for a csv made by export");
+    rows = from.data;
+    bytes = csvToXlsx(rows, path.basename(src, path.extname(src)));
+  } else {
+    if (sheet) {
+      from = book.sheets.find((s) => s.name.toLowerCase() === sheet.toLowerCase());
+      if (!from) throw new Fail("NotFound", `no sheet ${sheet} (the sheets: ${book.sheets.map((s) => s.name).join(", ")})`);
+    } else from = book.sheets.find((s) => !s.hidden) ?? from;
+    const enc = encoding ?? "utf-8";
+    if (!ENCODINGS.includes(enc)) throw new Fail("Invalid", `--encoding is ${ENCODINGS.join(", ")}`);
+    rows = [];
+    for (let r = 0; r < from.rows; r++) {
+      const row = [];
+      for (let c = 0; c < from.cols; c++) row.push(cellAt(from, r, c)?.w ?? "");
+      while (row.length && row[row.length - 1] === "") row.pop();
+      rows.push(row);
+    }
+    while (rows.length && !rows[rows.length - 1].length) rows.pop();
+    try {
+      bytes = csvBytes(rows, { delimiter: kind === "csv" && /\.(tsv|tab)$/i.test(out) ? "\t" : ",", encoding: enc });
+    } catch (e) {
+      throw new Fail("Invalid", e.message);
+    }
+  }
+  atomicWrite(out, bytes, 0o644);
+  return { file: out, from: src, ...(book.kind === "xlsx" ? { sheet: from.name } : {}), rows: rows.length, cols: Math.max(0, ...rows.map((r) => r.length)) };
+}
+
 function fail(message) {
   console.error(`tome-sheet: ${message}`);
   process.exit(2);
@@ -810,6 +1058,14 @@ sheet.mjs check FILE          the data's problems: formula errors, duplicate row
 sheet.mjs diff FILE           what changed since FILE was opened; --reset: from now on, compare with the file as it is now
 sheet.mjs restore FILE        put FILE back as it was when it was opened
 
+sheet.mjs set FILE CHANGES    write changes into FILE: CHANGES is JSON, one change or a list (- : read it from stdin)
+                              {"set":"Sheet!B8","value":12} {"set":"Sheet!B8:D8","values":[[…]]} {"set":"Sheet!G2:G16","value":"=E2*F2"}
+                              {"set":…,"text":"…"} {"set":…,"date":"2026-11-07"} "format" "bold" "align" "wrap" on a set; {"clear":"Sheet!H11"}
+                              {"insert":"Sheet!10:11"} {"delete":"Sheet!C:C"} {"addSheet":"Name"} {"renameSheet":"Old","to":"New"}
+                              {"deleteSheet":"Name"} {"width":"Sheet!C:E","chars":20} {"freeze":"Sheet!A2"}
+sheet.mjs new FILE            a new empty .xlsx (--sheets "A,B") or .csv (--encoding utf-8-bom), opened
+sheet.mjs export FILE OUT     a csv as an .xlsx (types, header, widths), or a sheet as a .csv / .tsv (--sheet NAME, --encoding utf-8|utf-8-bom|shift_jis|gbk)
+
 sheet.mjs comments [FILE]             the open comments (of that file; none: of every file); --all: the resolved ones too
 sheet.mjs comments [FILE] --wait      wait until the person sends comments; prints them (the first, and also: the rest, in order) and ends
 sheet.mjs comment-reply ID TEXT       reply to a comment (TEXT "-": from stdin); --resolve also closes it
@@ -824,17 +1080,22 @@ async function main(argv) {
   let port = DEFAULT_PORT;
   const words = [];
   const flags = new Set();
+  const values = {};
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (["--all", "--off", "--wait", "--resolve", "--reopen", "--profile", "--reset"].includes(a)) flags.add(a.slice(2));
-    else if (a === "--port") {
+    else if (["--sheet", "--sheets", "--encoding"].includes(a)) {
+      const v = rest[++i];
+      if (v === undefined || v.startsWith("--")) fail(`${a} needs a value`);
+      values[a.slice(2)] = v;
+    } else if (a === "--port") {
       const v = rest[++i];
       if (v === undefined || !/^\d+$/.test(v)) fail("--port is a number");
       port = Number(v);
     } else if (a.startsWith("--")) fail(`unknown option ${a}`);
     else words.push(a);
   }
-  if (words.length > (["comment-reply", "read"].includes(command) ? 2 : 1)) fail("one file at most (quote a path that has spaces)");
+  if (words.length > (["comment-reply", "read", "set", "export"].includes(command) ? 2 : 1)) fail("one file at most (quote a path that has spaces)");
   const print = (v) => console.log(JSON.stringify(v, null, 2));
   const files = new Files();
   const comments = new Comments();
@@ -881,6 +1142,27 @@ async function main(argv) {
       const issues = check(parse(readBytes(file), file));
       const errors = issues.filter((x) => x.level === "error").length;
       return print({ file, summary: `${errors} errors · ${issues.length - errors} warnings`, issues: issues.map(({ params, ...x }) => x) });
+    }
+    if (command === "set") {
+      const file = needFile();
+      if (words.length < 2) fail(`set needs the changes: JSON, one change or a list (- : read them from stdin)`);
+      const raw = words[1] === "-" ? fs.readFileSync(0, "utf8") : words[1];
+      let input;
+      try {
+        input = JSON.parse(raw);
+      } catch (e) {
+        fail(`the changes are not JSON: ${e.message}`);
+      }
+      return print(writeChanges(files, file, input));
+    }
+    if (command === "new") {
+      const doc = newFile(files, needFile(), { sheets: values.sheets ? values.sheets.split(",").map((x) => x.trim()) : null, encoding: values.encoding ?? null });
+      const state = await shell.ensure(port);
+      return print(shell.phone(state, { url: `${state.url}d/${doc.id}`, file: doc.file, id: doc.id, pid: state.pid, stop: `node ${JSON.stringify(me)} stop` }));
+    }
+    if (command === "export") {
+      if (words.length < 2) fail("export needs the file to make: export FILE OUT");
+      return print(exportFile(words[0], words[1], { sheet: values.sheet ?? null, encoding: values.encoding ?? null }));
     }
     if (command === "diff" || command === "restore") {
       const doc = opened(needFile());

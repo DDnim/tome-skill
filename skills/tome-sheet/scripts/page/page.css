@@ -86,6 +86,7 @@ kbd { font: 500 11px var(--mono); opacity: 0.72; }
 .c.t-b, .c.t-e { justify-content: center; }
 .c.t-e { color: var(--bad); }
 .c.f { color: var(--formula); }
+.c.nores::after { content: "…"; color: var(--dim); }
 .c.b { font-weight: 700; }
 .c.al-left { justify-content: flex-start; }
 .c.al-center { justify-content: center; }

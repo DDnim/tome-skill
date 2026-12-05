@@ -133,16 +133,18 @@ export function sniffDelimiter(text, ext = "") {
   return best;
 }
 
-/** A csv's rows (arrays of fields) and the line each starts on (1-based). Quotes as RFC 4180; a stray quote is kept. */
+/** A csv's rows (arrays of fields), the line each starts on (1-based), and where each is in the text ([start, end], before its line break). Quotes as RFC 4180; a stray quote is kept. */
 export function parseCsv(text, delim = ",") {
   const rows = [];
   const lines = [];
+  const spans = [];
   const n = text.length;
-  if (n === 0) return { rows, lines };
+  if (n === 0) return { rows, lines, spans };
   const D = delim.charCodeAt(0);
   let i = 0;
   let line = 1;
   let start = 1;
+  let from = 0;
   let row = [];
   const breaks = (s) => {
     let k = 0;
@@ -196,6 +198,7 @@ export function parseCsv(text, delim = ",") {
     if (i >= n) {
       rows.push(row);
       lines.push(start);
+      spans.push([from, n]);
       break;
     }
     const c = text.charCodeAt(i);
@@ -203,20 +206,22 @@ export function parseCsv(text, delim = ",") {
       i++;
       continue;
     }
+    spans.push([from, i]);
     i += c === 13 && text.charCodeAt(i + 1) === 10 ? 2 : 1;
     rows.push(row);
     lines.push(start);
     line++;
     start = line;
+    from = i;
     row = [];
     if (i >= n) break;
   }
-  return { rows, lines };
+  return { rows, lines, spans };
 }
 
-const NUM = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
-const GROUPED = /^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/;
-const PERCENT = /^[+-]?\d+(\.\d+)?%$/;
+export const NUM = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+export const GROUPED = /^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/;
+export const PERCENT = /^[+-]?\d+(\.\d+)?%$/;
 export const DATE_TEXT = /^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?|\d{1,2}\/\d{1,2}\/\d{4}|\d{4}年\d{1,2}月\d{1,2}日)$/;
 export const ERROR_TEXT = /^#(REF!|DIV\/0!|VALUE!|N\/A|NAME\?|NUM!|NULL!|SPILL!|CALC!|FIELD!|BLOCKED!|CONNECT!|UNKNOWN!|GETTING_DATA)$/;
 
