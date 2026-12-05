@@ -383,6 +383,16 @@ test("a comment finds its cells again: by the row's key, by the rest of its row,
   assert.deepEqual(locate(csv("qty,id\n1,2\n"), col), { sheet: "x", range: "A:A", status: "moved" });
   const many = snapshot(was, { sheet: "x", range: "B2,C4", kind: "cells" });
   assert.deepEqual(locate(was, many).status, "same");
+
+  // A whole row, and cells past the end of the sheet, are as they were until something is written there.
+  const row = snapshot(was, { sheet: "x", range: "3:3", kind: "row" });
+  assert.deepEqual(row.values, [["2", "b", "20"]]);
+  assert.deepEqual(locate(was, row), { sheet: "x", range: "3:3", status: "same" });
+  assert.equal(locate(csv("id,name,qty\n1,a,10\n2,b,25\n3,c,30\n"), row).status, "changed");
+  const past = snapshot(was, { sheet: "x", range: "B6:D6", kind: "range" });
+  assert.deepEqual(locate(was, past), { sheet: "x", range: "B6:D6", status: "same" });
+  assert.deepEqual(locate(csv("id,name,qty,note\n1,a,10\n2,b,20\n3,c,30\n"), past).status, "same");
+  assert.equal(locate(csv("id,name,qty\n1,a,10\n2,b,20\n3,c,30\n\nsum,b,60\n"), past).status, "changed");
   const book = readBook(fixture("orders.xlsx"), "orders.xlsx");
   const pic = snapshot(book, { sheet: "Summary", range: null, kind: "image", image: 0 });
   assert.equal(pic.imageName, "Picture 1");

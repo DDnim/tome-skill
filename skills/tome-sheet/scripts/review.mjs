@@ -618,26 +618,23 @@ export function snapshot(book, a) {
   if (a.kind !== "row") out.head = [...Array(Math.min(box.c1 - box.c0 + 1, SNAP)).keys()].map((i) => t.names[box.c0 + i] ?? "");
   if (a.kind === "col") return out;
   if (t.key !== null && box.r0 >= t.first && box.r0 <= t.last) out.key = { name: t.names[t.key], value: shown(sheet, box.r0, t.key).trim() };
-  const values = [];
-  for (const r of all) {
-    for (let y = r.r0; y <= Math.min(r.r1, r.r0 + SNAP - 1, sheet.rows - 1); y++) {
-      const line = [];
-      for (let x = r.c0; x <= Math.min(r.c1, r.c0 + SNAP - 1, Math.max(r.c0, sheet.cols - 1)); x++) line.push(shown(sheet, y, x));
-      values.push(line);
-    }
-  }
-  out.values = values.slice(0, 50);
+  out.values = valuesAt(sheet, all);
   out.row = [...Array(Math.min(Math.max(t.lastCol + 1, 1), ROW_SNAP)).keys()].map((c) => shown(sheet, box.r0, c));
   return out;
 }
 
-/** What the anchor's cells show now, at that box (as `snapshot` reads them). */
-function valuesAt(sheet, ranges, dr = 0, dc = 0) {
+/**
+ * What the cells of `ranges` show: at most SNAP rows and SNAP columns of
+ * each, and none past the sheet's last row or column (a whole row is as wide
+ * as the sheet; cells below the data are no rows). Made and found again the
+ * same way, so a place nothing was written to stays "same".
+ */
+function valuesAt(sheet, ranges) {
   const values = [];
   for (const r of ranges) {
-    for (let y = r.r0; y <= Math.min(r.r1, r.r0 + SNAP - 1); y++) {
+    for (let y = r.r0; y <= Math.min(r.r1, r.r0 + SNAP - 1, sheet.rows - 1); y++) {
       const line = [];
-      for (let x = r.c0; x <= Math.min(r.c1, r.c0 + SNAP - 1); x++) line.push(shown(sheet, y + dr, x + dc));
+      for (let x = r.c0; x <= Math.min(r.c1, r.c0 + SNAP - 1, Math.max(r.c0, sheet.cols - 1)); x++) line.push(shown(sheet, y, x));
       values.push(line);
     }
   }
@@ -674,7 +671,7 @@ export function locate(book, a) {
   const moved = (dr) => ranges.map((r) => ({ r0: r.r0 + dr, r1: r.r1 === Infinity ? Infinity : r.r1 + dr, c0: r.c0 + dc, c1: r.c1 === Infinity ? Infinity : r.c1 + dc }));
   const place = (dr, status) => ({ sheet: a.sheet, range: moved(dr).map(rangeText).join(","), status: status === "same" && (dr || dc) ? "moved" : status });
   if (a.kind === "col") return place(0, "same");
-  const same = (dr) => JSON.stringify(valuesAt(sheet, moved(dr), 0, 0)) === JSON.stringify(a.values ?? []);
+  const same = (dr) => JSON.stringify(valuesAt(sheet, moved(dr))) === JSON.stringify(a.values ?? []);
   if (ranges.length > 1) return place(0, same(0) ? "same" : "changed");
   // A row with a key: found by it.
   if (a.key?.value && t.key !== null && t.names[t.key] === a.key.name) {
@@ -687,8 +684,10 @@ export function locate(book, a) {
     return lost;
   }
   if (same(0)) return place(0, "same");
-  // Without one: the row whose other cells are as they were.
+  // Without one: the row whose other cells are as they were (a row that was
+  // empty has nothing to be found by: it stays where it was).
   const row = a.row ?? [];
+  if (!row.some(Boolean)) return place(0, "changed");
   const r0 = ranges[0].r0;
   const anchored = (c) => c >= ranges[0].c0 && c <= ranges[0].c1;
   const score = (r) => {
