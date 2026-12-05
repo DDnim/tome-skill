@@ -338,11 +338,17 @@ test("results kept in the game's folder: a board each, what they were before, an
   assert.equal(board(h, "sim:runs/night-greedy.json").stale, true);
   assert.notEqual(board(h, "table:data/cards.json").rev, board(g, "table:data/cards.json").rev);
   assert.equal(board(h, "doc:GAME.md").rev, board(g, "doc:GAME.md").rev);
+  // The number brought back (the file written again, as it was): the results are as fresh as before it moved.
+  edit(path.join(root, "data/cards.json"), (s) => s.replace('"deal": 7', '"deal": 6'));
+  assert.ok(!board(await read(), "sim:runs/night-greedy.json").stale);
+  edit(path.join(root, "data/cards.json"), (s) => s.replace('"deal": 6', '"deal": 7'));
+  const again = await read();
+  assert.equal(board(again, "sim:runs/night-greedy.json").stale, true);
   // Counted again, it is fresh; keeping a result changes no board but its own and the tables.
   await sim.simBot(root, { bot: "greedy", scene: "night", seeds: 40, opts: {}, out, keep: true });
   const k = await read();
   assert.ok(!board(k, "sim:runs/night-greedy.json").stale);
-  assert.equal(board(k, "play:night").rev, board(h, "play:night").rev);
+  assert.equal(board(k, "play:night").rev, board(again, "play:night").rev);
 });
 
 test("text in any script: the font file holds the glyphs the game's files use, and check says which it lacks", async () => {

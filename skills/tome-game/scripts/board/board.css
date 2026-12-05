@@ -166,6 +166,7 @@ pre.json { font: 12px/1.6 var(--mono); white-space: pre-wrap; margin: 0; }
 .face .said .up { color: var(--new); font-weight: 700; }
 .face .said .down { color: #d9584b; font-weight: 700; }
 .face .said.old { opacity: 0.5; }
+.face .said.whose { color: var(--text); margin-top: 3px; }
 .face .bad { color: #d9584b; font: 11px var(--mono); max-width: 200px; }
 .face.pickable.hot { outline: 2px solid var(--pin); outline-offset: 3px; border-radius: 4px; }
 .faces-note { color: var(--dim); font-size: 11.5px; margin: 0 0 16px; }

@@ -149,12 +149,18 @@ export async function sim({ root, game, arg }) {
     const tb = el(
       `<table class="data wide"><thead><tr><th></th><th>${esc(t("runs with it"))}</th><th>${esc(t("won with"))}</th><th>${esc(t("won without"))}</th><th colspan="2">${esc(t("difference"))} <span class="dim">(±5 ${esc(t("is quiet"))})</span></th></tr></thead><tbody></tbody></table>`,
     );
+    const all = r.runs ?? r.seeds;
     for (const w of sum.with) {
       const tg = targetOf(`with.${w.name}`);
+      const had = targetOf(`had.${w.name}`);
       const old = was.get(w.name);
+      // A difference between a handful of runs and the rest says nothing: it is not drawn.
+      const few = typeof w.runs === "number" && Math.min(w.runs, all - w.runs) < 30;
       const tr = el(
-        `<tr><td class="key">${nameOf(w.name)}</td><td class="num">${esc(pct(w.share))}</td><td class="num">${esc(pct(w.won_with))}</td><td class="num">${esc(pct(w.won_without))}</td>` +
-          `<td class="num ${Math.abs(w.delta ?? 0) > 5 ? "loud" : ""}">${esc(signed(w.delta))}${old && old.delta !== w.delta && typeof old.delta === "number" ? `<div class="dim small">${esc(t("was"))} ${esc(signed(old.delta))}</div>` : ""}</td><td class="barcell">${deltaBar(w.delta, old?.delta)}${verdict(tg, w.delta, num)}</td></tr>`,
+        `<tr><td class="key">${nameOf(w.name)}</td><td class="num">${esc(pct(w.share))}${old && old.share !== w.share && typeof old.share === "number" ? `<div class="dim small">${esc(t("was"))} ${esc(pct(old.share))}</div>` : ""}${had ? `<div>${verdict(had, w.share, pct)}</div>` : ""}</td><td class="num">${esc(pct(w.won_with))}</td><td class="num">${esc(pct(w.won_without))}</td>` +
+          (few
+            ? `<td class="num dim">${esc(signed(w.delta))}</td><td class="barcell"><span class="dim small">${esc(t("too few runs to tell"))}</span>${verdict(tg, w.delta, num)}</td></tr>`
+            : `<td class="num ${Math.abs(w.delta ?? 0) > 5 ? "loud" : ""}">${esc(signed(w.delta))}${old && old.delta !== w.delta && typeof old.delta === "number" ? `<div class="dim small">${esc(t("was"))} ${esc(signed(old.delta))}</div>` : ""}</td><td class="barcell">${deltaBar(w.delta, old?.delta)}${verdict(tg, w.delta, num)}</td></tr>`),
       );
       mark(tr, `with:${w.name}`, `${w.name}: in ${pct(w.share)} of runs, won ${pct(w.won_with)} with it and ${pct(w.won_without)} without (${signed(w.delta)} points)`);
       tb.querySelector("tbody").append(tr);
