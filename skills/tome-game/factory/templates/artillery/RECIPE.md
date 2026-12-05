@@ -49,6 +49,7 @@ So when you add something that takes time to watch (a second blast, a crab that 
 ## What usually goes wrong
 
 - **A crab that can do nothing.** In a pit deeper than `walk.climb` with walls a throw cannot clear, or behind a hill no power carries over. `derive` shows it for the level as written; in a match, switch on the layer `reach`; over many matches, `had.a stuck crab` counts it. Make holes shallower (`blast.size`, a weapon's `dig`), the climb higher, or give every side a weapon that goes straight up and over.
+- **A crab placed on a slope.** One behind its hill's top is shielded from every throw that is not steep; one on the facing slope has sand over its head and no throw at all. Put crabs on flat ground or on a top, then count: `had.a stuck crab`, and how each crab ends.
 - **The level leans to one side.** Count how each crab ends, not only who wins: the usual cause is one crab that is hard to reach, or one that stands on thin sand over the sea. Move it in the level's text and count again.
 - **Throwing first decides the match.** It does when matches are short: fewer, stronger throws. More health, weaker blasts or a wilder hand make it matter less; `second.hp` pays for what is left.
 - **The wind does not matter, or is all that matters.** Read `derive`: the strongest wind should move a full throw by a few crabs, not by a tenth of one and not by half the level.
