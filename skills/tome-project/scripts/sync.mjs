@@ -12,6 +12,11 @@ import { graphql, GhError } from "./gh.mjs";
 import { keyOf, loadSnapshot, lock, now, saveSnapshot } from "./store.mjs";
 
 export const MIN_RATE = 250;
+/** What the page's own reading may spend of the hour's rate (5000): it waits longer when a sync costs more. */
+export const RATE_PER_HOUR = 500;
+export const SYNC_EVERY_MS = 2 * 60 * 1000;
+/** How long the page waits between its own syncs: 2 minutes, or longer when the last one cost more (a manual sync waits for nothing). */
+export const syncEvery = (snap) => Math.max(SYNC_EVERY_MS, Math.ceil((snap?.rate?.used ?? 0) * (3600 * 1000 / RATE_PER_HOUR)));
 const ISSUE_PAGES = 10;
 const PR_PAGES = 4;
 const ITEM_PAGES = 20;
@@ -67,7 +72,7 @@ export const REPO_QUERY = `query RepoItems($owner: String!, $name: String!, $sin
 ${ISSUE_FACTS}
 ${PR_FACTS}`;
 
-const FIELD_NAME = `field { ... on ProjectV2FieldCommon { name } }`;
+const FIELD_NAME = `field { ... on ProjectV2FieldCommon { name dataType } }`;
 export const PROJECT_FACTS = `fragment ProjectFacts on ProjectV2 {
   id number title url closed
   repositories(first: ${LINKED_REPOS}) @include(if: $withMeta) { nodes { nameWithOwner } }
@@ -75,6 +80,10 @@ export const PROJECT_FACTS = `fragment ProjectFacts on ProjectV2 {
     ... on ProjectV2FieldCommon { id name dataType }
     ... on ProjectV2SingleSelectField { options { id name color } }
     ... on ProjectV2IterationField { configuration { iterations { id title startDate duration } completedIterations { id title startDate duration } } } } }
+  archived: items(first: 100, archivedStates: [ARCHIVED]) @include(if: $withMeta) { nodes { id type content { __typename
+    ... on DraftIssue { id title }
+    ... on Issue { number title state repository { nameWithOwner } }
+    ... on PullRequest { number title state repository { nameWithOwner } } } } }
   items(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
     id isArchived type updatedAt
     fieldValues(first: 20) { nodes { __typename
@@ -177,12 +186,15 @@ export function prOf(n, repo) {
   };
 }
 
+/** The kinds of a Project's fields an item's values are kept of (its Title, labels, assignees… are the item's own). */
+export const VALUE_TYPES = ["SINGLE_SELECT", "ITERATION", "TEXT", "NUMBER", "DATE"];
+
 /** A Project item's field values by the field's name: a single select's option, an iteration's title, a text, a number or a date. */
 export function fieldsOf(fieldValues) {
   const out = {};
   for (const v of fieldValues?.nodes ?? []) {
     const name = v?.field?.name;
-    if (!name) continue;
+    if (!name || (v.field.dataType && !VALUE_TYPES.includes(v.field.dataType))) continue;
     if ("optionId" in v) out[name] = v.name;
     else if ("iterationId" in v) out[name] = v.title;
     else if ("text" in v) out[name] = v.text;
@@ -339,6 +351,20 @@ export async function syncProject(snap, entry, started) {
     pages += 1;
     after = proj.items?.pageInfo?.hasNextPage && pages < ITEM_PAGES ? proj.items.pageInfo.endCursor : null;
     if (!after) break;
+  }
+  // The archived ones (GitHub lists them apart): kept as on the Project and archived, out of the views.
+  for (const node of meta.archived?.nodes ?? []) {
+    const c = node?.content;
+    if (!c) continue;
+    const draft = c.__typename === "DraftIssue";
+    if (!draft && !c.repository) continue;
+    const key = draft ? `draft:${node.id}` : keyOf(c.repository.nameWithOwner, c.number);
+    const old = snap.items[key];
+    const shell = draft
+      ? { key, kind: "draft", repo: null, number: null, id: c.id, url: null, title: c.title ?? "", author: "ghost", bot: false, state: "open", labels: [], assignees: [], milestone: null, comments: 0, fields: {} }
+      : { key, kind: c.__typename === "PullRequest" ? "pr" : "issue", repo: c.repository.nameWithOwner, number: c.number, title: c.title ?? "", author: "ghost", bot: false, state: c.state === "MERGED" ? "merged" : lower(c.state) ?? "open", labels: [], assignees: [], milestone: null, comments: 0, fields: {} };
+    snap.items[key] = { ...(old ?? shell), inProject: true, projectItem: node.id, archived: true };
+    seen.add(key);
   }
   const fields = (meta.fields?.nodes ?? []).filter((f) => f?.id && f.name).map(fieldDef);
   const status = fields.find((f) => f.type === "single" && f.name.toLowerCase() === "status") ?? null;

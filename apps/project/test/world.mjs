@@ -28,6 +28,10 @@ export function makeWorld(at = Date.now()) {
         "2026-01-05T10:00:04.1000000Z Cleaning up orphan processes",
       ].join("\n"),
     },
+    // A whole job's log, only from `gh api …/logs` (another gh would have it from run view too).
+    apiLogs: {
+      9002: ["2026-01-05T10:00:00.0000000Z \u001b[1mnode --test\u001b[0m", "2026-01-05T10:00:02.0000000Z timeout after 30s", "2026-01-05T10:00:02.1000000Z ##[error]The operation was canceled."].join("\n"),
+    },
     repos: {
       "DDnim/tome-skill": {
         defaultBranch: "main",
@@ -73,6 +77,7 @@ export function makeWorld(at = Date.now()) {
               { name: "test (22)", workflow: "CI", status: "COMPLETED", conclusion: "FAILURE", jobId: 9002 },
               { name: "lint", workflow: "CI", status: "COMPLETED", conclusion: "SUCCESS", jobId: 9003 },
               { name: "build", workflow: "CI", status: "COMPLETED", conclusion: "SUCCESS", jobId: 9004 },
+              { name: "e2e", workflow: "CI", status: "COMPLETED", conclusion: "FAILURE", jobId: 9005 },
               { context: "preview/deploy", state: "SUCCESS", description: "Preview ready" },
             ],
           }),
@@ -111,6 +116,7 @@ export function makeWorld(at = Date.now()) {
         ownerType: "user",
         title: "Tome skills roadmap",
         closed: false,
+        workflows: { itemClosed: true, autoClose: true },
         repos: ["DDnim/tome-skill"],
         fields: [
           { id: "F_title", name: "Title", dataType: "TITLE" },

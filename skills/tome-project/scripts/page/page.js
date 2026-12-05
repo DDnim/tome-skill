@@ -228,6 +228,9 @@ async function showProject(id) {
   const ref = (i) => (i.kind === "draft" ? t("Draft") : many() ? `${i.repo.split("/")[1]}#${i.number}` : `#${i.number}`);
   const refOfKey = (k) => (items.get(k) ? ref(items.get(k)) : k.startsWith("draft:") ? t("Draft") : `#${k.split("#")[1]}`);
   const inView = (i) => (p.kind === "project" ? i.inProject === true && !i.archived : true);
+  // An archived repo's issues and pull requests: GitHub lets nothing change them (a Project's fields of them still can).
+  const readOnly = (i) => Boolean(i.repo && p.repoFacts?.[i.repo]?.archived);
+  const roTag = (i) => (readOnly(i) ? `<span class="ro" title="${esc(t("The repo is archived: GitHub lets nothing change its issues and pull requests."))}">${esc(t("read-only"))}</span>` : "");
   const fieldDefs = () => (p.project?.fields ?? []).filter((f) => ["single", "iteration"].includes(f.type));
   state.groupBy = p.kind === "project" ? (p.project?.status ? `field:${p.project.status}` : "repo") : "milestone";
   if (asked && items.has(asked)) {
@@ -485,7 +488,7 @@ async function showProject(id) {
           g.items
             .map((k) => {
               const i = items.get(k);
-              return `<div class="row${k === state.sel ? " sel" : ""}${state.lit.has(k) ? " lit" : ""}" data-key="${esc(k)}">${iconOf(i)}<span class="t">${esc(i.title)}</span><span class="age">${pins.has(k) ? `<span class="pin">${pins.get(k)}</span>` : ""}${esc(ago(i.updatedAt))}</span><span class="m">${metaOf(i)}</span></div>`;
+              return `<div class="row${k === state.sel ? " sel" : ""}${state.lit.has(k) ? " lit" : ""}" data-key="${esc(k)}">${iconOf(i)}<span class="t">${esc(i.title)}${roTag(i)}</span><span class="age">${pins.has(k) ? `<span class="pin">${pins.get(k)}</span>` : ""}${esc(ago(i.updatedAt))}</span><span class="m">${metaOf(i)}</span></div>`;
             })
             .join("")
         );
@@ -573,7 +576,7 @@ async function showProject(id) {
     const row = (i) => {
       const prc = i.kind === "issue" && i.linkedPrs?.length ? i.linkedPrs.map((x) => `<span class="lk${items.get(x.key) && failing(items.get(x.key)) ? " st bad" : ""}">${iconOf(items.get(x.key) ?? { kind: "pr", state: x.state })}${esc(refOfKey(x.key))} · ${esc(x.state)}</span>`).join(" ") : i.kind === "pr" ? checksText(i) : "";
       const mid = p.kind === "project" ? fields.map((f) => `<span class="cs">${esc(i.fields?.[f.name] ?? "")}</span>`).join("") : `<span class="cs">${(i.labels ?? []).map((l) => `<span class="chip">${esc(l)}</span>`).join("")}</span>`;
-      return `<div class="tr${i.key === state.sel ? " sel" : ""}${state.checked.has(i.key) ? " checked" : ""}${state.lit.has(i.key) ? " lit" : ""}" data-key="${esc(i.key)}"><button class="cb${state.checked.has(i.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? "—" : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${pins.has(i.key) ? `<span class="pin">${pins.get(i.key)}</span>` : ""}</span>${mid}<span class="who">${i.assignees?.[0] ? avatar(i.assignees[0]) : ""}</span><span class="prc">${prc}</span><span class="age">${esc(ago(i.updatedAt))}</span></div>`;
+      return `<div class="tr${i.key === state.sel ? " sel" : ""}${state.checked.has(i.key) ? " checked" : ""}${state.lit.has(i.key) ? " lit" : ""}" data-key="${esc(i.key)}"><button class="cb${state.checked.has(i.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? "—" : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${pins.has(i.key) ? `<span class="pin">${pins.get(i.key)}</span>` : ""}</span>${mid}<span class="who">${i.assignees?.[0] ? avatar(i.assignees[0]) : ""}</span><span class="prc">${prc}</span><span class="age">${esc(ago(i.updatedAt))}</span></div>`;
     };
     const ghead = (g) => {
       const sel = state.group?.group.view === "list" && state.group.group.by === state.groupBy && state.group.group.value === (g.value ?? null);
@@ -749,6 +752,7 @@ async function showProject(id) {
       facts.push(`<span class="dim"><span class="add">+${x.additions ?? 0}</span> <span class="del">−${x.deletions ?? 0}</span> · ${esc(t("{n} files", { n: x.files ?? 0 }))}</span>`);
     }
     if (p.kind === "project" && i.inProject === false) facts.push(`<span class="chip st warn">${esc(t("not in this project"))}</span>`);
+    if (readOnly(i)) facts.push(`<span class="chip st">${esc(t("read-only: the repo is archived"))}</span>`);
     html += `<div class="facts">${facts.join("")}</div>`;
     if (d?.error) html += `<div class="banner bad">${esc(t("GitHub could not be read: {why}", { why: d.error }))}</div>`;
     if (!det) {

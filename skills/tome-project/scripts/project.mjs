@@ -25,17 +25,27 @@ import { GhError, repoOf, SCOPE_FIX, SCOPE_TEXT } from "./gh.mjs";
 import { PageServer, refuse } from "./page-server.mjs";
 import { detail } from "./show.mjs";
 import { Fail, findItem, homeDir, loadSnapshot, parseSpec, Projects, revOf, STATUS, syncing, titleOf } from "./store.mjs";
-import { rateLow, sync } from "./sync.mjs";
+import { rateLow, sync, syncEvery, SYNC_EVERY_MS } from "./sync.mjs";
 import { ALL_RULES, inView, lineOf, nowGroups, pick, review } from "./views.mjs";
 
 export const DEFAULT_PORT = 4840;
-export const SYNC_EVERY_MS = 2 * 60 * 1000;
+export { SYNC_EVERY_MS };
 const SEEN_MS = 45 * 1000;
 const TICK_MS = 15 * 1000;
 const SCOPE_RETRY_MS = 10 * 60 * 1000;
 const DETAIL_MS = 60 * 1000;
 const MAX_BODY = 256 * 1024;
 const WRITE_HEADER = "x-tome-project";
+/** A Project's own workflows act a few seconds after a change (a closed issue's card goes to Done): read again after that. */
+const SETTLE_MS = Number(process.env.TOME_PROJECT_SETTLE_MS ?? 5000);
+
+/** After changes in a GitHub Project: wait for its workflows, then read it again, so the page shows what they did. */
+async function settle(entry, projects) {
+  if (entry.kind !== "project") return {};
+  await sleep(SETTLE_MS);
+  const r = await sync(entry, { projects }).catch((e) => ({ error: { message: e.message } }));
+  return { readAgain: r.busy ? "a sync was running" : r.error ? `could not: ${r.error.message}` : r.skipped ? r.note : "after the Project's own workflows" };
+}
 const WAIT_MS = 25000;
 const TAKE_STEP_MS = 400;
 /** How long the page still shows an agent as listening after its wait ended (it asks again right away). */
@@ -67,7 +77,7 @@ export function summary(entry, at = Date.now()) {
     viewer: snap.viewer,
     syncedAt: snap.syncedAt,
     syncing: syncing(entry.id),
-    every: SYNC_EVERY_MS,
+    every: syncEvery(snap),
     rate: snap.rate,
     rateLow: rateLow(snap),
     error: snap.error ?? null,
@@ -108,7 +118,7 @@ function startSync(ctx, entry) {
   return { started: true };
 }
 
-/** Every TICK_MS: a project whose page is open and was read more than SYNC_EVERY_MS ago is read again. */
+/** Every TICK_MS: a project whose page is open and was read longer ago than syncEvery (2 minutes, or more when a sync costs more) is read again. */
 export function tick(ctx, at = Date.now()) {
   const started = [];
   for (const [id, seen] of ctx.seen ?? new Map()) {
@@ -123,7 +133,7 @@ export function tick(ctx, at = Date.now()) {
       continue;
     }
     const snap = loadSnapshot(id);
-    if (snap.syncedAt && at - Date.parse(snap.syncedAt) < SYNC_EVERY_MS) continue;
+    if (snap.syncedAt && at - Date.parse(snap.syncedAt) < syncEvery(snap)) continue;
     if (snap.error && at - Date.parse(snap.error.at ?? 0) < (snap.error.kind === "scope" || snap.error.kind === "auth" ? SCOPE_RETRY_MS : SYNC_EVERY_MS)) continue;
     if (rateLow(snap)) continue;
     if (startSync(ctx, entry).started) started.push(id);
@@ -203,7 +213,9 @@ export async function handle(ctx, req) {
       if (!entry) return bad("id");
       const b = body();
       if (!b || typeof b.change !== "string") return bad("change");
-      return json(200, await undo(entry, loadSnapshot(entry.id), b.change, { by: "page" }));
+      const r = await undo(entry, loadSnapshot(entry.id), b.change, { by: "page" });
+      if (r.undone && entry.kind === "project") setTimeout(() => startSync(ctx, entry), SETTLE_MS).unref?.();
+      return json(200, r);
     }
     if (route === "GET /api/comments") {
       if (!entry) return bad("id");
@@ -498,7 +510,7 @@ async function main(argv) {
         e = thread ? projects.get(thread.project) : projects.find();
       }
       const r = await apply(e, loadSnapshot(e.id), comments, plan);
-      print({ project: titleOf(e), ...r });
+      print({ project: titleOf(e), ...r, ...(r.done.some((d) => !d.unchanged) ? await settle(e, projects) : {}) });
       process.exit(r.failed.length ? 1 : 0);
     }
     if (command === "changes") {
@@ -510,7 +522,7 @@ async function main(argv) {
       const e = chosen(1);
       if (!words.length) fail("undo needs a change's id (changes lists them)");
       const r = await undo(e, loadSnapshot(e.id), words[0]);
-      print({ project: titleOf(e), ...r });
+      print({ project: titleOf(e), ...r, ...(r.undone ? await settle(e, projects) : {}) });
       process.exit(r.refused ? 1 : 0);
     }
     if (command === "comments") {

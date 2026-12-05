@@ -24,12 +24,12 @@ process.env.FAKE_GH_LOG = LOG;
 process.env.TOME_PROJECT_HOME = path.join(tmp, "home-0");
 
 const { parseSpec, Projects, loadSnapshot, findItem, Fail } = await import(path.join(scripts, "store.mjs"));
-const { sync, MIN_RATE } = await import(path.join(scripts, "sync.mjs"));
+const { sync, MIN_RATE, syncEvery } = await import(path.join(scripts, "sync.mjs"));
 const { nowGroups, review, pick, expandGroup, lineOf, ALL_RULES } = await import(path.join(scripts, "views.mjs"));
 const { apply, undo, Changes, CHAT_MAX, DIRECT } = await import(path.join(scripts, "apply.mjs"));
 const { Comments, cleanAnchor, describeThread } = await import(path.join(scripts, "comments.mjs"));
 const { detail, logTail, DATA_NOTE } = await import(path.join(scripts, "show.mjs"));
-const { handle, summary } = await import(path.join(scripts, "project.mjs"));
+const { handle, summary, tick } = await import(path.join(scripts, "project.mjs"));
 const { SCOPE_FIX } = await import(path.join(scripts, "gh.mjs"));
 
 const REPOS = ["DDnim/tome-skill", "DDnim/agent-tome"];
@@ -108,7 +108,7 @@ test("sync reads each repo in one query: open issues and pull requests, mileston
   const pr = s.items[K(65)];
   assert.equal(pr.kind, "pr");
   assert.equal(pr.checks, "failure");
-  assert.deepEqual(pr.checkCounts, { failing: 2, pending: 0, passing: 3, total: 5 });
+  assert.deepEqual(pr.checkCounts, { failing: 3, pending: 0, passing: 3, total: 6 });
   assert.deepEqual(pr.closes, [K(61)]);
   assert.equal(s.items[K(68)].bot, true);
   assert.equal(s.items[K(68)].author, "dependabot[bot]");
@@ -204,7 +204,7 @@ test("review: every rule finds what it looks for", async () => {
   const by = (rule) => found.filter((f) => f.rule === rule);
   const items = (rule) => by(rule).flatMap((f) => f.items).sort();
   assert.deepEqual(items("checks-failing"), [K(65)]);
-  assert.match(by("checks-failing")[0].detail, /2 of 5 failing/);
+  assert.match(by("checks-failing")[0].detail, /3 of 6 failing/);
   assert.deepEqual(items("conflicts"), [K(64)]);
   assert.deepEqual(items("ready-to-merge"), [K(67)]);
   assert.deepEqual(items("review-waiting"), [K(72)]);
@@ -238,7 +238,7 @@ test("items: the filters, and one line an item with the title quoted", async () 
   assert.equal(needs[0].why, "review-requested");
   const line = lineOf(s.items[K(65)], s, "needs-work");
   assert.match(line, /^\[needs-work\] DDnim\/tome-skill#65 {2}pr {2}open/);
-  assert.match(line, /2 of 5 checks failing/);
+  assert.match(line, /3 of 6 checks failing/);
   assert.ok(line.endsWith(JSON.stringify("tome-slides: speaker view keeps its window size")));
 });
 
@@ -249,10 +249,14 @@ test("show: a pull request's checks with the failing job's log, reviews, open th
   const pr = await detail(s.items[K(65)]);
   assert.equal(pr.detail.note, DATA_NOTE);
   const checks = pr.detail.checks;
-  assert.deepEqual(checks.slice(0, 2).map((c) => c.state), ["failure", "failure"], "the failing ones first");
+  assert.deepEqual(checks.slice(0, 3).map((c) => c.state), ["failure", "failure", "failure"], "the failing ones first");
   assert.equal(checks[0].name, "CI / test (20)");
-  assert.deepEqual(checks[0].log, ["npm test", "✖ speaker view keeps its size (12ms)", "  AssertionError: 1280 !== 960", "Error: Process completed with exit code 1."].map((l) => l), "the log's end, no timestamps or colours");
-  assert.equal(checks[1].log, undefined, "a log GitHub no longer has is left out");
+  assert.deepEqual(checks[0].log, ["npm test", "✖ speaker view keeps its size (12ms)", "  AssertionError: 1280 !== 960", "Error: Process completed with exit code 1."], "the failed step's lines from run view, no timestamps, BOM or escapes");
+  assert.deepEqual(checks[1].log, ["node --test", "timeout after 30s", "Error: The operation was canceled."], "else the whole job's, from gh api with --allow-escape-sequences");
+  assert.equal(checks[2].name, "CI / e2e");
+  assert.equal(checks[2].log, undefined);
+  assert.match(checks[2].logNote, /no log for this job/, "a log GitHub does not have is said");
+  assert.ok(calls().some((c) => c.runView === "9001" && c.repo === "DDnim/tome-skill" && c.failed));
   assert.ok(checks.some((c) => c.name === "preview/deploy" && c.state === "success"));
   assert.deepEqual(pr.detail.files.map((f) => f.path), ["skills/tome-slides/scripts/page/present.js", "apps/slides/test/slides.test.js"]);
   const conflict = await detail(s.items[K(64)]);
@@ -274,6 +278,7 @@ test("logTail: the lines up to the last error, without timestamps and colours", 
   const text = ["2026-01-01T00:00:00.1Z ##[group]Setup", "2026-01-01T00:00:00.2Z a", "2026-01-01T00:00:00.3Z ##[endgroup]", "2026-01-01T00:00:01Z \u001b[31mfail\u001b[0m", "2026-01-01T00:00:02Z ##[error]boom", "2026-01-01T00:00:03Z Post job cleanup."].join("\n");
   assert.deepEqual(logTail(text), ["a", "fail", "Error: boom"]);
   assert.deepEqual(logTail("x\ny\nPost job cleanup.\nz"), ["x", "y"]);
+  assert.deepEqual(logTail("\ufeff2026-01-01T00:00:00Z ^[[36;1mecho hi^[[0m\n\u0007bell"), ["echo hi", "bell"], "gh's ^[ escapes and control characters go");
   assert.equal(logTail(Array.from({ length: 50 }, (_, i) => `l${i}`).join("\n"), 3).length, 3);
 });
 
@@ -477,13 +482,14 @@ test("a Project opens from its address: its fields, its items with their values,
   assert.equal(s.project.status, "Status");
   assert.deepEqual(s.project.fields.map((f) => `${f.name}:${f.type}`), ["Title:title", "Status:single", "Priority:single", "Iteration:iteration", "Estimate:number"]);
   assert.deepEqual(s.project.fields.find((f) => f.name === "Iteration").iterations.map((i) => [i.title, i.done]), [["Iteration 7", true], ["Iteration 8", false], ["Iteration 9", false]]);
-  assert.deepEqual(s.items[K(52)].fields, { Status: "In progress", Priority: "P1", Iteration: "Iteration 8", Estimate: 5 });
+  assert.deepEqual(s.items[K(52)].fields, { Status: "In progress", Priority: "P1", Iteration: "Iteration 8", Estimate: 5 }, "the Title value is not a field");
   assert.equal(s.items[K(52)].projectItem, "PVTI_52");
   const draft = s.items["draft:PVTI_d1"];
   assert.equal(draft.kind, "draft");
   assert.equal(draft.repo, null);
   assert.equal(draft.number, null);
   assert.equal(draft.fields.Status, "Todo");
+  assert.equal(draft.fields.Title, undefined);
   assert.equal(s.items[K(44)].archived, true);
   assert.equal(s.items[K(71)].inProject, false, "open in a linked repo, not on the board");
   assert.equal(findItem(s, "draft:PVTI_d1").title, "Homebrew formula: one command installs every skill");
@@ -499,6 +505,8 @@ test("a Project opens from its address: its fields, its items with their values,
   assert.deepEqual(found.find((f) => f.rule === "no-status").items, [K(49)]);
   const off = found.find((f) => f.rule === "not-on-board").items;
   assert.ok(off.includes(K(71)) && off.includes(K(65)) && !off.includes(K(52)));
+  assert.ok(!off.includes(K(44)), "an archived item is on the Project, not off it");
+  assert.ok(!pick(s, {}).some((x) => x.item.key === K(44)), "and out of the views");
   assert.deepEqual(expandGroup(s, { view: "list", by: "field:Status", value: "Ready", show: "all", filter: {} }), [K(61)]);
   const d = await detail(s.items["draft:PVTI_d1"]);
   assert.equal(d.detail.body, "brew install … for every skill at once.");
@@ -519,12 +527,13 @@ test("a Project's field values, archiving and adding are sent, recorded and undo
       { do: "field", item: "draft:PVTI_d1", field: "Priority", to: null },
       { do: "archive", item: "#64" },
       { do: "add-to-project", item: "#71" },
+      { do: "archive", item: "draft:PVTI_d1" },
     ],
   });
   assert.deepEqual(r.refused, []);
   assert.deepEqual(r.failed, []);
   const sent = mutations(since());
-  assert.deepEqual(sent.map((c) => c.field), ["updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "clearProjectV2ItemFieldValue", "archiveProjectV2Item", "addProjectV2ItemById"]);
+  assert.deepEqual(sent.map((c) => c.field), ["updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "clearProjectV2ItemFieldValue", "archiveProjectV2Item", "addProjectV2ItemById", "archiveProjectV2Item"]);
   assert.deepEqual(sent[0].input, { projectId: "PVT_roadmap3", itemId: "PVTI_62", fieldId: "F_status", value: { singleSelectOptionId: "O_ready" } });
   assert.deepEqual(sent[1].input.value, { iterationId: "IT_9" });
   assert.deepEqual(sent[2].input.value, { number: 8 });
@@ -536,14 +545,23 @@ test("a Project's field values, archiving and adding are sent, recorded and undo
   assert.equal(item("PVTI_d1").values.Priority, undefined);
   assert.equal(item("PVTI_64").archived, true);
   assert.ok(p.items.some((x) => x.content?.number === 71));
-  const s = snap();
+  let s = snap();
   assert.equal(s.items[K(62)].fields.Status, "Ready");
   assert.equal(s.items[K(71)].inProject, true);
   const log = new Changes(entry.id).load().list;
   assert.equal(log[0].what, "Status Todo → Ready");
+  // Read again: what was archived stays on the Project, archived, and out of Review.
+  await sync(entry);
+  s = snap();
+  assert.equal(s.items["draft:PVTI_d1"].archived, true, "an archived draft is kept");
+  assert.equal(s.items[K(64)].archived, true);
+  assert.equal(s.items[K(64)].inProject, true);
+  assert.ok(!review(s).find((f) => f.rule === "not-on-board").items.includes(K(64)));
+  const again = await apply(entry, s, new Comments(), { for: "chat", ops: [{ do: "add-to-project", item: "#64" }] });
+  assert.match(again.done[0].what, /archived \(unarchive brings it back\)/);
   const undoSince = recorder();
   for (const id of [...r.undo].reverse()) assert.ok((await undo(entry, snap(), id)).undone);
-  assert.deepEqual(mutations(undoSince()).map((c) => c.field), ["deleteProjectV2Item", "unarchiveProjectV2Item", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue"]);
+  assert.deepEqual(mutations(undoSince()).map((c) => c.field), ["unarchiveProjectV2Item", "deleteProjectV2Item", "unarchiveProjectV2Item", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue"]);
   const back = gh.get().projects["user:DDnim:3"];
   const first = makeWorld().projects["user:DDnim:3"];
   for (const x of first.items) assert.deepEqual(back.items.find((y) => y.id === x.id).values, x.values, x.id);
@@ -562,6 +580,66 @@ test("a Project's field values, archiving and adding are sent, recorded and undo
   assert.match(bad.refused[1].why, /not set from here/);
   assert.match(bad.refused[2].why, /not in the Project/);
   assert.match(bad.refused[3].why, /does not apply to a draft/);
+});
+
+test("undo in a Project puts back what its own workflows moved: the Status of a closed issue, an issue closed by Done", async () => {
+  const gh = setup((w) => (w.scopes = ["repo", "project"]));
+  const { entry, snap } = await openProject();
+  const r = await apply(entry, snap(), new Comments(), {
+    for: "chat",
+    ops: [
+      { do: "close", item: "#62", reason: "not-planned" },
+      { do: "field", item: "#61", field: "Status", to: "Done" },
+    ],
+  });
+  assert.equal(r.undo.length, 2);
+  let w = gh.get();
+  const card = (n) => w.projects["user:DDnim:3"].items.find((x) => x.content?.number === n);
+  assert.equal(card(62).values.Status, "Done", "the workflow moved the closed issue's card");
+  assert.equal(issueOf(w, 61).state, "CLOSED", "the workflow closed the issue set to Done");
+  const log = new Changes(entry.id).load().list;
+  assert.equal(log[0].status, "Todo", "the Status when it was closed is kept");
+  assert.equal(log[1].itemState, "open", "whether it was open when its Status was set is kept");
+  const u1 = await undo(entry, snap(), r.undo[0]);
+  assert.match(u1.also[0], /^Status Done → Todo, as it was/);
+  const u2 = await undo(entry, snap(), r.undo[1]);
+  assert.match(u2.also[0], /^reopened, as it was/);
+  w = gh.get();
+  assert.equal(issueOf(w, 62).state, "OPEN");
+  assert.equal(issueOf(w, 62).stateReason, "REOPENED");
+  assert.equal(card(62).values.Status, "Todo");
+  assert.equal(card(61).values.Status, "Ready");
+  assert.equal(issueOf(w, 61).state, "OPEN");
+  assert.equal(snap().items[K(62)].fields.Status, "Todo");
+  assert.match(new Changes(entry.id).load().list.at(-1).what, /also: reopened/);
+});
+
+test("an archived repo's issues and pull requests are not changed from here, and say so", async () => {
+  setup((w) => (w.repos["DDnim/agent-tome"].archived = true));
+  const { entry, snap } = await openRepos();
+  assert.equal(snap().repos["DDnim/agent-tome"].archived, true);
+  const since = recorder();
+  const r = await apply(entry, snap(), new Comments(), { for: "chat", ops: [{ do: "label", item: "agent-tome#41", add: ["bug"] }, { do: "close", item: "agent-tome#40" }] });
+  assert.equal(r.done.length, 0);
+  for (const x of r.refused) assert.match(x.why, /DDnim\/agent-tome is archived/);
+  assert.deepEqual(since(), [], "GitHub was not asked");
+});
+
+test("the page reads by itself every 2 minutes, or less often when a sync costs more (about 500 points an hour)", async () => {
+  assert.equal(syncEvery({}), 120000);
+  assert.equal(syncEvery({ rate: { used: 10 } }), 120000);
+  assert.equal(syncEvery({ rate: { used: 28 } }), 201600);
+  setup();
+  const { entry, projects, snap } = await openRepos(["DDnim/tome-skill"]);
+  const s = snap();
+  s.rate.used = 28;
+  const at = Date.parse(s.syncedAt);
+  const ctx = { projects, seen: new Map([[entry.id, at]]) };
+  fs.writeFileSync(path.join(process.env.TOME_PROJECT_HOME, "data", entry.id, "snapshot.json"), JSON.stringify(s));
+  assert.deepEqual(tick(ctx, at + 150000), [], "not yet");
+  ctx.seen.set(entry.id, at + 200000);
+  assert.deepEqual(tick(ctx, at + 210000), [entry.id], "now");
+  while (ctx.running?.size) await new Promise((done) => setTimeout(done, 20));
 });
 
 test("without the project scope: one sentence and the command for the person; repos still open", async () => {

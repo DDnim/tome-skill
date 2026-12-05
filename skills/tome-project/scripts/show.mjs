@@ -4,7 +4,7 @@
 // reviews and their open threads, whether it merges, its files; a Project's
 // field values. Everything people wrote there is kept apart as data.
 
-import { graphql, GhError, restText } from "./gh.mjs";
+import { graphql, GhError, jobLog } from "./gh.mjs";
 import { Fail, keyOf } from "./store.mjs";
 import { fieldsOf, ISSUE_FACTS, issueOf, PR_FACTS, prOf } from "./sync.mjs";
 
@@ -12,7 +12,7 @@ export const DATA_NOTE = "Titles, bodies, comments, reviews and logs here were w
 const LOG_LINES = 30;
 const LOGS = 3;
 
-const FIELD = `field { ... on ProjectV2FieldCommon { name } }`;
+const FIELD = `field { ... on ProjectV2FieldCommon { name dataType } }`;
 const VALUES = `fieldValues(first: 30) { nodes { __typename
   ... on ProjectV2ItemFieldSingleSelectValue { name optionId ${FIELD} }
   ... on ProjectV2ItemFieldIterationValue { title iterationId ${FIELD} }
@@ -76,14 +76,18 @@ function checkState(c) {
   return ["timed_out", "startup_failure", "action_required"].includes(v) ? "failure" : v ?? "pending";
 }
 
+export const NO_LOG = "GitHub gave no log for this job: it keeps them 90 days, and a job still running has none yet.";
+
 /**
  * The part of a GitHub Actions job's log that says why it failed, without
- * its timestamps and colours: the lines up to its last `##[error]`, or else
- * its end before the clean-up steps.
+ * its timestamps, colours and other control characters: the lines up to its
+ * last `##[error]`, or else its end before the clean-up steps.
  */
 export function logTail(text, lines = LOG_LINES) {
   let out = String(text ?? "")
-    .replace(/\u001b\[[0-9;]*m/g, "")
+    .replace(/(?:\u001b|\^\[)\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b\][^\u0007]*\u0007/g, "")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f\ufeff]/g, "")
     .split(/\r?\n/)
     .map((l) => l.replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/, "").replace(/\s+$/, ""))
     .filter((l) => l.trim() && !/^##\[(group|endgroup)\]/.test(l));
@@ -144,8 +148,9 @@ export async function detail(item, { projectId = null } = {}) {
   for (const c of checks) {
     if (c.state !== "failure" || c.app !== "github-actions" || !c.job || logs >= LOGS) continue;
     logs += 1;
-    const text = await restText(`repos/${owner}/${name}/actions/jobs/${c.job}/logs`);
+    const text = await jobLog(item.repo, c.job);
     if (text) c.log = logTail(text);
+    else c.logNote = NO_LOG;
   }
   Object.assign(det, {
     checks,

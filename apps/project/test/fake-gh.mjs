@@ -202,10 +202,13 @@ function prNode(repo, p) {
 const projectUrl = (p) => `https://github.com/${p.ownerType === "org" ? "orgs" : "users"}/${p.owner}/projects/${p.number}`;
 function valuesOf(p, it) {
   const nodes = [];
-  for (const [name, v] of Object.entries(it.values ?? {})) {
+  // As GitHub does: the item's title is a value too, of the field Title (TITLE).
+  const title = it.draft ? it.draft.title : world.repos[it.content?.repo]?.[["issues", "pulls"].find((k) => world.repos[it.content.repo][k].some((x) => x.number === it.content.number))]?.find((x) => x.number === it.content.number)?.title;
+  const values = { ...(p.fields.some((f) => f.dataType === "TITLE") && title ? { [p.fields.find((f) => f.dataType === "TITLE").name]: title } : {}), ...(it.values ?? {}) };
+  for (const [name, v] of Object.entries(values)) {
     const f = p.fields.find((x) => x.name === name);
     if (!f || v === null || v === undefined) continue;
-    const field = { id: f.id, name: f.name };
+    const field = { id: f.id, name: f.name, dataType: f.dataType };
     if (f.dataType === "SINGLE_SELECT") nodes.push({ __typename: "ProjectV2ItemFieldSingleSelectValue", name: v, optionId: f.options.find((o) => o.name === v)?.id, field });
     else if (f.dataType === "ITERATION") nodes.push({ __typename: "ProjectV2ItemFieldIterationValue", title: v, iterationId: f.iterations.find((x) => x.title === v)?.id, field });
     else if (f.dataType === "NUMBER") nodes.push({ __typename: "ProjectV2ItemFieldNumberValue", number: v, field });
@@ -267,7 +270,7 @@ function query(op, v, text) {
     const repo = `${v.owner}/${v.name}`;
     const r = world.repos[repo];
     if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { rateLimit: rate(), viewer: { login: world.viewer }, repository: null });
-    const repository = { nameWithOwner: repo, url: `https://github.com/${repo}`, isArchived: false, viewerPermission: "ADMIN" };
+    const repository = { nameWithOwner: repo, url: `https://github.com/${repo}`, isArchived: r.archived === true, viewerPermission: r.archived ? "READ" : "ADMIN" };
     if (v.withMeta) {
       repository.defaultBranchRef = { name: r.defaultBranch ?? "main", target: { statusCheckRollup: r.mainChecks ? { state: r.mainChecks } : null } };
       repository.latestRelease = r.release ?? null;
@@ -288,8 +291,16 @@ function query(op, v, text) {
     const kind = /organization\(login/.test(text) ? "org" : "user";
     const p = world.projects?.[`${kind}:${v.login}:${v.number}`];
     if (!p) return notFound(`Could not resolve to a ProjectV2 with the number ${v.number}.`, { rateLimit: rate(), viewer: { login: world.viewer }, owner: { projectV2: null } });
-    const proj = { id: p.id, number: p.number, title: p.title, url: projectUrl(p), closed: p.closed === true, items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: p.items.map((it) => itemNode(p, it)) } };
+    // As GitHub does: items lists only those not archived; the query asks for the archived ones apart.
+    const proj = { id: p.id, number: p.number, title: p.title, url: projectUrl(p), closed: p.closed === true, items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: p.items.filter((it) => !it.archived).map((it) => itemNode(p, it)) } };
     if (v.withMeta) {
+      proj.archived = {
+        nodes: p.items.filter((it) => it.archived).map((it) => {
+          if (it.draft) return { id: it.id, type: "DRAFT_ISSUE", content: { __typename: "DraftIssue", id: it.draft.id, title: it.draft.title } };
+          const n = itemNode(p, it).content;
+          return { id: it.id, type: n.__typename === "PullRequest" ? "PULL_REQUEST" : "ISSUE", content: { __typename: n.__typename, number: n.number, title: n.title, state: n.state, repository: n.repository } };
+        }),
+      };
       proj.repositories = { nodes: (p.repos ?? []).map((nameWithOwner) => ({ nameWithOwner })) };
       proj.fields = { nodes: p.fields.map(fieldNode) };
     }
@@ -403,6 +414,11 @@ function mutation(field, input) {
       const t = target(input.issueId);
       Object.assign(t.item, { state: "CLOSED", stateReason: input.stateReason ?? "COMPLETED", closedAt: nowIso(), duplicateOf: input.duplicateIssueId ? byId(input.duplicateIssueId).item.number : null });
       touch(t.item);
+      // A Project's "Item closed" workflow: its card goes to Done (GitHub: a few seconds later).
+      for (const p of Object.values(world.projects ?? {})) {
+        if (!p.workflows?.itemClosed) continue;
+        for (const it of p.items) if (it.content?.repo === t.repo && it.content?.number === t.item.number) it.values = { ...(it.values ?? {}), Status: "Done" };
+      }
       return done();
     }
     case "reopenIssue": {
@@ -424,6 +440,11 @@ function mutation(field, input) {
       const v = input.value ?? {};
       it.values = { ...(it.values ?? {}), [f.name]: v.singleSelectOptionId ? f.options.find((o) => o.id === v.singleSelectOptionId).name : v.iterationId ? f.iterations.find((x) => x.id === v.iterationId).title : v.number ?? v.date ?? v.text };
       it.updatedAt = nowIso();
+      // A Project's "Auto-close issue" workflow: an issue set to Done is closed (GitHub: within a second).
+      if (p.workflows?.autoClose && f.name === "Status" && it.values.Status === "Done" && it.content) {
+        const issue = world.repos[it.content.repo]?.issues.find((x) => x.number === it.content.number);
+        if (issue && issue.state === "OPEN") Object.assign(issue, { state: "CLOSED", stateReason: "COMPLETED", closedAt: nowIso(), updatedAt: nowIso() });
+      }
       return done();
     }
     case "clearProjectV2ItemFieldValue": {
@@ -475,10 +496,22 @@ if (args[0] === "api" && args[1] === "graphql") {
     query(op, variables, text);
   }
 } else if (args[0] === "api") {
-  log({ rest: args[1] });
-  const job = /^repos\/[^/]+\/[^/]+\/actions\/jobs\/(\d+)\/logs$/.exec(args[1]);
-  if (job && world.jobLogs?.[job[1]]) out(world.jobLogs[job[1]]);
-  out(undefined, { code: 1, err: "gh: HTTP 410: Gone\n" });
+  // A job's whole log. Like gh 2.100: a log with terminal escapes comes only with --allow-escape-sequences.
+  const allow = args.includes("--allow-escape-sequences");
+  const where = args.filter((a) => !a.startsWith("--"))[1];
+  log({ rest: where, allow });
+  const job = /^repos\/[^/]+\/[^/]+\/actions\/jobs\/(\d+)\/logs$/.exec(where ?? "");
+  const text = job ? world.apiLogs?.[job[1]] : null;
+  if (!text) out(undefined, { code: 1, err: "gh: HTTP 410: Gone\n" });
+  if (/\u001b/.test(text) && !allow) out(undefined, { code: 1, err: "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n" });
+  out(text);
+} else if (args[0] === "run" && args[1] === "view") {
+  // The failed step's lines of a job: `job<TAB>step<TAB>time text`, escapes written as ^[, a BOM before the first.
+  const job = args[args.indexOf("--job") + 1];
+  log({ runView: job, repo: args[args.indexOf("--repo") + 1], failed: args.includes("--log-failed") });
+  const text = world.jobLogs?.[job];
+  if (!text) out(undefined, { code: 1, err: "failed to get run log: log not found\n" });
+  out(text.split("\n").map((l, i) => `test\tRun the tests\t${i === 0 ? "\ufeff" : ""}${l.replace(/\u001b/g, "^[")}`).join("\n") + "\n");
 } else if (args[0] === "repo" && args[1] === "view") {
   log({ repoView: true });
   if (world.cwdRepo) out(world.cwdRepo + "\n");

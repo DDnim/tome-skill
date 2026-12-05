@@ -15,6 +15,7 @@
 import path from "node:path";
 import { graphql, GhError } from "./gh.mjs";
 import { atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, saveSnapshot, shortRef } from "./store.mjs";
+import { VALUE_TYPES } from "./sync.mjs";
 
 export const CHAT_MAX = 5;
 export const MAX_OPS = 50;
@@ -41,7 +42,7 @@ const NOT_YET = {
 
 // ---- reading an item as it is now ----
 
-const FIELD = `field { ... on ProjectV2FieldCommon { id name } }`;
+const FIELD = `field { ... on ProjectV2FieldCommon { id name dataType } }`;
 const VALUES = `fieldValues(first: 30) { nodes { __typename
   ... on ProjectV2ItemFieldSingleSelectValue { name optionId ${FIELD} }
   ... on ProjectV2ItemFieldIterationValue { title iterationId ${FIELD} }
@@ -101,7 +102,7 @@ function valuesOf(node) {
   const out = {};
   for (const v of node?.fieldValues?.nodes ?? []) {
     const name = v?.field?.name;
-    if (!name) continue;
+    if (!name || (v.field.dataType && !VALUE_TYPES.includes(v.field.dataType))) continue;
     const value = "optionId" in v ? v.name : "iterationId" in v ? v.title : "text" in v ? v.text : "number" in v ? v.number : "date" in v ? v.date : null;
     out[name] = { value, fieldId: v.field.id };
   }
@@ -182,6 +183,8 @@ const needItemInProject = (c, n) => {
   if (!n.projectItem) throw new Fail("Invalid", "the item is not in the Project");
   return n.projectItem;
 };
+/** The changes made on the issue or pull request itself (the rest are a Project's): none in an archived repo. */
+const REPO_SIDE = ["label", "assignee", "milestone", "type", "parent", "blocked-by", "close", "reopen"];
 const ISSUE = ["issue"];
 const REPO_ITEMS = ["issue", "pr"];
 const ANY = ["issue", "pr", "draft"];
@@ -443,6 +446,49 @@ function sorted(v) {
   return Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])]));
 }
 
+// ---- a Project's own workflows ----
+
+// A new GitHub Project has two workflows on: "Item closed" moves a closed
+// issue's card to Done (a few seconds later), and "Auto-close issue" closes
+// an issue whose Status is set to Done (within a second). Neither runs the
+// other way, so an undo puts their step back too: what the Status was when
+// an issue was closed or reopened, and whether the issue was open when its
+// Status was set.
+
+/** What the Project's workflows may change after this change, as it was before it: kept with the change. */
+function workflowWitness(c, n, kind, op) {
+  const status = c.snap.project?.status;
+  if (!status || !n.projectItem || n.kind === "draft") return {};
+  if (kind === "close" || kind === "reopen") return { status: n.projectItem.values?.[status]?.value ?? null };
+  if (kind === "field" && op.field === status) return { itemState: n.state };
+  return {};
+}
+
+/** After an undo: the Status, or the issue's being open, put back when the Project's workflows moved it. Says what it did. */
+async function putWorkflowBack(c, item, change) {
+  const status = c.snap.project?.status;
+  if (!status || item.kind === "draft") return [];
+  const also = [];
+  if (["close", "reopen"].includes(change.do) && "status" in change) {
+    const n = await readNow(c, item);
+    const was = n.projectItem?.values?.[status]?.value ?? null;
+    if (n.projectItem && was !== change.status) {
+      await KINDS.field.send(c, n, was, change.status, item, { field: status });
+      if (c.snap.items[item.key]) KINDS.field.patch(c.snap.items[item.key], change.status, { field: status });
+      also.push(`${status} ${was ?? "none"} → ${change.status ?? "none"}, as it was (the Project had moved it)`);
+    }
+  }
+  if (change.do === "field" && change.itemState === "open") {
+    const n = await readNow(c, item);
+    if (n.state === "closed") {
+      await toState(c, n, { state: "open" });
+      if (c.snap.items[item.key]) Object.assign(c.snap.items[item.key], { state: "open", reason: null, closedAt: null });
+      also.push("reopened, as it was (the Project had closed it)");
+    }
+  }
+  return also;
+}
+
 // ---- the log ----
 
 export class Changes {
@@ -513,6 +559,7 @@ export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) 
     if (!item) return refuse(i, op, `${itemWord(op) || "no item"} is not an item of this project (sync, or open its repo)`);
     if (scope.keys && !scope.keys.has(item.key)) return refuse(i, op, `comment ${scope.thread.n} does not point at ${shortRef(item)}: only what the person pointed at is changed from here`);
     if (!KINDS[kind].kinds.includes(item.kind)) return refuse(i, op, `${kind} does not apply to ${item.kind === "draft" ? "a draft" : item.kind === "pr" ? "a pull request" : "an issue"}`);
+    if (REPO_SIDE.includes(kind) && item.repo && snap.repos?.[item.repo]?.archived) return refuse(i, op, `${item.repo} is archived: GitHub does not let its issues and pull requests change (a Project's fields of them still can)`);
     ready.push({ i, op, item, kind });
   });
   if (scope.kind === "chat") {
@@ -533,7 +580,7 @@ export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) 
       const n = await readNow(c, r.item);
       if (["field", "archive", "unarchive"].includes(r.kind) && !n.projectItem) throw new Fail("Invalid", `${shortRef(r.item)} is not in the Project`);
       if (r.kind === "add-to-project" && n.projectItem) {
-        out.done.push({ op: r.i, item: r.item.key, what: "already in the Project", unchanged: true });
+        out.done.push({ op: r.i, item: r.item.key, what: n.projectItem.archived ? "already in the Project, archived (unarchive brings it back)" : "already in the Project", unchanged: true });
         continue;
       }
       const from = K.value(n, op);
@@ -543,7 +590,7 @@ export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) 
         continue;
       }
       const v = log.load();
-      const change = { id: `c${v.next}`, at: null, by, for: scope.for, item: r.item.key, title: r.item.title, do: r.kind, op, from, to, what: K.what(from, to, op), undone: null };
+      const change = { id: `c${v.next}`, at: null, by, for: scope.for, item: r.item.key, title: r.item.title, do: r.kind, op, from, to, what: K.what(from, to, op), undone: null, ...workflowWitness(c, n, r.kind, op) };
       await K.send(c, n, from, to, r.item, op, change);
       change.at = now();
       const v2 = log.load();
@@ -575,18 +622,20 @@ export async function undo(entry, snap, id, { by = "agent" } = {}) {
   const change = log.get(id);
   if (change.undone) return { refused: `${id} was put back already (${change.undone.by})`, change: id };
   const K = KINDS[change.do];
-  const item = snap.items[change.item] ?? (change.item.startsWith("draft:") ? null : { key: change.item, kind: "issue", repo: change.item.split("#")[0], number: Number(change.item.split("#")[1]), title: change.title });
-  if (!item) return { refused: `${change.title}: the draft is no longer in the project`, change: id };
+  const item = snap.items[change.item] ?? (change.item.startsWith("draft:") ? { key: change.item, kind: "draft", title: change.title } : { key: change.item, kind: "issue", repo: change.item.split("#")[0], number: Number(change.item.split("#")[1]), title: change.title });
   const c = { snap, repoIds: new Map(), users: new Map() };
   const n = await readNow(c, item);
   const current = K.value(n, change.op);
-  if (!same(current, change.to)) {
+  // Closed or open is what close and reopen made; GitHub says REOPENED of a reopened issue, which is not what it had.
+  const still = ["close", "reopen"].includes(change.do) ? current?.state === change.to?.state : same(current, change.to);
+  if (!still) {
     return { refused: `${shortRef(item)} is no longer what ${id} made it (now ${JSON.stringify(current)}, it sent ${JSON.stringify(change.to)}): left as it is`, change: id, now: current };
   }
   if (change.do === "add-to-project" && !n.projectItem) return { refused: `${shortRef(item)} is no longer in the Project`, change: id };
   await K.send(c, n, current, change.from, item, change.op, null);
+  const also = await putWorkflowBack(c, item, change);
   const v = log.load();
-  const back = { id: `c${v.next}`, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, op: change.op, from: current, to: change.from, what: `undo ${id}: ${K.what(current, change.from, change.op)}`, undone: null, undoOf: id };
+  const back = { id: `c${v.next}`, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, op: change.op, from: current, to: change.from, what: `undo ${id}: ${K.what(current, change.from, change.op)}${also.length ? ` (also: ${also.join("; ")})` : ""}`, undone: null, undoOf: id, ...(also.length ? { also } : {}) };
   v.next += 1;
   v.list.push(back);
   const first = v.list.find((x) => x.id === id);
@@ -596,5 +645,5 @@ export async function undo(entry, snap, id, { by = "agent" } = {}) {
     K.patch(snap.items[change.item], change.from, change.op, change, current);
     saveSnapshot(entry.id, snap);
   }
-  return { undone: id, change: back.id, what: back.what };
+  return { undone: id, change: back.id, what: back.what, ...(also.length ? { also } : {}) };
 }

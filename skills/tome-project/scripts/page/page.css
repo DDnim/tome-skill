@@ -123,6 +123,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .chip.x::after { content: "×"; margin-left: 2px; color: var(--dim); }
 .pin { display: inline-block; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 10px; background: var(--pin); color: #fff; font: 600 11px/20px -apple-system, sans-serif; text-align: center; flex: none; }
 .pin.done { background: var(--new); }
+.ro { display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--dim); font: 500 10px/15px -apple-system, sans-serif; vertical-align: 1px; flex: none; }
 .st.bad { color: var(--bad); } .st.ok { color: var(--new-text); } .st.warn { color: var(--warn); }
 
 /* middle */

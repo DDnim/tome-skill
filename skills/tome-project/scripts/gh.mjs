@@ -92,10 +92,30 @@ export async function graphql(query, variables = {}) {
   return data;
 }
 
-/** A REST call that answers text (a job's log): the text, or null when it could not be had. */
-export async function restText(apiPath) {
-  const r = await run(["api", apiPath], { ms: 30 * 1000 });
-  return r.code === 0 ? r.stdout : null;
+/**
+ * A failed GitHub Actions job's log, or null when GitHub has none (it keeps
+ * logs 90 days; a job still running has none yet). First the failed step's
+ * lines (`gh run view --log-failed`, each `job<TAB>step<TAB>time text`),
+ * else the whole job's (`gh api …/logs`: newer gh answers it only with
+ * --allow-escape-sequences, older gh has no such flag).
+ */
+export async function jobLog(repo, jobId) {
+  const failed = await run(["run", "view", "--repo", repo, "--job", String(jobId), "--log-failed"], { ms: 60 * 1000 });
+  if (failed.code === 0 && failed.stdout.trim()) {
+    return failed.stdout
+      .split(/\r?\n/)
+      .map((l) => {
+        const parts = l.split("\t");
+        return parts.length >= 3 ? parts.slice(2).join("\t") : l;
+      })
+      .join("\n");
+  }
+  const logs = `repos/${repo}/actions/jobs/${jobId}/logs`;
+  for (const args of [["api", "--allow-escape-sequences", logs], ["api", logs]]) {
+    const r = await run(args, { ms: 30 * 1000 });
+    if (r.code === 0 && r.stdout.trim()) return r.stdout;
+  }
+  return null;
 }
 
 /** The GitHub repo of a folder as gh sees it (`owner/name`), or null. */

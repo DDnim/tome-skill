@@ -41,14 +41,16 @@ Project's address or its title; left out when only one is open.
 - `share` → the page also opens from the person's phone, over Tailscale: prints `tailscale`, a link only
   devices on their tailnet can open, and only with the key it holds. Off until `share`, on until `share --off`.
   While shared, `open` prints the `tailscale` link beside `url`: give the person both.
-- `sync [P]` → reads GitHub again now. The page does it by itself every 2 minutes while it is open.
+- `sync [P]` → reads GitHub again now. The page does it by itself while it is open: every 2 minutes, or less
+  often when a sync costs more, to spend at most about 500 of the hour's 5000 points.
 - `items [P]` → a line an item: `[why] owner/name#12  kind  state  · facts · "title"`. `--needs me` (what
   waits for the person, with why; `--needs everyone`), `--milestone T|none`, `--label L|none`,
   `--assignee LOGIN|@me|none`, `--repo NAME`, `--field Status=Ready` (`Status=`: none), `--kind
   issue|pr|draft`, `--state open|closed|all`, `--json`.
 - `show [P] <item>` → one item whole, read fresh: body, the last comments, sub-issues, parent, blockers, pull
-  requests; a pull request's checks (a failing GitHub Actions job with the end of its log), reviews and their
-  open threads, whether it merges, its files; a Project's field values.
+  requests; a pull request's checks (a failing GitHub Actions job with the end of its log, or `logNote` when
+  GitHub has none: it keeps logs 90 days), reviews and their open threads, whether it merges, its files; a
+  Project's field values.
 - `review [P]` → `{findings, by, list: [{rule, group, items, detail}]}` (below). `--rule <rule>`.
 - `apply [P] <file>` (or `-`, the JSON on stdin) → sends a batch of changes (below).
 - `changes [P]` → what `apply` sent and `undo` put back, newest first, each with its old and new value.
@@ -136,6 +138,12 @@ Report the findings grouped, the worst first (failing, conflicts, due), with the
   is recorded with its old value (`changes`), shows on the page's Changes panel, and `undo <id>` (or Undo on
   the page) puts it back, unless the item changed since: then it is left as it is and the answer says how it
   is now.
+- A GitHub Project's own workflows act on a change a few seconds later: closing an issue moves its card to
+  Done, setting Status to Done closes the issue, and neither goes back by itself. `undo` puts their step back
+  too (the Status when the issue was closed, the issue's being open when its Status was set) and says so in
+  `also`. In a Project, `apply` and `undo` read it again a few seconds after (`readAgain`).
+- An archived repo's issues and pull requests are refused before GitHub is asked (a Project's fields of them
+  still change); the page marks them read-only. A Project's archived items are kept, out of the views.
 - The answer: `done` (each with its `change` id), `refused` (with `why`), `failed` (GitHub said no), `undo`.
 - Not sent from here, refused with why: a comment, a new issue, an edited title or body, a review, a draft
   item, anything said in the person's name; merging, deleting a branch, moving or deleting an issue: anything
