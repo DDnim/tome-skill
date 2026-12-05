@@ -169,7 +169,8 @@ node skills/tome-pipeline/scripts/pipeline.mjs resume pipelines/每日新闻  # 
 node skills/tome-pipeline/scripts/pipeline.mjs answer pipelines/每日新闻 pick "…" --resume   # 回答等着的问题，然后接着跑
 node skills/tome-pipeline/scripts/pipeline.mjs status pipelines/每日新闻
 node skills/tome-pipeline/scripts/pipeline.mjs schedule pipelines/每日新闻 --cron "0 6 * * *"   # 打印定时任务要执行的命令
-node skills/tome-pipeline/scripts/pipeline.mjs skill pipelines/每日新闻    # 按 "skill" 字段做成 skill；--print：只打印 SKILL.md，什么都不写
+node skills/tome-pipeline/scripts/pipeline.mjs skill pipelines/每日新闻    # 按 "skill" 字段做成 skill，装到项目里；--user：装到所有会话；--copy / --link；--remove：卸下；--zip <文件>：导出副本给别人
+node skills/tome-pipeline/scripts/pipeline.mjs skills                   # 打开过的流水线做成的 skill，各装在哪
 node skills/tome-pipeline/scripts/pipeline.mjs open | list | close <文件夹> | stop
 node skills/tome-pipeline/scripts/pipeline.mjs comments --wait        # 等人在页面上把评论发给 agent，打印那条评论后结束
 node skills/tome-pipeline/scripts/pipeline.mjs comment-reply <id> "…"  # 回复（--resolve 同时关掉）；comments：没解决的评论
@@ -178,7 +179,7 @@ node skills/tome-pipeline/scripts/pipeline.mjs comment-reply <id> "…"  # 回�
 - **三种步骤**：`sh` 在这次运行里它自己的文件夹中跑文件夹里的脚本（或一行 shell 命令），它需要的步骤的文件夹在 `$IN_<ID>`；`agent` 把 Markdown 提示词交给 `claude -p`（或别的命令，比如 `codex exec`），并告诉它输入在哪、要写哪些文件；`human` 问人一个问题，选项是前面某一步产出的文件里的每一行。
 - **一次运行**按步骤的依赖顺序走，能并行的一起跑（`parallel`，默认 4），每步可以设 `retry` 和 `timeout`。定义、脚本或提示词、输入都没变的步骤，直接用以前那次的结果（把文件链接进来），不再跑；读外面的东西的步骤写 `fresh: true`。
 - **怎么结束**：最后一行 `DONE …`、`FAIL … · <步骤> · <原因> · log <路径>` 或 `WAIT … · <步骤> waits for a person`，退出码 0、1 或 3（2：缺参数，4：这条流水线已经在跑）。`resume` 在同一个文件夹里把失败、等人或中断的运行接着跑。
-- **参数，和独立的 skill**：`params` 是每次运行会变的值（`--set day=2026-12-01`；步骤用 `$PARAM_DAY` 读，值变了只重跑读它的步骤）。`skill` 把流水线做成任何 agent 都能跑的 skill：SKILL.md 带着流水线和这个运行器的副本，自成一体，换台机器也能跑（写 `"link": true` 则只有一份指向文件夹的 SKILL.md，只在这台机器上用）。
+- **参数，和独立的 skill**：`params` 是每次运行会变的值（`--set day=2026-12-01`；步骤用 `$PARAM_DAY` 读，值变了只重跑读它的步骤）。`skill` 把流水线做成任何 agent 都能跑的 skill：SKILL.md 带着流水线和这个运行器的副本，自成一体，换台机器也能跑（装成链接则只有一份指向文件夹的 SKILL.md，只在这台机器上用）。可以装在项目的 `.claude/skills/`，或装到所有会话的 `~/.claude/skills/`；这台机器上有的其他 agent 的 skills 文件夹（`.agents`、`.codex`、`.gemini`）会放一个链接。页面上按每处装、更新、卸下，也能把副本导出成 zip 给别人。
 - **不是守护进程，也不是定时器**：进程跑完一次就结束。由 Bot Tome、launchd、cron 或 CI 来启动；谁启动的谁看退出码和最后一行。
 - **页面**：步骤按依赖画成图，按某次运行里的状态上色（虚线：还没写），上面可以换一次运行。点一步看它的定义、日志和产出：图、音频、视频直接放，文字直接显示，CSV、TSV 显示成表格。等人回答的问题可以在页面上回答，回答后流水线接着跑。
 - **评论**：选一步点「评论」，或者在右边面板最上面的框里对整条流水线说话。「添加注释」只存下来不发；有 agent 在跑 `comments --wait` 时旁边多一个「发给 Agent」，把这一条和之前加的注释一起交给它（文字、哪一步、它的脚本或提示词、你当时看的那次运行和这一步在那次的日志）。agent 改好这一步、从这一步重跑，回复显示在评论下面。

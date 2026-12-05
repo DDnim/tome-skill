@@ -47,8 +47,12 @@ Tell the user what happens, never the mechanism.
 - `status "<folder>"` → the latest run's state and each step's, and its params.
 - `schedule "<folder>" --cron "0 6 * * *"` → prints the command a scheduled job runs, and a crontab line
   (`--set` goes into them). Writes nothing.
-- `skill "<folder>"` → makes the pipeline a skill, from its `skill` field (below): prints `{skill, mode, file,
-  link, state}`, `state` `written` or `unchanged`. `--print`: the SKILL.md on stdout, nothing written.
+- `skill "<folder>"` → installs the pipeline as a skill in its project, from its `skill` field (below): prints
+  `{skill, at, mode, file, links, state}`, `state` `written` or `unchanged`. `--user`: for every session
+  (`~/.claude/skills/`) instead. `--copy` / `--link`: made that way. `--no-agents`: no link in other agents'
+  folders. `--remove`: takes it away from there. `--zip <file>`: a copy in a zip, to give away (installs
+  nothing). `--print`: the SKILL.md on stdout, nothing written. `skills` → the skills of the opened pipelines,
+  place by place.
 - `open "<folder>"` → starts the page (once; later calls reuse it) and prints `url`,
   `http://127.0.0.1:4780/p/<id>`. `open` alone: the list. `list`, `close "<folder>"`, `stop`.
 - `status` (no folder) → whether the page runs, its `port` and `url`, and what it has open (`opened`).
@@ -174,26 +178,51 @@ needs: `results` (`"<step>/<file>"`, the files to tell about when it is done; le
 steps), `to` (the folder for SKILL.md, from the pipeline's folder; left out: `.claude/skills/<name>` in the
 nearest folder above that has a `.claude/`), `link`.
 
-`skill "<folder>"` writes it. Two kinds:
+`skill "<folder>"` installs it. Two places, either or both:
+
+- The project (the default): `.claude/skills/<name>` in the nearest folder above the pipeline that has a
+  `.claude/` (or `to`). The sessions started in that folder have it.
+- Every session (`--user`): `~/.claude/skills/<name>`. Every session of this user has it, wherever it starts.
+
+At each place, the folders other agents read skills from that are there get a link to it (the project:
+`.agents/skills/` beside its `.claude/`; every session: `~/.agents/skills`, `~/.codex/skills`,
+`~/.gemini/config/skills`); `--no-agents` makes none and takes this skill's away. Two kinds, chosen when it is
+installed (`--copy`, `--link`; left out: as it is installed there, else as `link` says):
 
 - A copy (the default): SKILL.md, `pipeline/` (the pipeline's folder without `runs/`, dotfiles, `node_modules` and
   folders of their own git) and `scripts/` (this runner). It is whole by itself: copy the folder to another
   machine or give it to someone, and it runs there with Node alone. Its runs go to `~/.tome-pipeline/runs/<name>`.
   A pipeline whose steps name a path of this machine (`/Users/…`, `~/`, `$HOME`, `$PIPELINE_DIR/..`) or hold a
   symlink can not be copied: `skill` says where, and exits 2. Make those paths the pipeline's own (a file in the
-  folder, a param), or use a link.
-- A link (`"link": true`): only SKILL.md, pointing at the pipeline's folder, for a pipeline that needs this
-  machine (its tools, its accounts, files elsewhere). It runs here only.
+  folder, a param), or install it as a link.
+- A link: only SKILL.md, pointing at the pipeline's folder, for a pipeline that needs this machine (its tools,
+  its accounts, files elsewhere). It runs here only.
 
-When `.agents/skills/` is beside that `.claude/`, a link to the skill goes in it too, for other agents. SKILL.md
-says the params (and how to turn the words after `/<name>` into them), what it makes and how long a whole run
-took, which steps change the outside (`outside`), and how to run it, answer a question, and fix a failed step.
+SKILL.md says the params (and how to turn the words after `/<name>` into them), what it makes and how long a whole
+run took, which steps change the outside (`outside`), and how to run it, answer a question, and fix a failed step.
 Write the params' and steps' notes for that agent: it knows only SKILL.md.
 
-After a change to the pipeline the skill tells the old one: `check` lists it in `todo` (`{skill, state, why,
-file, fix}`) and the page marks it; run `skill` again. A SKILL.md at that place that was not made from this
-pipeline is never written over. Make it again after each change you finish; a copy goes on running the old
-pipeline until then.
+After a change to the pipeline the skill tells the old one: `check` lists each place it is installed at that is not
+up to date in `todo` (`{skill, at, state, why, file, fix}`; `state` `stale`, `renamed` (one under an older name is
+there) or `blocked` (installed as a copy that can not be made now: `fix` makes it a link)), and the page marks it;
+run `skill` again (with `--user` for that place). Nothing else records where it is installed: SKILL.md's first
+comment says which pipeline it came from. A SKILL.md not made from this pipeline is never written over or taken
+away. Make it again after each change you finish; a copy goes on running the old pipeline until then. After the
+skill's name changes, making it again takes the one under the old name away.
+
+`skill "<folder>" --zip <file or folder>` writes a copy in a zip to give away: one folder, `<name>/`, to unzip in
+the skills folder of the one who gets it. Nothing follows it after. It says (`warn`) a param whose default is a path
+of this machine: tell whoever gets it to pass their own with `--set`.
+
+When the person asks in chat:
+
+- "make it a skill" (no `skill` field yet): read the steps and write `skill` in pipeline.json: `name`, a
+  `description` in the words people would say when they want it (what it makes; when to use it), `results`. Then
+  install it where they said (the project, or `--user`), and tell them the name and the words that call it. The
+  page's "Make it a skill…" sends this as a comment.
+- "install it for every session / in this project / remove it": `skill` with `--user` or not, `--remove`. Say the
+  folder and the links it printed, and that a new session has it.
+- "give it to someone": `--zip`, with the `warn` lines.
 
 ## Comments
 
@@ -247,8 +276,10 @@ its files: pictures, sound and video play in the page, text shows, CSV and TSV a
 a person shows its question with the choices; the answer carries the run on. Right: the comments; a step with an
 open comment carries its number. Over the graph: the run's params, each with where it came from (default,
 `--set`, or what it was before a `resume --set`); a step with `outside` carries ↗. A pipeline with `skill` has a
-chip in the bar, `/<name>`, marked when it is to be made again; a click shows where it is, how it runs, and its
-SKILL.md.
+chip in the bar, `/<name>`, with how many places it is installed at, marked when one is to be updated; a click
+shows each place (the project's, every session's) with Install, Update and Remove, Copy or Link, the other
+agents' folders to link from, Export .zip, and the SKILL.md it would make. A pipeline without `skill` has
+"Make it a skill…" there: a comment that asks the agent.
 
 ## What is not here
 
@@ -259,6 +290,6 @@ SKILL.md.
 ## Files this skill touches
 
 It reads the pipeline's folder and writes only in its `runs/` (or where `runs` says: each run's folder, `.lock`
-while a run goes on), the folders `new` makes, and the skill's folder `skill` makes (and its link in
-`.agents/skills/`). Its own notes are in `~/.tome-pipeline/` (`$TOME_PIPELINE_HOME` moves it): the
+while a run goes on), the folders `new` makes, the skill's folders `skill` installs (`.claude/skills/<name>` of the
+project, `~/.claude/skills/<name>`) with their links in other agents' skills folders, and the zip `--zip` writes. Its own notes are in `~/.tome-pipeline/` (`$TOME_PIPELINE_HOME` moves it): the
 opened pipelines, the running page, the comments.
