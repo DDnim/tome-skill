@@ -35,5 +35,6 @@ A side-view game on a grid of tiles: a body that runs and jumps, a level written
 ## Growing it
 
 - Another level: a file in `levels/`, a scene in `game.json`.
-- A moving platform, a spring, a key and a door: a kind in the legend, state in `init`, a few lines in `step`, a box in `things`, a frame in `art/`.
+- A spring or a bounce pad: the library's `bounce` module (`engine pull "<folder>" bounce`): a kind in the legend, one call in `step` after the body has moved, a tweak for how hard it throws. A wall higher than a jump then needs a pad before it: let `sim --targets` say whether the bot still gets through.
+- A moving platform, a key and a door: a kind in the legend, state in `init`, a few lines in `step`, a box in `things`, a frame in `art/`.
 - What two games both needed belongs in the engine library: `engine promote`.

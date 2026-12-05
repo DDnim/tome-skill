@@ -767,6 +767,7 @@ game.mjs share                          let devices on your tailnet (Tailscale) 
 game.mjs shot FOLDER [--scene S]        draw a scene into a PNG without a browser: prints {shots: [{png, tick, things}]}
            --replay FILE --tick N[,N…]  as it is after that replay's first N ticks (no --tick: where the replay stopped)
            --whole | --boxes | --scale N   the whole level at once; every thing's box drawn; screen pixels a pixel
+           -o FOLDER                    where the PNGs go (shot) and the bots' replays (sim); otherwise among the skill's notes
 game.mjs shot FOLDER FILE.sprite        a sprite sheet's frames side by side (--frame NAME: one), as a PNG
 game.mjs sim FOLDER --replay FILE       play a replay without a screen: what happened at which tick (--until N: its first N ticks)
 game.mjs sim FOLDER --bot NAME          bots/NAME.js plays the scene once a seed: how many it won, how long, how the rest ended

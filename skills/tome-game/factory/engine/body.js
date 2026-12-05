@@ -1,4 +1,4 @@
-// engine/body.js · v1 · rules
+// engine/body.js · v2 · rules
 // A body that runs and jumps on a tilemap: speeding up and slowing down, a jump whose height
 // follows how long the key is held, a press remembered for a moment before landing (buffer)
 // and the ground remembered for a moment after leaving it (coyote).
@@ -17,7 +17,7 @@ export const tweaks = {
 };
 
 /** A body standing still: a box with what the rules remember about it. */
-export const makeBody = (x, y, w, h) => ({ x, y, w, h, vx: 0, vy: 0, ground: false, coyote: 0, buffer: 0, face: 1, held: false });
+export const makeBody = (x, y, w, h) => ({ x, y, w, h, vx: 0, vy: 0, ground: false, coyote: 0, buffer: 0, face: 1, held: false, thrown: false });
 
 /**
  * One tick. input: {left, right, jump} (what is held); T: the tuning; dt: seconds a tick.
@@ -36,10 +36,13 @@ export function stepBody(b, input, map, T, dt) {
     b.buffer = 0;
     b.coyote = 0;
     b.ground = false;
+    b.thrown = false;
     events.push("jump");
   }
   b.buffer = Math.max(0, b.buffer - dt);
-  if (!input.jump && b.held && b.vy < 0) b.vy *= T["jump.cut"];
+  // Letting go cuts a jump short; a body thrown up by something else (`thrown`) keeps its speed.
+  if (!input.jump && b.held && b.vy < 0 && !b.thrown) b.vy *= T["jump.cut"];
+  if (b.vy >= 0) b.thrown = false;
   b.held = Boolean(input.jump);
   b.vy = Math.min(b.vy + T.gravity * dt, T["jump.speed"] * 2.2);
   if (moveX(map, b, b.vx * dt)) b.vx = 0;
