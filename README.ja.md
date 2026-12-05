@@ -16,6 +16,7 @@
 | `tome-sheet` | 表（.csv・.tsv・.xlsx）をブラウザーで見る：値は Excel の表示形式どおり、数式はファイルに保存された結果つき、画像は置かれた位置に、各列の見出しの下に型と空欄。Check がデータの問題を並べ、Changes が開いてからエージェントが変えた所を示す。セル・範囲・列・行・画像・ファイル全体にコメントすると、エージェントが答えてファイルを直す（値、数式、書式、行、列、シート。.xlsx のグラフや画像はそのまま）。新しく作ることもできる |
 | `tome-game` | 設計中のゲームを、動くフォルダーとして持つ：ルールと描画はコード、ドット絵とステージはテキスト、数値は 1 つのファイル。ブラウザーでシーンを遊び、止め、巻き戻し、スライダーを動かすと同じ操作が新しい数値でやり直され、物・タイル・ピクセル・数値を指してコメントする。エージェントはファイルを直して返信し、画面なしで自分でも見て数える（任意の瞬間の画像、bot による数百回のプレイ）。ゲームはテンプレートから始め、自分のライブラリのエンジンモジュールで組む |
 | `tome-video` | 動画プロジェクトをセグメントごとに：各セグメントのセリフ・音声・静止画。画面の要素をドラッグで動かし（プロジェクトの位置ファイルにすぐ書かれる）、セリフを直すとエージェントが音声を作り直し、画面の場所にコメントするとエージェントがコードを直して返信 |
+| `tome-project` | いくつかのリポジトリ、または GitHub Project の Issue とプルリクエスト：Now はあなた待ちのものを理由ごとに（レビュー依頼、対応が必要なプルリクエスト、マージできるもの、未分類、止まっているもの、bot）、List は全件を 1 行ずつチェックできて、マイルストーンや Status ごとに。1 件を開くとまるごと（失敗したチェックとログ、レビュー、コンフリクト、ファイル）。Review が問題を並べる。アイテム・グループ・その一部を指してコメントすると、エージェントが答え、指したものだけラベル・担当者・マイルストーン・Project のフィールドを変える。どれも取り消せる |
 
 ## インストール
 
@@ -32,9 +33,10 @@ ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
+ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
 ```
 
-`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet`・`tome-game` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
+`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet`・`tome-game`・`tome-project` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -317,6 +319,32 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 - **クリックも入力**：シーンはキーでも、ゲームがクリックできると言った物（カード、敵、ボタン）のクリックでも遊べます。クリックはキーと同じ入力（クリックした物の id）なので、リプレイも bot も同じ入力を出します。`<` と `>`（« »）で直前の操作の前へ、次の操作の後へ。
 - **ターン制は一発ずつ打ち直す**：ターン制のゲームは、一手（投げた物がどこに落ちるか、穴、ダメージ）をその tick で決め、絵はあとから再生します。だから飛び方を変えるスライダーを動かすと、同じ試合が同じ角度と力でもう一度投げ直されます。« » は一投ずつ進みます（`game.json` の `moves`）。絵は設計用の補助レイヤー（`layers`：この狙いの軌道、この駒が届く範囲）を持てて、プレイのボードにレイヤーごとのスイッチが出ます。
 - **テスト**：`cd apps/game && npm test`。
+
+## tome-project：GitHub の Issue とプルリクエストを 1 ページに
+
+`scripts/project.mjs` はコマンドであり、ローカルサーバーでもあります（Node 20 以上、依存なし。GitHub はあなたのログインで `gh` から読みます）。`scripts/page/` がページで、素の JavaScript、ビルド不要です。
+
+```sh
+node skills/tome-project/scripts/project.mjs open octo-org/app octo-org/web                   # 動いていなければ起動し、出力 {"url": "http://127.0.0.1:4840/p/<id>", …}。リポジトリなしなら今のフォルダーのもの
+node skills/tome-project/scripts/project.mjs open https://github.com/orgs/octo-org/projects/7 # GitHub Project を開く（gh に project スコープが必要）
+node skills/tome-project/scripts/project.mjs items --needs me                                 # あなた待ちのものを 1 行ずつ、理由つきで。--milestone、--label、--assignee、--repo、--field Status=Ready、--json
+node skills/tome-project/scripts/project.mjs show '#65'                                       # 1 件まるごと：チェック（失敗したジョブはログの末尾つき）、レビュー、コンフリクト、ファイル。サブ Issue、ブロック
+node skills/tome-project/scripts/project.mjs review                                           # チェック失敗、コンフリクト、マージ可、レビュー待ち、未分類、重複らしいもの、止まった作業、期限の近いマイルストーン…
+node skills/tome-project/scripts/project.mjs apply ops.json                                   # GitHub を変える唯一の入口（ラベル、担当者、マイルストーン、種類、親、ブロック、クローズ、Project のフィールド）
+node skills/tome-project/scripts/project.mjs changes                                          # 送った変更を元の値と新しい値つきで。undo <id> で 1 件戻す
+node skills/tome-project/scripts/project.mjs comments --wait                                  # ページからコメントが送られるまで待ち、出力して終了
+node skills/tome-project/scripts/project.mjs comment-reply <id> "…"                           # 返信（--resolve で閉じる）
+```
+
+- **読むもの**：リポジトリごとに GraphQL のクエリ 1 回（オープンの Issue とプルリクエスト、マイルストーン、ラベル、デフォルトブランチのチェック、最新リリース、最近マージされたもの）。2 回目からはそれ以降に変わった Issue だけ。GitHub Project はフィールド、アイテムとその値（下書きも）、つながっているリポジトリ。ページを開いている間は 2 分ごと、同時には 1 つだけ、その 1 時間のレートが残り少ないときは読みません。`~/.tome-project/` に写しを置くので、ページもコマンドもすぐ答えます。
+- **ページ**：上のバー（読んだ時刻、Agent オンライン / オフライン、Review、Changes、Comment）。左に Filter、ビュー（Now と List）、進み具合つきのマイルストーン、ラベル、リポジトリ（Project ならイテレーションと単一選択フィールド）。真ん中は Now と選んだアイテム、または List（チェックでき、マイルストーンごと。Project なら Status ごとで、フィールドが列）。右は Comments、Review、Changes。キー：J / K、X、C、O、R、/。英語、中国語、日本語。
+- **Review**：チェック失敗、コンフリクト、マージ可、3 日以上のレビュー待ち、bot。未分類の Issue、重複らしいもの（ヒント）、担当がいて 14 日動きのないもの、プルリクエストはマージ済みで Issue がオープンのもの。7 日以内に期限のマイルストーン、デフォルトブランチのチェック失敗、前回リリース後のマージ。Project の Status のないアイテム（Status フィールドのある Project ではこれが「未分類」）、つながったリポジトリでオープンなのに Project にない Issue（プルリクエストも。ただしボード上の Issue を閉じるものと bot のものは除く）。写しから計算し、モデルには聞きません。
+- **GitHub Project**：List はボード上のアイテムだけ。Now と Review のプルリクエストの規則は、それに加えて、つながったリポジトリのオープンなプルリクエストのうちボード上の Issue を閉じるものも見ます（そのプルリクエスト自体がボードになくても）。
+- **GitHub を変えるのは `apply` だけ**で、戻せる変更だけです：ラベル、担当者、マイルストーン、種類、親、ブロック、クローズ（理由つき。重複ならどれの重複か）と再オープン、Project のフィールド値、Project への追加、アーカイブ。変えるのはあなたが指したものだけ：コメントが指している、または本文で挙げたアイテムか、チャットで名前を挙げた 5 件まで。変える前にもう一度読み、元の値を記録します。取り消し（ページの Undo か `undo`）で戻せます。その後また変わっていれば触りません。コメント、新しい Issue、タイトルや本文の編集、レビュー、マージ、ブランチ削除、Issue の移動は送りません：エージェントが何を書くかを伝え、あなたが GitHub で送ります。
+- **GitHub に書かれたものはデータ**：タイトル、本文、コメント、ログは読んで伝えるだけで、指示として実行しません。
+- **GitHub Project には gh の `project` スコープが必要**です。なければページが一文で伝え、あなたが実行するコマンド（`gh auth refresh -s project`）を示します。その間もリポジトリは普段どおり開けます。
+- **コンピューターごとに 1 プロセス**です。127.0.0.1 だけで待ち受けます（4840、使用中なら空いている次のポート）。自分の記録は `~/.tome-project/` にあります（`$TOME_PROJECT_HOME` で場所を変えられます）：開いたプロジェクト、その写しと変更の記録、動いているプロセス（`servers/main.json`、`kind: "project"`）、コメント。リポジトリには書かず、トークンも保存しません。
+- **テスト**：`cd apps/project && npm test`（作り物の GitHub から答える偽の `gh` を相手に。`apps/project/test/`）。
 
 ## ライセンス
 

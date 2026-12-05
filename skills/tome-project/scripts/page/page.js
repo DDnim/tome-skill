@@ -1,0 +1,1232 @@
+// The page: `/` lists the opened projects, `/p/<id>` shows one. Left: the
+// views (Now, List) and filters (milestones, labels, repos; a Project's
+// iterations and single-select fields). Middle: Now (what waits for the
+// person, grouped by why) with the chosen item beside it, or List (a line an
+// item, checkable, grouped). Right: Comments, Review (the project's
+// troubles; one lights its items up) and Changes (what was sent, with Undo).
+// The person points at an item, the checked ones, a group, a finding or a
+// part of an item (a check, a review thread, a file) and comments; an agent
+// answers. The page only reads GitHub (through its server); the one thing it
+// sends is an Undo the person clicks.
+
+import { tables } from "./words.js";
+
+const language = navigator.language || "en";
+const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
+function t(text, values = {}) {
+  let out = tables[lang]?.[text] ?? text;
+  for (const [k, v] of Object.entries(values)) out = out.replace(`{${k}}`, String(v));
+  return out;
+}
+
+// ---- the server ----
+
+const WRITE = { "content-type": "application/json", "x-tome-project": "1" };
+async function call(url, init) {
+  const res = await fetch(url, init);
+  let body = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (!res.ok) {
+    const e = new Error(body?.detail || `HTTP ${res.status}`);
+    e.code = body?.code || String(res.status);
+    e.fix = body?.fix ?? null;
+    throw e;
+  }
+  return body;
+}
+const q = (params) => new URLSearchParams(Object.entries(params).filter(([, v]) => v !== null && v !== undefined)).toString();
+const api = {
+  projects: () => call("/api/projects"),
+  project: (id, rev) => call("/api/project?" + q({ id, rev })),
+  item: (id, key, fresh) => call("/api/item?" + q({ id, key, fresh: fresh ? 1 : null })),
+  sync: (id) => call("/api/sync?" + q({ id }), { method: "POST", headers: WRITE, body: "{}" }),
+  undo: (id, change) => call("/api/undo?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ change }) }),
+  comments: (id) => call("/api/comments?" + q({ id })),
+  comment: (id, body) => call("/api/comments?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
+};
+
+// ---- small things ----
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const root = document.getElementById("root");
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const gone = (text) => (root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All projects"))}</a></div>`);
+const pad = (n) => String(n).padStart(2, "0");
+const clock = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+const day = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(lang === "en" ? "en-US" : lang, { month: "short", day: "numeric" });
+};
+const ago = (iso) => {
+  if (!iso) return "";
+  const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+  return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+};
+const initials = (login) => String(login ?? "?").replace(/\[bot\]$/, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 2) || "?";
+const hue = (s) => [...String(s)].reduce((n, c) => n + c.charCodeAt(0), 0) % 4 + 1;
+const avatar = (login) => `<span class="av c${hue(login)}" title="${esc(login)}">${esc(initials(login))}</span>`;
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+/** The keys: send one, keep it pending, send everything pending. */
+const KEY = MAC ? { send: "⌘↵", pend: "⌥↵", all: "⇧⌘↵" } : { send: "Ctrl+↵", pend: "Alt+↵", all: "Ctrl+Shift+↵" };
+function keyAction(e) {
+  if (e.key !== "Enter" || e.isComposing) return null;
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey) return "all";
+  if (e.metaKey || e.ctrlKey) return "send";
+  if (e.altKey) return "pend";
+  return null;
+}
+
+// What a comment waits for (the same rules as the server's, the same in every tome skill).
+const lastOf = (x) => x.messages[x.messages.length - 1];
+const commentState = (x) => (lastOf(x)?.from !== "user" ? "answered" : !x.sent ? "pending" : !x.taken ? "queued" : "taken");
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a)?.at ?? "", lastOf(b)?.at ?? "") || a.n - b.n;
+
+// ---- an item's facts in words ----
+
+const failing = (i) => ["failure", "error"].includes(i.checks);
+const STATE_WORD = { open: () => t("Open"), closed: () => t("Closed"), merged: () => t("Merged"), draft: () => t("Draft") };
+
+/** The icon of an item, colored by its state. */
+function iconOf(i) {
+  if (i.kind === "draft") return `<i class="ic draft" aria-label="${esc(t("Draft item"))}"></i>`;
+  if (i.kind === "pr") {
+    const cls = i.state === "merged" ? "violet" : i.state === "closed" ? "bad" : i.draft ? "gray" : failing(i) ? "bad" : i.mergeable === "CONFLICTING" ? "amber" : i.bot ? "gray" : "";
+    return `<i class="ic pr ${cls}" aria-label="${esc(t("Pull request"))}"></i>`;
+  }
+  if (i.state === "open") return `<i class="ic issue" aria-label="${esc(t("Issue"))}"></i>`;
+  return `<i class="ic done${["not_planned", "duplicate"].includes(i.reason) ? " gray" : ""}" aria-label="${esc(t("Closed"))}"></i>`;
+}
+
+const CHECK_WORD = { failure: () => t("Failed"), pending: () => t("Running"), success: () => t("Passed"), skipped: () => t("Skipped"), neutral: () => t("Skipped"), cancelled: () => t("Skipped") };
+const MERGE_WORD = {
+  BEHIND: (base) => t("behind {base}", { base }),
+  BLOCKED: () => t("blocked by the branch's rules"),
+  UNSTABLE: () => t("checks not passing"),
+  CLEAN: () => t("can be merged"),
+  HAS_HOOKS: () => t("can be merged"),
+  DRAFT: () => t("draft"),
+  DIRTY: () => t("conflicts"),
+};
+const mergeWord = (state, base) => (state ? MERGE_WORD[state]?.(base) ?? state.toLowerCase() : "");
+const REVIEW_WORD = { APPROVED: () => t("approved"), CHANGES_REQUESTED: () => t("changes requested"), REVIEW_REQUIRED: () => t("review required") };
+
+/** A pull request's checks in a few words, colored. */
+function checksText(i) {
+  if (failing(i)) return `<span class="st bad">${esc(i.checkCounts ? t("{a} of {b} checks failing", { a: i.checkCounts.failing, b: i.checkCounts.total }) : t("checks failing"))}</span>`;
+  if (i.checks === "pending") return `<span class="st warn">${esc(t("checks running"))}</span>`;
+  if (i.checks === "success") return `<span class="st ok">${esc(t("checks passed"))}</span>`;
+  return "";
+}
+
+/** Now's group of new items: in a GitHub Project with a Status field, those on its board with no Status. */
+const notTriaged = (p) => (p?.project?.status ? t("New, no {field}", { field: p.project.status }) : t("New, not triaged"));
+const NOW_LABEL = {
+  me: {
+    "review-requested": () => t("Review requested from you"),
+    "needs-work": () => t("Your pull requests need work"),
+    "ready-to-merge": () => t("Ready to merge"),
+    "not-triaged": (p) => notTriaged(p),
+    "assigned-quiet": () => t("Assigned to you, quiet for 14 days"),
+    "from-bots": () => t("From bots"),
+  },
+  everyone: {
+    "review-requested": () => t("Review requested"),
+    "needs-work": () => t("Pull requests that need work"),
+    "ready-to-merge": () => t("Ready to merge"),
+    "not-triaged": (p) => notTriaged(p),
+    "assigned-quiet": () => t("Assigned, quiet for 14 days"),
+    "from-bots": () => t("From bots"),
+  },
+};
+const RULE_LABEL = {
+  "checks-failing": () => t("Checks failing"),
+  conflicts: () => t("Conflicts with the base branch"),
+  "ready-to-merge": () => t("Ready to merge"),
+  "review-waiting": () => t("Waiting for a review for 3 days"),
+  "from-bot": () => t("From bots"),
+  "not-triaged": () => t("Not triaged"),
+  "looks-duplicate": () => t("Looks like a duplicate"),
+  "assigned-quiet": () => t("Assigned, quiet for 14 days"),
+  "merged-still-open": () => t("Pull request merged, issue still open"),
+  "milestone-due": () => t("Milestone due soon"),
+  "main-failing": () => t("Default branch checks failing"),
+  unreleased: () => t("Merged since the last release"),
+  "no-status": () => t("No Status"),
+  "not-on-board": () => t("Open in the repos, not in this project"),
+};
+const RULE_GROUP = { pr: () => t("Pull requests"), issue: () => t("Issues"), repo: () => t("Repo"), project: () => t("Project") };
+
+// ---- the list of projects ----
+
+async function showList() {
+  document.title = t("Projects");
+  let list;
+  try {
+    list = (await api.projects()).projects;
+  } catch {
+    return gone(t("The page could not be read."));
+  }
+  root.innerHTML = `<div class="projects"><h1>${esc(t("Projects"))}</h1>${
+    list.length
+      ? list
+          .map(
+            (p) =>
+              `<a class="pr-row" href="/p/${p.id}"><b>${esc(p.title)}</b><span class="n">${esc(t("{n} open", { n: p.open }))}${p.now ? ` · ${esc(t("{n} wait for you", { n: p.now }))}` : ""}${p.comments ? ` · ${esc(t("{n} open comments", { n: p.comments }))}` : ""}${p.error ? ` · <span class="st warn">${esc(t("could not be read"))}</span>` : ""}</span><span class="mono">${esc(p.kind === "project" ? p.project.url : p.repos.join(" · "))}</span></a>`,
+          )
+          .join("")
+      : `<p class="dim">${esc(t("No project is open. An agent opens one with the tome-project skill."))}</p>`
+  }</div>`;
+}
+
+// ---- one project ----
+
+async function showProject(id) {
+  let p;
+  try {
+    p = await api.project(id, null);
+  } catch (e) {
+    return gone(e.code === "NotFound" ? t("This project was closed.") : t("The page could not be read."));
+  }
+  const asked = new URLSearchParams(location.search).get("item");
+  const state = {
+    view: "now",
+    who: "me",
+    side: "comments",
+    sel: null, // the chosen item's key
+    open: null, // in List: the item shown whole
+    checked: new Set(),
+    group: null, // the chosen group: {group, label, items}
+    finding: null, // the chosen Review finding's index
+    lit: new Set(), // the items it lights up
+    part: null, // the part of the item the pointer is on: {key, kind, name}
+    filter: { text: "", milestone: undefined, label: undefined, repo: undefined, field: null },
+    groupBy: null,
+    show: "all",
+    detail: null, // {key, data, error, loading}
+    threads: [],
+    listening: false,
+    seen: "",
+    active: null,
+    draft: null, // the place of the comment being written, or null (the whole project)
+    editing: null,
+    texts: {},
+    undoSaid: {},
+    order: [],
+    unfolded: new Set(), // the items whose long description is shown whole
+    sideOpen: false, // narrower than 1100px: the side panel is shown over the page
+    railOpen: false, // narrower than 900px: the rail too
+  };
+  const byKey = () => new Map(p.items.map((i) => [i.key, i]));
+  let items = byKey();
+  const many = () => new Set(p.items.filter((i) => i.repo).map((i) => i.repo)).size > 1 || (p.repos?.length ?? 0) > 1;
+  const ref = (i) => (i.kind === "draft" ? t("Draft") : many() ? `${i.repo.split("/")[1]}#${i.number}` : `#${i.number}`);
+  const refOfKey = (k) => (items.get(k) ? ref(items.get(k)) : k.startsWith("draft:") ? t("Draft") : `#${k.split("#")[1]}`);
+  const inView = (i) => (p.kind === "project" ? i.inProject === true && !i.archived : true);
+  // An archived repo's issues and pull requests: GitHub lets nothing change them (a Project's fields of them still can).
+  const readOnly = (i) => Boolean(i.repo && p.repoFacts?.[i.repo]?.archived);
+  const roTag = (i) => (readOnly(i) ? `<span class="ro" title="${esc(t("The repo is archived: GitHub lets nothing change its issues and pull requests."))}">${esc(t("read-only"))}</span>` : "");
+  const fieldDefs = () => (p.project?.fields ?? []).filter((f) => ["single", "iteration"].includes(f.type));
+  /** A GitHub Project's Status field, or null (repos, or a Project without one). */
+  const statusField = () => (p.kind === "project" ? p.project?.status ?? null : null);
+  state.groupBy = p.kind === "project" ? (p.project?.status ? `field:${p.project.status}` : "repo") : "milestone";
+  if (asked && items.has(asked)) {
+    state.sel = asked;
+    state.view = "list";
+    state.open = asked;
+  }
+
+  root.innerHTML = `<div class="app"><header class="top"></header><nav class="rail" aria-label="${esc(t("Views and filters"))}"></nav><main class="main"></main><aside class="side" aria-label="${esc(t("Comments"))}"></aside></div>`;
+  const $ = (s) => root.querySelector(s);
+  const top = $(".top");
+  const rail = $(".rail");
+  const main = $(".main");
+  const side = $(".side");
+  const openThreads = () => state.threads.filter((x) => !x.resolved);
+  const NARROW = matchMedia("(max-width: 899px)");
+  const MID = matchMedia("(max-width: 1100px)");
+  const app = $(".app");
+  function layout() {
+    app.classList.toggle("side-open", state.sideOpen);
+    app.classList.toggle("rail-open", state.railOpen);
+  }
+  /** Whether an item fills the middle (List's open item; on a narrow page, Now's too). */
+  const whole = () => Boolean(state.open) && items.has(state.open) && (state.view === "list" || NARROW.matches);
+  for (const m of [NARROW, MID])
+    m.addEventListener("change", () => {
+      if (!NARROW.matches && state.view === "now") state.open = null;
+      renderMain();
+    });
+  const inState = (st) => openThreads().filter((x) => commentState(x) === st);
+
+  // -- what the filters keep --
+
+  function passes(i) {
+    const f = state.filter;
+    if (f.milestone !== undefined && (i.milestone ?? null) !== f.milestone) return false;
+    if (f.label !== undefined && !(f.label === null ? !i.labels?.length : (i.labels ?? []).includes(f.label))) return false;
+    if (f.repo !== undefined && (i.repo ?? null) !== f.repo) return false;
+    if (f.field && (i.fields?.[f.field.name] ?? null) !== f.field.value) return false;
+    if (f.text) {
+      const hay = `${i.title} #${i.number ?? ""} ${i.repo ?? ""} ${(i.labels ?? []).join(" ")} ${i.author} ${(i.assignees ?? []).join(" ")}`.toLowerCase();
+      if (!hay.includes(f.text.toLowerCase())) return false;
+    }
+    return true;
+  }
+  /** The filter as the server reads it, for a List group's comment. */
+  const serverFilter = () => {
+    const f = state.filter;
+    const out = {};
+    if (f.milestone !== undefined) out.milestone = f.milestone ?? "none";
+    if (f.label !== undefined) out.label = f.label ?? "none";
+    if (f.repo !== undefined && f.repo) out.repo = f.repo;
+    if (f.field) out.field = `${f.field.name}=${f.field.value ?? ""}`;
+    if (f.text) out.text = f.text;
+    return out;
+  };
+  const openItems = () => p.items.filter((i) => i.state === "open" && inView(i));
+  const nowGroups = () =>
+    (p.now?.[state.who] ?? [])
+      .map((g) => ({ ...g, items: g.items.filter((k) => items.has(k) && passes(items.get(k))) }))
+      .filter((g) => g.items.length);
+  const pinsOf = () => {
+    const pins = new Map();
+    for (const x of openThreads()) for (const i of x.anchor?.items ?? []) pins.set(i.key, x.n);
+    return pins;
+  };
+
+  // -- the top bar --
+
+  function renderTop() {
+    document.title = p.title;
+    const path = p.kind === "project" ? [t("GitHub Project #{n}", { n: p.project?.number ?? "" }), ...(p.repos ?? [])].join(" · ") : p.repos.join(" · ");
+    const syncWord = p.syncing ? t("Syncing…") : p.syncedAt ? t("Synced {time}", { time: clock(p.syncedAt) }) : t("Not read yet");
+    const rate = p.rate ? t("GitHub's rate: {n} of {m} left this hour", { n: p.rate.remaining, m: p.rate.limit }) : "";
+    const queued = inState("queued").length;
+    const pending = inState("pending").length;
+    const pill = state.listening ? `<span class="agentpill on" title="${esc(t("Agent Online"))}"><i></i><span class="w">${esc(t("Agent Online"))}</span></span>` : `<span class="agentpill${queued ? " queued" : ""}" title="${esc(t("Agent Offline"))}"><i></i>${queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b><span class="w"> · </span>` : ""}<span class="w">${esc(t("Agent Offline"))}</span></span>`;
+    const findings = p.review?.length ?? 0;
+    const shown = (x) => state.side === x && (!MID.matches || state.sideOpen);
+    const sent = (p.changes ?? []).filter((c) => !c.undone && !c.undoOf).length;
+    top.innerHTML =
+      `<button class="menu" aria-label="${esc(t("Views and filters"))}">☰</button><a class="back" href="/" aria-label="${esc(t("All projects"))}">‹</a><span class="name">${esc(p.title)}</span><span class="path">${esc(path)}</span>` +
+      `<button class="sync${p.rateLow ? " low" : ""}" title="${esc([t("Read GitHub again (R)"), rate].filter(Boolean).join(" · "))}"><i class="ic refresh${p.syncing ? " spin" : ""}" aria-hidden="true"></i><span class="w">${esc(syncWord)}</span></button><span class="sp"></span>${pill}` +
+      // Each button's word, and an icon that stands for it on a phone's width.
+      `<button class="btn${shown("review") ? " on" : ""}" data-side="review"><i class="ic warn" aria-hidden="true"></i><span class="w">${esc(t("Review"))}</span> <span class="n${findings ? " bad" : ""}">${findings}</span></button>` +
+      `<button class="btn${shown("changes") ? " on" : ""}" data-side="changes"><i class="ic undo" aria-hidden="true"></i><span class="w">${esc(t("Changes"))}</span>${sent ? ` <span class="n">${sent}</span>` : ""}</button>` +
+      `<button class="btn${shown("comments") ? " on" : ""}" data-side="comments"><i class="ic chat" aria-hidden="true"></i><span class="w">${esc(t("Comment"))}</span>${pending ? ` <span class="n pend">${pending}</span>` : ""} <kbd>C</kbd></button>`;
+  }
+  top.addEventListener("click", (e) => {
+    if (e.target.closest(".sync")) return void syncNow();
+    if (e.target.closest(".menu")) {
+      state.railOpen = !state.railOpen;
+      state.sideOpen = false;
+      return void layout();
+    }
+    const b = e.target.closest("[data-side]");
+    if (b) {
+      state.sideOpen = MID.matches && state.side === b.dataset.side ? !state.sideOpen : true;
+      state.railOpen = false;
+      state.side = b.dataset.side;
+      layout();
+      renderTop();
+      renderSide();
+    }
+  });
+  async function syncNow() {
+    try {
+      await api.sync(id);
+      p.syncing = true;
+      renderTop();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  // -- the rail --
+
+  function counts(list, f) {
+    const m = new Map();
+    for (const i of list) for (const v of f(i)) m.set(v, (m.get(v) ?? 0) + 1);
+    return m;
+  }
+  function renderRail() {
+    const all = openItems();
+    const f = state.filter;
+    const nowN = (p.now?.[state.who] ?? []).reduce((n, g) => n + g.items.length, 0);
+    let html =
+      `<label class="find"><i class="ic search" aria-hidden="true"></i><input type="search" placeholder="${esc(t("Filter"))}" value="${esc(f.text)}" aria-label="${esc(t("Filter"))}"><kbd>/</kbd></label>` +
+      `<div class="scroll"><h4>${esc(t("Views"))}</h4>` +
+      `<button class="v${state.view === "now" ? " on" : ""}" data-view="now"><span class="l">${esc(t("Now"))}</span><span class="n">${nowN}</span></button>` +
+      `<button class="v${state.view === "list" ? " on" : ""}" data-view="list"><span class="l">${esc(t("List"))}</span><span class="n">${all.length}</span></button>`;
+    if (p.kind === "project") {
+      for (const fd of fieldDefs().slice(0, 4)) {
+        const n = counts(all, (i) => [i.fields?.[fd.name] ?? null]);
+        const values = fd.type === "iteration" ? (fd.iterations ?? []).filter((x) => !x.done || n.has(x.title)).map((x) => ({ v: x.title, sub: x.startDate ? `${day(x.startDate)} – ${day(new Date(Date.parse(x.startDate) + (x.duration - 1) * 864e5).toISOString())}` : "" })) : (fd.options ?? []).map((o) => ({ v: o.name }));
+        html += `<h4>${esc(fd.name)}</h4>` + values.map((x) => `<button class="v${f.field?.name === fd.name && f.field.value === x.v ? " on" : ""}" data-field="${esc(fd.name)}" data-value="${esc(x.v)}"><span class="l">${esc(x.v)}${x.sub ? ` <small class="dim">${esc(x.sub)}</small>` : ""}</span><span class="n">${n.get(x.v) ?? 0}</span></button>`).join("");
+      }
+    } else {
+      const ms = new Map();
+      for (const r of Object.values(p.repoFacts ?? {})) for (const m of r.milestones ?? []) {
+        const o = ms.get(m.title) ?? { title: m.title, open: 0, closed: 0, dueOn: m.dueOn };
+        o.open += m.open;
+        o.closed += m.closed;
+        ms.set(m.title, o);
+      }
+      if (ms.size) {
+        html += `<h4>${esc(t("Milestones"))}</h4>`;
+        for (const m of [...ms.values()].sort((a, b) => cmp(a.dueOn ?? "9", b.dueOn ?? "9"))) {
+          const total = m.open + m.closed;
+          const soon = m.dueOn && Date.parse(m.dueOn) - Date.now() < 7 * 864e5;
+          html += `<button class="ms${f.milestone === m.title ? " on" : ""}" data-milestone="${esc(m.title)}"><div class="l">${esc(m.title)} <small>${m.closed} / ${total}</small></div><div class="bar"><i style="width:${total ? Math.round((m.closed / total) * 100) : 0}%"></i></div><div class="due${soon ? " soon" : ""}">${esc(m.dueOn ? t("due {date}", { date: day(m.dueOn) }) : t("no date"))} · ${esc(t("{n} open", { n: m.open }))}</div></button>`;
+        }
+      }
+      const colors = new Map();
+      for (const r of Object.values(p.repoFacts ?? {})) for (const l of r.labels ?? []) colors.set(l.name, l.color);
+      const labels = [...counts(all, (i) => i.labels ?? []).entries()].sort((a, b) => b[1] - a[1]).slice(0, 14);
+      if (labels.length) html += `<h4>${esc(t("Labels"))}</h4>` + labels.map(([l, n]) => `<button class="v${f.label === l ? " on" : ""}" data-label="${esc(l)}"><i class="d" style="background:#${esc(colors.get(l) ?? "8a8780")}"></i><span class="l">${esc(l)}</span><span class="n">${n}</span></button>`).join("");
+    }
+    const repos = counts(all, (i) => [i.repo ?? null]);
+    if (repos.size > 1 || p.kind === "project") html += `<h4>${esc(t("Repos"))}</h4>` + [...repos.entries()].sort((a, b) => b[1] - a[1]).map(([r, n]) => `<button class="v${f.repo === r ? " on" : ""}" data-repo="${esc(r ?? "")}"><span class="l">${esc(r ? r.split("/")[1] : t("Draft, no repo yet"))}</span><span class="n">${n}</span></button>`).join("");
+    html += `</div><div class="who">${avatar(p.viewer ?? "?")}gh · ${esc(p.viewer ?? "?")}</div>`;
+    rail.innerHTML = html;
+  }
+  rail.addEventListener("input", (e) => {
+    if (!e.target.matches("input")) return;
+    state.filter.text = e.target.value;
+    renderMain();
+  });
+  rail.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const f = state.filter;
+    if (b.dataset.view) {
+      state.view = b.dataset.view;
+      state.open = null;
+      state.group = null;
+    } else if (b.dataset.milestone !== undefined) f.milestone = f.milestone === b.dataset.milestone ? undefined : b.dataset.milestone;
+    else if (b.dataset.label !== undefined) f.label = f.label === b.dataset.label ? undefined : b.dataset.label;
+    else if (b.dataset.repo !== undefined) {
+      const r = b.dataset.repo || null;
+      f.repo = f.repo === r ? undefined : r;
+    } else if (b.dataset.field !== undefined) f.field = f.field?.name === b.dataset.field && f.field.value === b.dataset.value ? null : { name: b.dataset.field, value: b.dataset.value };
+    state.railOpen = false;
+    layout();
+    renderRail();
+    renderMain();
+  });
+
+  // -- the middle --
+
+  function banner() {
+    const out = [];
+    if (p.error) {
+      const scope = p.error.kind === "scope" || p.error.kind === "auth";
+      out.push(
+        `<div class="banner${scope ? "" : " bad"}"><span>${esc(p.error.kind === "scope" ? t("Reading a GitHub Project needs the project scope, which gh's login does not have yet. Run it once in a terminal:") : p.error.kind === "auth" ? t("gh is not logged in to GitHub. Run it once in a terminal:") : t("GitHub could not be read: {why}", { why: p.error.message }))}</span>${p.error.fix ? `<code>${esc(p.error.fix)}</code><button class="sbtn copy" data-copy="${esc(p.error.fix)}">${esc(t("Copy"))}</button>` : ""}${scope ? `<span class="dim">${esc(t("Then press R. Repos open as usual meanwhile."))}</span>` : ""}</div>`,
+      );
+    }
+    if (p.rateLow) out.push(`<div class="banner">${esc(t("GitHub's rate for this hour is low: reading again after {time}.", { time: clock(p.rateLow.resetAt) }))}</div>`);
+    for (const [r, f] of Object.entries(p.repoFacts ?? {})) if (f.error) out.push(`<div class="banner bad">${esc(r)}: ${esc(f.error)}</div>`);
+    return out.join("");
+  }
+  const filterChips = () => {
+    const f = state.filter;
+    const chips = [];
+    if (f.milestone !== undefined) chips.push(`<span class="chip x" data-clear="milestone">${esc(f.milestone ?? t("No milestone"))}</span>`);
+    if (f.label !== undefined) chips.push(`<span class="chip x" data-clear="label">${esc(f.label ?? t("No label"))}</span>`);
+    if (f.repo !== undefined) chips.push(`<span class="chip x" data-clear="repo">${esc(f.repo ? f.repo.split("/")[1] : t("Draft, no repo yet"))}</span>`);
+    if (f.field) chips.push(`<span class="chip x" data-clear="field">${esc(f.field.name)}: ${esc(f.field.value ?? t("none"))}</span>`);
+    return chips.length ? `<span class="filters">${chips.join("")}</span>` : "";
+  };
+
+  function metaOf(i) {
+    const parts = [`<code>${esc(ref(i))}</code>`, esc(i.author)];
+    if (i.kind === "pr") {
+      if (i.draft) parts.push(esc(t("draft")));
+      const c = checksText(i);
+      if (c) parts.push(c);
+      if (i.mergeable === "CONFLICTING") parts.push(`<span class="st warn">${esc(t("conflicts"))}</span>`);
+      if (i.review && REVIEW_WORD[i.review]) parts.push(`<span class="${i.review === "APPROVED" ? "st ok" : i.review === "CHANGES_REQUESTED" ? "st bad" : ""}">${esc(REVIEW_WORD[i.review]())}</span>`);
+      parts.push(`<span class="add">+${i.additions ?? 0}</span> <span class="del">−${i.deletions ?? 0}</span>`);
+      if (i.closes?.length) parts.push(esc(t("closes {refs}", { refs: i.closes.map(refOfKey).join(" ") })));
+    } else if (i.kind === "issue") {
+      // In a Project with a Status field, the Status says whether it was triaged (below), not the labels.
+      if (!statusField() && !i.labels?.length && !i.milestone && !i.assignees?.length && !i.type) parts.push(esc(t("no label, milestone or assignee")));
+      else {
+        if (i.labels?.length) parts.push(esc(i.labels.join(", ")));
+        if (i.type) parts.push(esc(i.type));
+      }
+      const prs = i.linkedPrs ?? [];
+      if (prs.length) parts.push(esc(prs.map((x) => `${refOfKey(x.key)} ${x.state}`).join(", ")));
+      else if (i.assignees?.length) parts.push(esc(t("no pull request")));
+      if (i.comments) parts.push(esc(t("{n} comments", { n: i.comments })));
+    }
+    if (i.milestone) parts.push(esc(i.milestone));
+    for (const [k, v] of Object.entries(i.fields ?? {})) parts.push(`${esc(k)} ${esc(v)}`);
+    const status = statusField();
+    if (status && i.inProject === true && !i.archived && (i.fields?.[status] ?? null) === null) parts.push(esc(t("no {field}", { field: status })));
+    return parts.join(" · ");
+  }
+
+  function renderNow() {
+    if (whole()) {
+      main.className = "main";
+      main.innerHTML = `<article class="read" aria-label="${esc(t("The chosen item"))}"></article>`;
+      return renderDetail(main.querySelector(".read"), true);
+    }
+    const groups = nowGroups();
+    const pins = pinsOf();
+    const total = groups.reduce((n, g) => n + g.items.length, 0);
+    state.order = groups.flatMap((g) => g.items);
+    if (state.sel && !state.order.includes(state.sel) && !items.has(state.sel)) state.sel = null;
+    if (!state.sel && state.order.length) state.sel = state.order[0];
+    const rows = groups
+      .map((g) => {
+        const sel = state.group?.group.view === "now" && state.group.group.id === g.id;
+        return (
+          `<h3 class="grp${sel ? " sel" : ""}" data-group="${esc(g.id)}">${esc(NOW_LABEL[state.who][g.id](p))} <span class="n">${g.items.length}</span>${sel ? `<span class="sp"></span><span>${esc(t("C · comment on this group"))}</span>` : ""}</h3>` +
+          g.items
+            .map((k) => {
+              const i = items.get(k);
+              return `<div class="row${k === state.sel ? " sel" : ""}${state.lit.has(k) ? " lit" : ""}" data-key="${esc(k)}">${iconOf(i)}<span class="t">${esc(i.title)}${roTag(i)}</span><span class="age">${pins.has(k) ? `<span class="pin">${pins.get(k)}</span>` : ""}${esc(ago(i.updatedAt))}</span><span class="m">${metaOf(i)}</span></div>`;
+            })
+            .join("")
+        );
+      })
+      .join("");
+    main.className = "main split";
+    main.innerHTML =
+      `<section class="list" aria-label="${esc(t("Now"))}"><div class="lhead"><b class="h">${esc(t("Now"))}</b><span class="dim">${esc(t("{n} wait for you", { n: total }))}</span>${filterChips()}<span class="sp"></span><span class="seg"><button class="${state.who === "me" ? "on" : ""}" data-who="me">${esc(t("Me"))}</button><button class="${state.who === "everyone" ? "on" : ""}" data-who="everyone">${esc(t("Everyone"))}</button></span></div>` +
+      banner() +
+      `<div class="rows">${rows || `<div class="empty">${esc(p.syncedAt ? t("Nothing waits for you.") : p.error ? "" : t("Reading GitHub…"))}</div>`}</div></section>` +
+      `<article class="read" aria-label="${esc(t("The chosen item"))}"></article>`;
+    renderDetail(main.querySelector(".read"));
+  }
+
+  // List: one line an item, grouped.
+  function listGroups(list) {
+    const by = state.groupBy;
+    const out = [];
+    const add = (value, label, extra = {}) => out.push({ value, label, items: [], ...extra });
+    if (by === "milestone") {
+      const ms = new Map();
+      for (const r of Object.values(p.repoFacts ?? {})) for (const m of r.milestones ?? []) if (!ms.has(m.title)) ms.set(m.title, m);
+      add(null, t("No milestone"));
+      for (const m of [...ms.values()].sort((a, b) => cmp(a.dueOn ?? "9", b.dueOn ?? "9"))) add(m.title, m.title, { ms: m });
+      for (const i of list) {
+        if (i.milestone && !out.some((g) => g.value === i.milestone)) add(i.milestone, i.milestone);
+        out.find((g) => g.value === (i.milestone ?? null)).items.push(i);
+      }
+    } else if (by === "label" || by === "assignee") {
+      const field = by === "label" ? "labels" : "assignees";
+      add(null, by === "label" ? t("No label") : t("No assignee"));
+      for (const i of list) {
+        const vs = i[field] ?? [];
+        if (!vs.length) out[0].items.push(i);
+        for (const v of vs) {
+          if (!out.some((g) => g.value === v)) add(v, v);
+          out.find((g) => g.value === v).items.push(i);
+        }
+      }
+    } else if (by === "repo") {
+      for (const i of list) {
+        if (!out.some((g) => g.value === (i.repo ?? null))) add(i.repo ?? null, i.repo ? i.repo.split("/")[1] : t("Draft, no repo yet"));
+        out.find((g) => g.value === (i.repo ?? null)).items.push(i);
+      }
+    } else if (by?.startsWith("field:")) {
+      const name = by.slice(6);
+      const fd = (p.project?.fields ?? []).find((f) => f.name === name);
+      const values = fd?.type === "iteration" ? (fd.iterations ?? []).map((x) => x.title) : (fd?.options ?? []).map((o) => o.name);
+      for (const v of values) add(v, v);
+      add(null, t("No {field}", { field: name }));
+      for (const i of list) {
+        const v = i.fields?.[name] ?? null;
+        if (!out.some((g) => g.value === v)) add(v, String(v));
+        out.find((g) => g.value === v).items.push(i);
+      }
+    } else add(undefined, t("All"));
+    if (by === null || by === "none") for (const i of list) out[0].items.push(i);
+    return out.filter((g) => g.items.length);
+  }
+  function renderList() {
+    if (whole()) {
+      main.className = "main";
+      main.innerHTML = `<article class="read" aria-label="${esc(t("The chosen item"))}"></article>`;
+      return renderDetail(main.querySelector(".read"), true);
+    }
+    const list = openItems()
+      .filter(passes)
+      .filter((i) => state.show === "all" || i.kind === state.show)
+      .sort((a, b) => cmp(b.updatedAt ?? "", a.updatedAt ?? ""));
+    const groups = listGroups(list);
+    const pins = pinsOf();
+    const fields = p.kind === "project" ? fieldDefs().filter((f) => `field:${f.name}` !== state.groupBy).slice(0, 3) : [];
+    const cols = p.kind === "project" ? `${fields.map(() => "110px").join(" ")} 22px 120px` : "200px 22px 120px";
+    state.order = [...new Set(groups.flatMap((g) => g.items.map((i) => i.key)))];
+    if (state.sel && !state.order.includes(state.sel)) state.sel = null;
+    const options = [
+      ...(p.kind === "project" ? fieldDefs().map((f) => [`field:${f.name}`, f.name]) : []),
+      ["milestone", t("Milestone")],
+      ["label", t("Label")],
+      ["assignee", t("Assignee")],
+      ["repo", t("Repo")],
+      ["none", t("None")],
+    ];
+    const head = p.kind === "project" ? fields.map((f) => `<span class="cs">${esc(f.name)}</span>`).join("") + `<span class="who"></span><span class="prc">${esc(t("Pull request"))}</span>` : `<span class="cs">${esc(t("Labels"))}</span><span class="who"></span><span class="prc">${esc(t("Pull request"))}</span>`;
+    const row = (i) => {
+      const prc = i.kind === "issue" && i.linkedPrs?.length ? i.linkedPrs.map((x) => `<span class="lk${items.get(x.key) && failing(items.get(x.key)) ? " st bad" : ""}">${iconOf(items.get(x.key) ?? { kind: "pr", state: x.state })}${esc(refOfKey(x.key))} · ${esc(x.state)}</span>`).join(" ") : i.kind === "pr" ? checksText(i) : "";
+      const mid = p.kind === "project" ? fields.map((f) => `<span class="cs">${esc(i.fields?.[f.name] ?? "")}</span>`).join("") : `<span class="cs">${(i.labels ?? []).map((l) => `<span class="chip">${esc(l)}</span>`).join("")}</span>`;
+      return `<div class="tr${i.key === state.sel ? " sel" : ""}${state.checked.has(i.key) ? " checked" : ""}${state.lit.has(i.key) ? " lit" : ""}" data-key="${esc(i.key)}"><button class="cb${state.checked.has(i.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? "—" : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${pins.has(i.key) ? `<span class="pin">${pins.get(i.key)}</span>` : ""}</span>${mid}<span class="who">${i.assignees?.[0] ? avatar(i.assignees[0]) : ""}</span><span class="prc">${prc}</span><span class="age">${esc(ago(i.updatedAt))}</span></div>`;
+    };
+    const ghead = (g) => {
+      const sel = state.group?.group.view === "list" && state.group.group.by === state.groupBy && state.group.group.value === (g.value ?? null);
+      let extra = "";
+      if (g.ms) {
+        const total = g.ms.open + g.ms.closed;
+        extra = `${g.ms.dueOn ? `<small>${esc(t("due {date}", { date: day(g.ms.dueOn) }))}</small>` : `<small>${esc(t("no date"))}</small>`}<div class="bar"><i style="width:${total ? Math.round((g.ms.closed / total) * 100) : 0}%"></i></div><small>${esc(t("{a} open · {b} closed", { a: g.ms.open, b: g.ms.closed }))}</small>`;
+      }
+      return `<div class="gh${sel ? " sel" : ""}" data-gvalue="${esc(JSON.stringify(g.value ?? null))}"><b>${esc(g.label)}</b>${extra}<small>${esc(t("{n} here", { n: g.items.length }))}</small><span class="sp"></span>${sel ? `<small>${esc(t("C · comment on this group"))}</small>` : ""}</div>`;
+    };
+    main.className = "main";
+    main.innerHTML =
+      `<div class="lhead"><b class="h">${esc(t("List"))}</b><label class="pick"><small>${esc(t("Group by"))}</small><select class="groupby">${options.map(([v, l]) => `<option value="${esc(v)}"${v === state.groupBy ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` +
+      `<label class="pick"><small>${esc(t("Show"))}</small><select class="show">${[["all", t("All")], ["issue", t("Issues")], ["pr", t("Pull requests")], ...(p.kind === "project" ? [["draft", t("Drafts")]] : [])].map(([v, l]) => `<option value="${v}"${v === state.show ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>${filterChips()}<span class="sp"></span><span class="dim">${esc(t("{n} open", { n: list.length }))}</span></div>` +
+      banner() +
+      `<div class="tbl" style="--cols:${cols};--no:${many() ? "minmax(64px, 13ch)" : "46px"}"><div class="tr hd"><span></span><span></span><span>#</span><span>${esc(t("Title"))}</span>${head}<span style="text-align:right">${esc(t("Age"))}</span></div>${groups.map((g) => ghead(g) + g.items.map(row).join("")).join("") || `<div class="empty">${esc(p.syncedAt ? t("Nothing here.") : t("Reading GitHub…"))}</div>`}</div>` +
+      (state.checked.size ? `<div class="selbar"><b>${esc(t("{n} selected", { n: state.checked.size }))}</b><span class="sepr"></span><button class="comment-these"><kbd>C</kbd>${esc(t("Comment on these"))}</button><span class="sp"></span><button class="clear"><kbd>Esc</kbd>${esc(t("Clear"))}</button></div>` : "");
+  }
+
+  function renderMain() {
+    const keep = [...main.querySelectorAll(".rows, .tbl, .read")].map((el) => [el.className, el.scrollTop]);
+    if (state.view === "now") renderNow();
+    else renderList();
+    for (const [cls, top] of keep) {
+      const el = main.querySelector(`.${cls.split(" ")[0]}`);
+      if (el) el.scrollTop = top;
+    }
+  }
+
+  main.addEventListener("click", (e) => {
+    const copy = e.target.closest(".copy");
+    if (copy) return void navigator.clipboard?.writeText(copy.dataset.copy).catch(() => {});
+    const clear = e.target.closest("[data-clear]");
+    if (clear) {
+      if (clear.dataset.clear === "field") state.filter.field = null;
+      else state.filter[clear.dataset.clear] = undefined;
+      renderRail();
+      return void renderMain();
+    }
+    const who = e.target.closest("[data-who]");
+    if (who) {
+      state.who = who.dataset.who;
+      state.group = null;
+      renderRail();
+      return void renderMain();
+    }
+    if (e.target.closest(".fold")) {
+      const k = state.open ?? state.sel;
+      if (state.unfolded.has(k)) state.unfolded.delete(k);
+      else state.unfolded.add(k);
+      return void paintDetail();
+    }
+    if (e.target.closest(".back-to-list")) {
+      state.open = null;
+      return void renderMain();
+    }
+    if (e.target.closest(".comment-these")) return void startComment();
+    if (e.target.closest(".selbar .clear")) {
+      state.checked.clear();
+      return void renderMain();
+    }
+    const part = e.target.closest("[data-part]");
+    if (part) {
+      state.part = { key: part.dataset.key, kind: part.dataset.part, name: part.dataset.name };
+      return void startComment();
+    }
+    const grp = e.target.closest(".grp[data-group]");
+    if (grp) {
+      const g = nowGroups().find((x) => x.id === grp.dataset.group);
+      state.group = state.group?.group.id === g.id ? null : { group: { view: "now", who: state.who, id: g.id }, label: NOW_LABEL[state.who][g.id](p), items: g.items };
+      return void renderMain();
+    }
+    const gh = e.target.closest(".gh");
+    if (gh) {
+      const value = JSON.parse(gh.dataset.gvalue);
+      const g = listGroups(openItems().filter(passes).filter((i) => state.show === "all" || i.kind === state.show)).find((x) => (x.value ?? null) === value);
+      const same = state.group?.group.view === "list" && state.group.group.value === value && state.group.group.by === state.groupBy;
+      state.group = same || !g ? null : { group: { view: "list", by: state.groupBy === "none" ? null : state.groupBy, value, show: state.show, filter: serverFilter() }, label: `${g.label} · ${t("{n} open", { n: g.items.length })}`, items: g.items.map((i) => i.key) };
+      return void renderMain();
+    }
+    const cb = e.target.closest(".cb");
+    const tr = e.target.closest(".tr[data-key], .row[data-key]");
+    if (cb && tr) {
+      toggle(tr.dataset.key);
+      return void renderMain();
+    }
+    if (tr) {
+      state.part = null;
+      if (state.view === "list" ? state.sel === tr.dataset.key || e.target.closest(".t") : NARROW.matches) state.open = tr.dataset.key;
+      choose(tr.dataset.key);
+    }
+  });
+  main.addEventListener("change", (e) => {
+    if (e.target.matches(".groupby")) state.groupBy = e.target.value;
+    if (e.target.matches(".show")) state.show = e.target.value;
+    state.group = null;
+    renderMain();
+  });
+  main.addEventListener("mouseover", (e) => {
+    const part = e.target.closest("[data-part]");
+    state.part = part ? { key: part.dataset.key, kind: part.dataset.part, name: part.dataset.name } : null;
+  });
+
+  function toggle(key) {
+    if (state.checked.has(key)) state.checked.delete(key);
+    else state.checked.add(key);
+  }
+  function choose(key) {
+    state.sel = key;
+    renderMain();
+    loadDetail(key);
+  }
+
+  // -- one item, whole --
+
+  async function loadDetail(key, fresh = false) {
+    if (!key || !items.has(key)) return;
+    const was = state.detail;
+    if (was?.key === key && was.data && !fresh) return;
+    state.detail = { key, data: was?.key === key ? was.data : null, error: null, loading: true };
+    paintDetail();
+    try {
+      const data = await api.item(id, key, fresh);
+      if (state.detail?.key !== key) return;
+      state.detail = { key, data, error: null, loading: false };
+    } catch (e) {
+      if (state.detail?.key !== key) return;
+      state.detail = { key, data: null, error: e.message, loading: false };
+    }
+    paintDetail();
+  }
+  function paintDetail() {
+    const el = main.querySelector(".read");
+    if (el) renderDetail(el, whole());
+  }
+  const anchorPins = (key) => {
+    const out = new Map();
+    for (const x of openThreads()) if (x.anchor?.part && x.anchor.items?.[0]?.key === key) out.set(`${x.anchor.part.kind}:${x.anchor.part.name}`, x.n);
+    return out;
+  };
+  function renderDetail(el, inList = false) {
+    const key = inList ? state.open : state.sel;
+    const i = key ? items.get(key) : null;
+    if (!i) {
+      el.innerHTML = `<div class="empty">${esc(t("Choose an item."))}</div>`;
+      return;
+    }
+    if (state.detail?.key !== key) {
+      queueMicrotask(() => loadDetail(key));
+    }
+    const d = state.detail?.key === key ? state.detail : null;
+    const x = d?.data ?? i;
+    const det = d?.data?.detail ?? null;
+    const pins = anchorPins(key);
+    const st = x.kind === "pr" && x.state === "open" && x.draft ? "draft" : x.state;
+    const partLine = (kind, name, inner, extra = "") => {
+      const k = `${kind}:${name}`;
+      return `<div class="ln${pins.has(k) ? " pinned" : ""}" data-part="${esc(kind)}" data-name="${esc(name)}" data-key="${esc(key)}"${extra}>${inner}<span class="hint">${esc(t("C · comment on this"))}</span>${pins.has(k) ? `<span class="pin">${pins.get(k)}</span>` : ""}</div>`;
+    };
+    const refLine = (r) => `<div class="ln">${iconOf({ kind: r.key?.includes("#") && items.get(r.key)?.kind === "pr" ? "pr" : "issue", state: r.state })}<span>${esc(refOfKey(r.key))} ${esc(r.title ?? "")}</span><span class="r">${esc(r.state ?? "")}</span></div>`;
+    let html = inList ? `<div class="backline"><button class="back-to-list">‹ ${esc(state.view === "now" ? t("Now") : t("List"))}</button><span>${esc(t("Esc"))}</span></div>` : "";
+    html += `<div class="kind"><span class="state ${esc(st)}">${iconOf(x)}${esc((STATE_WORD[st] ?? (() => st))())}</span><code>${esc(x.kind === "draft" ? t("Draft item") : `${x.repo.split("/")[1]} #${x.number}`)}</code><span class="sp"></span>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">GitHub <i class="ic out" aria-hidden="true"></i></a>` : ""}</div>`;
+    html += `<h1>${esc(x.title)}</h1>`;
+    html += `<div class="by">${x.kind === "pr" ? esc(t("{who} · {head} → {base} · updated {ago} ago", { who: x.author, head: x.head ?? "", base: x.base ?? "", ago: ago(x.updatedAt) })) : esc(t("{who} · opened {ago} ago · updated {ago2} ago", { who: x.author, ago: ago(x.createdAt), ago2: ago(x.updatedAt) }))}</div>`;
+    const facts = [];
+    for (const l of x.labels ?? []) facts.push(`<span class="chip">${esc(l)}</span>`);
+    if (x.milestone) facts.push(`<span class="chip"><i class="ic flag" aria-hidden="true"></i>${esc(x.milestone)}</span>`);
+    if (x.type) facts.push(`<span class="chip">${esc(x.type)}</span>`);
+    for (const a of x.assignees ?? []) facts.push(`<span class="chip">${avatar(a)}${esc(a)}</span>`);
+    for (const [k, v] of Object.entries(x.fields ?? {})) facts.push(`<span class="chip"><span class="dim">${esc(k)}</span> ${esc(v)}</span>`);
+    if (x.kind === "pr") {
+      for (const c of x.closes ?? []) facts.push(`<span class="chip">${esc(t("closes {refs}", { refs: refOfKey(c) }))}</span>`);
+      facts.push(`<span class="dim"><span class="add">+${x.additions ?? 0}</span> <span class="del">−${x.deletions ?? 0}</span> · ${esc(t("{n} files", { n: x.files ?? 0 }))}</span>`);
+    }
+    if (p.kind === "project" && i.inProject === false) facts.push(`<span class="chip st warn">${esc(t("not in this project"))}</span>`);
+    if (readOnly(i)) facts.push(`<span class="chip st">${esc(t("read-only: the repo is archived"))}</span>`);
+    html += `<div class="facts">${facts.join("")}</div>`;
+    if (d?.error) html += `<div class="banner bad">${esc(t("GitHub could not be read: {why}", { why: d.error }))}</div>`;
+    if (!det) {
+      el.innerHTML = html + (d?.loading || !d ? `<div class="loading">${esc(t("Reading it from GitHub…"))}</div>` : "");
+      return;
+    }
+    const sec = (title, small, body) => `<div class="sec"><h2>${esc(title)}${small ? `<small>${small}</small>` : ""}</h2><div class="box">${body}</div></div>`;
+    if (x.kind === "pr") {
+      const checks = det.checks ?? [];
+      const bad = checks.filter((c) => c.state === "failure").length;
+      const ok = checks.filter((c) => c.state === "success").length;
+      const skipped = checks.filter((c) => ["neutral", "skipped", "cancelled", "stale"].includes(c.state)).length;
+      const running = checks.filter((c) => c.state === "pending").length;
+      if (checks.length)
+        html += sec(
+          t("Checks"),
+          [bad ? `<span class="st bad">${esc(t("{n} failing", { n: bad }))}</span>` : "", running ? `<span class="st warn">${esc(t("{n} running", { n: running }))}</span>` : "", esc(t("{n} passed", { n: ok })), skipped ? esc(t("{n} skipped", { n: skipped })) : ""].filter(Boolean).join(" · "),
+          checks
+            .map((c) => {
+              const icon = c.state === "failure" ? `<i class="ic x" aria-label="${esc(t("Failed"))}"></i>` : c.state === "pending" ? `<i class="ic clock" aria-label="${esc(t("Running"))}"></i>` : c.state === "success" ? `<i class="ic check" aria-label="${esc(t("Passed"))}"></i>` : `<i class="ic block gray" aria-label="${esc(t("Skipped"))}"></i>`;
+              return partLine("check", c.name, `${icon}<span>${esc(c.name)}${c.summary && c.state === "failure" ? `<span class="sub">${esc(c.summary)}</span>` : ""}${c.log?.length ? `<pre class="log">${esc(c.log.join("\n"))}</pre>` : ""}</span><span class="r">${c.seconds !== null && c.seconds !== undefined ? esc(`${Math.floor(c.seconds / 60)}m ${pad(c.seconds % 60)}s`) : esc(CHECK_WORD[c.state]?.() ?? c.state ?? "")}</span>`);
+            })
+            .join(""),
+        );
+      const reviews = det.reviews ?? [];
+      const threads = det.threads ?? [];
+      const asked = x.reviewRequests?.length ? `<div class="ln dim">${esc(t("Review asked of {who}", { who: x.reviewRequests.join(", ") }))}</div>` : "";
+      if (!reviews.length && !threads.length) html += sec(t("Reviews"), "", asked || `<div class="ln dim">${esc(t("No reviews yet."))}</div>`);
+      else
+        html += sec(
+          t("Reviews"),
+          threads.length ? esc(t("{n} threads open", { n: threads.length })) : "",
+          asked +
+          reviews.map((r) => `<div class="ln">${avatar(r.by)}<span>${esc(r.by)} · ${esc(REVIEW_WORD[r.state]?.() ?? r.state.toLowerCase().replace(/_/g, " "))}${r.text ? `<span class="said">${esc(r.text)}</span>` : ""}</span><span class="r">${esc(ago(r.at))}</span></div>`).join("") +
+            threads.map((th) => partLine("review", th.line ? `${th.path}:${th.line}` : th.path, `${avatar(th.comments[0]?.by ?? "?")}<span>${esc(th.comments[0]?.by ?? "")}${th.outdated ? ` · ${esc(t("outdated"))}` : ""}<span class="said">${esc(th.comments[0]?.text ?? "")}</span><span class="sub">${esc(th.line ? `${th.path}:${th.line}` : th.path)}${th.comments.length > 1 ? ` · ${esc(t("{n} replies", { n: th.comments.length - 1 }))}` : ""}</span></span>`)).join(""),
+        );
+      const conflict = x.mergeable === "CONFLICTING";
+      html += sec(t("Merge"), "", `<div class="ln">${conflict ? `<i class="ic warn" aria-hidden="true"></i>${esc(t("Conflicts with {base}", { base: x.base }))}` : x.mergeable === "MERGEABLE" ? `<i class="ic check" aria-hidden="true"></i>${esc(t("No conflicts with {base}", { base: x.base }))}` : `<i class="ic clock" aria-hidden="true"></i>${esc(t("GitHub is still working out whether it merges"))}`}<span class="r">${esc(mergeWord(det.mergeState, x.base))}</span></div>`);
+      if (det.files?.length) html += sec(t("Files"), esc(String(x.files ?? det.files.length)), det.files.map((f) => partLine("file", f.path, `<i class="ic file" aria-hidden="true"></i><code>${esc(f.path)}</code><span class="r"><span class="add">+${f.additions}</span> <span class="del">−${f.deletions}</span></span>`)).join(""));
+    }
+    if (x.kind === "issue") {
+      if (det.parent) html += sec(t("Parent"), "", refLine(det.parent));
+      if (det.subIssues?.length) html += sec(t("Sub-issues"), x.subIssues ? esc(t("{a} of {b} done", { a: x.subIssues.completed, b: x.subIssues.total })) : "", det.subIssues.map(refLine).join(""));
+      if (det.blockedBy?.length) html += sec(t("Blocked by"), "", det.blockedBy.map(refLine).join(""));
+      if (det.blocking?.length) html += sec(t("Blocking"), "", det.blocking.map(refLine).join(""));
+      if (det.pullRequests?.length) html += sec(t("Pull requests"), "", det.pullRequests.map(refLine).join(""));
+    }
+    const long = (det.body ?? "").length > 700 || (det.body ?? "").split("\n").length > 14;
+    const folded = long && !state.unfolded.has(key);
+    html += sec(t("Description"), long ? `<button class="link fold">${esc(folded ? t("Show all") : t("Show less"))}</button>` : "", det.body ? `<div class="text${folded ? " folded" : ""}">${esc(det.body)}</div>` : `<div class="ln dim">${esc(t("No description."))}</div>`);
+    if (det.comments?.length) html += sec(t("Comments"), det.commentsTotal > det.comments.length ? esc(t("the last {n} of {m}", { n: det.comments.length, m: det.commentsTotal })) : "", det.comments.map((c) => `<div class="ln">${avatar(c.by)}<span>${esc(c.by)} · ${esc(ago(c.at))}<span class="said">${esc(c.text)}</span></span></div>`).join(""));
+    el.innerHTML = html;
+    // A failing job's log says why at its end (its last error): each log box starts there.
+    for (const log of el.querySelectorAll(".log")) log.scrollTop = log.scrollHeight;
+  }
+
+  // -- the side panel --
+
+  function renderSide() {
+    if (state.side === "review") return renderReview();
+    if (state.side === "changes") return renderChanges();
+    renderComments();
+  }
+
+  function renderReview() {
+    const list = p.review ?? [];
+    let html = `<h2>${esc(t("Review"))} <small>${esc(t("{n} findings", { n: list.length }))}</small><span class="sp"></span><button class="close" aria-label="${esc(t("Close"))}">×</button></h2><div class="scroll">`;
+    if (!list.length) html += `<p class="empty">${esc(p.syncedAt ? t("Nothing to review.") : t("Reading GitHub…"))}</p>`;
+    let group = null;
+    list.forEach((f, idx) => {
+      if (f.group !== group) {
+        group = f.group;
+        html += `<div class="cap">${esc(RULE_GROUP[group]?.() ?? group)}</div>`;
+      }
+      const cur = state.finding === idx;
+      const refs = f.items.slice(0, 8).map(refOfKey).join(" ") + (f.items.length > 8 ? ` +${f.items.length - 8}` : "");
+      const where = f.repo ? `${f.repo.split("/")[1]}${f.milestone ? ` · ${f.milestone}` : ""}` : "";
+      html += `<button class="fr${cur ? " cur" : ""}" data-finding="${idx}"><span class="sym">${f.rule === "looks-duplicate" ? "≈" : "·"}</span><span>${esc(RULE_LABEL[f.rule]?.() ?? f.rule)}</span><span class="c">${f.items.length || ""}</span><span class="refs">${esc([where, refs].filter(Boolean).join(" · "))}</span></button>`;
+      if (cur) html += `<div class="fnote">${f.detail ? esc(f.detail) : ""}${f.items.length ? `<div class="act"><button class="sbtn comment-finding">${esc(t("Comment on them"))} <kbd>C</kbd></button></div>` : ""}</div>`;
+    });
+    html += `</div><div class="keys"><span><kbd>↵</kbd> ${esc(t("Show them"))}</span><span><kbd>C</kbd> ${esc(t("Comment on them"))}</span></div>`;
+    side.innerHTML = html;
+  }
+  function findingGroup(f) {
+    return { group: { view: "review", rule: f.rule, ...(f.repo ? { repo: f.repo } : {}), ...(f.milestone ? { milestone: f.milestone } : {}), ...(f.rule === "looks-duplicate" ? { items: f.items } : {}) }, label: `${t("Review")}: ${RULE_LABEL[f.rule]?.() ?? f.rule}${f.milestone ? ` · ${f.milestone}` : ""}`, items: f.items };
+  }
+
+  function renderChanges() {
+    const list = p.changes ?? [];
+    let html = `<h2>${esc(t("Changes"))} <small>${esc(t("sent to GitHub"))}</small><span class="sp"></span><button class="close" aria-label="${esc(t("Close"))}">×</button></h2><div class="scroll">`;
+    if (!list.length) html += `<p class="empty">${esc(t("Nothing was sent from here yet. What an agent sends with apply shows here, with its old value, and Undo."))}</p>`;
+    for (const c of list) {
+      const why = c.for === "chat" ? t("said in the chat") : c.for?.undo ? t("undo of {id}", { id: c.for.undo }) : c.for?.n ? t("from comment {n}", { n: c.for.n }) : "";
+      html +=
+        `<div class="logln${c.undone ? " undone" : ""}"><time>${esc(clock(c.at))}</time><span class="what"><code>${esc(refOfKey(c.item))}</code>${esc(c.what)}</span>` +
+        (c.undone || c.undoOf ? `<span class="dim">${esc(c.undone ? t("undone") : "")}</span>` : `<button class="u" data-undo="${esc(c.id)}"><i class="ic undo" aria-hidden="true"></i>${esc(t("Undo"))}</button>`) +
+        `<span class="why">${esc([c.id, why, c.by === "page" ? t("by you, on the page") : ""].filter(Boolean).join(" · "))}</span>${state.undoSaid[c.id] ? `<span class="said">${esc(state.undoSaid[c.id])}</span>` : ""}</div>`;
+    }
+    html += `</div>`;
+    side.innerHTML = html;
+  }
+
+  // Comments.
+  const whereOf = (a) => {
+    if (!a) return t("Whole project");
+    const one = a.items?.[0];
+    if (a.part) return `${refOfKey(one.key)} › ${partWord(a.part.kind)} · ${a.part.name}`;
+    if (a.group) return a.label ?? t("A group");
+    if (a.items.length === 1) return `${refOfKey(one.key)} ${one.title}`;
+    return a.items.map((x) => refOfKey(x.key)).join(" ");
+  };
+  const partWord = (kind) => ({ check: t("check"), review: t("review"), file: t("file"), comment: t("comment") })[kind] ?? kind;
+  const composer = (key, placeholder, to = "") => `
+    <div class="composer" data-key="${esc(key)}">${to}
+      <textarea rows="3" placeholder="${esc(placeholder)}">${esc(state.texts[key] ?? "")}</textarea>
+      <div class="act"><button class="sbtn pend">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button><button class="sbtn primary submit">${esc(t("Send"))} <kbd>${esc(KEY.send)}</kbd></button></div>
+    </div>`;
+  const changedLine = (a) => {
+    const out = [];
+    for (const x of a?.items ?? []) {
+      const cur = items.get(x.key);
+      if (!cur) continue;
+      const st = cur.kind === "pr" && cur.state === "open" && cur.draft ? "draft" : cur.state;
+      if (st !== x.state) out.push(t("{ref} is {state} now", { ref: refOfKey(x.key), state: (STATE_WORD[st] ?? (() => st))().toLowerCase() }));
+      else if (cur.title !== x.title) out.push(t("{ref} was renamed", { ref: refOfKey(x.key) }));
+    }
+    return out.length ? `<div class="changed">${esc(out.join(" · "))}</div>` : "";
+  };
+  function card(x) {
+    const st = commentState(x);
+    const editing = st === "pending" && state.editing === x.id;
+    const word = { pending: t("Pending"), queued: t("Queued"), taken: t("Agent got it"), answered: t("Agent replied") }[st];
+    const msgs = editing ? x.messages.slice(0, -1) : x.messages;
+    return (
+      `<div class="thread ${st}${x.id === state.active ? " cur" : ""}" data-thread="${esc(x.id)}">` +
+      `<div class="at"><span class="pin${st === "answered" ? " done" : ""}">${x.n}</span><span class="where">${esc(whereOf(x.anchor))}</span><span class="stt ${st}">${esc(word)}</span></div>` +
+      changedLine(x.anchor) +
+      msgs.map((m) => `<p class="msg ${esc(m.from)}"><b>${esc(m.from === "agent" ? t("Agent") : t("You"))}</b>${esc(m.text)}</p>`).join("") +
+      (editing
+        ? `<div class="composer" data-key="edit:${esc(x.id)}"><textarea rows="3">${esc(state.texts["edit:" + x.id] ?? lastOf(x).text)}</textarea><div class="act"><button class="sbtn cancel">${esc(t("Cancel"))}</button><button class="sbtn primary save">${esc(t("Save"))} <kbd>${esc(KEY.send)}</kbd></button></div></div>`
+        : st === "pending"
+          ? `<div class="acts"><button class="link edit">${esc(t("Edit"))}</button><button class="link drop-it">${esc(t("Delete"))}</button><span class="sp"></span><button class="sbtn send">${esc(t("Send this one"))}</button></div>`
+          : st === "queued"
+            ? `<div class="acts"><span class="sp"></span><button class="link unsend">${esc(t("Withdraw"))}</button></div>`
+            : x.id === state.active
+              ? composer("reply:" + x.id, t("Reply"))
+              : `<div class="acts"><span class="sp"></span><button class="link resolve">${esc(t("Resolve"))}</button></div>`) +
+      `</div>`
+    );
+  }
+  function draftTo() {
+    const d = state.draft;
+    if (!d) return "";
+    const keys = d.items ?? [];
+    const chips = d.part ? `<span class="chip">${esc(refOfKey(keys[0]))} › ${esc(partWord(d.part.kind))} · ${esc(d.part.name)}</span>` : d.group ? `<span class="chip">${esc(d.label)}</span>` : keys.slice(0, 6).map((k) => `<span class="chip">${esc(refOfKey(k))}</span>`).join("") + (keys.length > 6 ? `<span>+${keys.length - 6}</span>` : "");
+    const what = d.part || d.group ? "" : keys.length === 1 ? esc(items.get(keys[0])?.title ?? "") : esc(t("{n} items", { n: keys.length }));
+    return `<div class="to">${chips}<span>${what}</span><button class="drop" title="${esc(t("Not about this: the whole project"))}">×</button></div>`;
+  }
+  function renderComments() {
+    const focused = document.activeElement?.closest?.(".composer")?.dataset.key;
+    const caret = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+    const pending = inState("pending").sort(byQueue);
+    const queued = inState("queued").sort(byQueue);
+    const sent = openThreads()
+      .filter((x) => ["taken", "answered"].includes(commentState(x)))
+      .sort((a, b) => cmp(lastOf(b)?.at ?? "", lastOf(a)?.at ?? "") || b.n - a.n);
+    let queue = "";
+    for (let i = 0; i < queued.length; ) {
+      const batch = queued[i].batch;
+      let j = i + 1;
+      while (batch && j < queued.length && queued[j].batch === batch) j++;
+      const group = queued.slice(i, j);
+      queue += batch && group.length > 1 ? `<div class="batch" data-batch="${esc(batch)}"><div class="head"><span>${esc(t("Sent together: {n} · {time}", { n: group.length, time: clock(group[0].sent) }))}</span><span class="sp"></span><button class="link unsend-all">${esc(t("Withdraw all"))}</button></div>${group.map(card).join("")}</div>` : group.map(card).join("");
+      i = j;
+    }
+    side.innerHTML =
+      `<h2>${esc(t("Comments"))} <small>${esc(t("{n} open", { n: openThreads().length }))}</small><span class="sp"></span>${pending.length ? `<button class="sbtn primary sendall">${esc(t("Send all {n}", { n: pending.length }))} <kbd>${esc(KEY.all)}</kbd></button>` : ""}<button class="close" aria-label="${esc(t("Close"))}">×</button></h2>` +
+      `<div class="scroll"><div class="agentline${state.listening ? " on" : ""}">${esc(state.listening ? t("An agent is listening. What you send goes to it now.") : t("No agent is listening. What you send waits in line, and it takes them in order next time."))}</div>` +
+      composer("new", state.draft ? t("What about it? Ask, or say what to do.") : t("Write about the whole project…"), draftTo()) +
+      (openThreads().length === 0 ? `<p class="empty">${esc(t("No comments yet. Choose an item, a group or a part of one and press C."))}</p>` : "") +
+      (pending.length ? `<div class="cap">${esc(t("Not sent yet"))} <small>${esc(t("only you see these; {key} sends them together", { key: KEY.all }))}</small></div>` + pending.map(card).join("") : "") +
+      (queued.length ? `<div class="cap">${esc(t("Queued"))} <small>${esc(t("the agent takes them in order next time it checks"))}</small></div>` + queue : "") +
+      (sent.length ? `<div class="cap">${esc(t("Sent"))}</div>` + sent.map(card).join("") : "") +
+      `</div><div class="keys"><span><kbd>J</kbd> <kbd>K</kbd> ${esc(t("Next"))}</span><span><kbd>X</kbd> ${esc(t("Select"))}</span><span><kbd>C</kbd> ${esc(t("Comment"))}</span><span><kbd>O</kbd> ${esc(t("Open on GitHub"))}</span><span><kbd>R</kbd> ${esc(t("Sync"))}</span><span><kbd>/</kbd> ${esc(t("Filter"))}</span></div>`;
+    if (focused) {
+      const again = side.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
+      if (again) {
+        again.focus();
+        again.setSelectionRange(caret[0], caret[1]);
+      }
+    }
+  }
+
+  /** Starts a comment on what is chosen: a part of an item, the checked items, a group, a finding, or the chosen item. */
+  function startComment() {
+    let d = null;
+    const f = state.finding !== null && state.side === "review" ? p.review?.[state.finding] : null;
+    if (state.part && items.has(state.part.key)) d = { items: [state.part.key], part: { kind: state.part.kind, name: state.part.name } };
+    else if (state.checked.size) d = { items: [...state.checked] };
+    else if (f && f.items.length) d = findingGroup(f);
+    else if (state.group) d = { ...state.group };
+    else if (items.has(state.open ?? state.sel)) d = { items: [state.open ?? state.sel] };
+    state.draft = d;
+    state.part = null;
+    state.side = "comments";
+    state.sideOpen = true;
+    state.railOpen = false;
+    layout();
+    renderTop();
+    renderComments();
+    side.querySelector('.composer[data-key="new"] textarea')?.focus();
+  }
+
+  async function act(body) {
+    await api.comment(id, body);
+    await loadComments(true);
+  }
+  async function submit(key, how) {
+    const text = (state.texts[key] ?? "").trim();
+    if (!text) return void (how === "all" && sendAll());
+    state.texts[key] = "";
+    const send = how === "send";
+    const draft = state.draft;
+    try {
+      if (key === "new") {
+        state.draft = null;
+        const anchor = draft ? { items: draft.items, ...(draft.part ? { part: draft.part } : {}), ...(draft.group ? { group: draft.group, label: draft.label } : {}) } : null;
+        await act({ op: "new", anchor, text, send });
+        state.checked.clear();
+        state.group = null;
+        renderMain();
+      } else await act({ op: "say", id: key.slice("reply:".length), text, send });
+      if (how === "all") await sendAll();
+    } catch (e) {
+      state.texts[key] = text;
+      if (key === "new") state.draft = draft;
+      console.error(e);
+      renderComments();
+    }
+  }
+  async function sendAll() {
+    if (inState("pending").length) await act({ op: "send-all" });
+  }
+  async function saveEdit(threadId) {
+    const key = "edit:" + threadId;
+    const text = (state.texts[key] ?? "").trim();
+    try {
+      if (text) await act({ op: "edit", id: threadId, text });
+      delete state.texts[key];
+      state.editing = null;
+      renderComments();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  side.addEventListener("input", (e) => {
+    const k = e.target.closest(".composer")?.dataset.key;
+    if (k) state.texts[k] = e.target.value;
+  });
+  side.addEventListener("keydown", (e) => {
+    const key = e.target.closest(".composer")?.dataset.key;
+    if (!key) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (key.startsWith("edit:")) {
+        state.editing = null;
+        delete state.texts[key];
+        return void renderComments();
+      }
+      return void e.target.blur();
+    }
+    if (key.startsWith("edit:")) {
+      if (keyAction(e) === "send") {
+        e.preventDefault();
+        saveEdit(key.slice("edit:".length));
+      }
+      return;
+    }
+    const how = keyAction(e);
+    if (!how) return;
+    e.preventDefault();
+    e.stopPropagation();
+    submit(key, how);
+  });
+  side.addEventListener("click", async (e) => {
+    if (e.target.closest(".close")) {
+      state.sideOpen = false;
+      return void layout();
+    }
+    const finding = e.target.closest("[data-finding]");
+    if (finding) {
+      const idx = Number(finding.dataset.finding);
+      state.finding = state.finding === idx ? null : idx;
+      state.lit = new Set(state.finding === null ? [] : p.review[idx].items);
+      if (state.lit.size && state.view === "list") state.open = null;
+      renderReview();
+      return void renderMain();
+    }
+    if (e.target.closest(".comment-finding")) return void startComment();
+    const u = e.target.closest("[data-undo]");
+    if (u) {
+      u.disabled = true;
+      try {
+        const r = await api.undo(id, u.dataset.undo);
+        state.undoSaid[u.dataset.undo] = r.refused ?? "";
+      } catch (err) {
+        state.undoSaid[u.dataset.undo] = err.message;
+      }
+      await refresh();
+      return void renderChanges();
+    }
+    const thread = e.target.closest(".thread")?.dataset.thread;
+    if (e.target.closest(".sendall")) return void sendAll();
+    if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
+    if (e.target.closest(".pend")) return void submit(e.target.closest(".composer").dataset.key, "pend");
+    if (e.target.closest(".drop")) {
+      state.draft = null;
+      return void renderComments();
+    }
+    if (e.target.closest(".resolve")) return void act({ op: "resolve", id: thread });
+    if (e.target.closest(".send")) return void act({ op: "send", id: thread });
+    if (e.target.closest(".unsend")) return void act({ op: "unsend", id: thread });
+    if (e.target.closest(".unsend-all")) {
+      const batch = e.target.closest(".batch").dataset.batch;
+      for (const x of inState("queued").filter((y) => y.batch === batch)) await api.comment(id, { op: "unsend", id: x.id }).catch(() => {});
+      return void loadComments(true);
+    }
+    if (e.target.closest(".drop-it")) return void act({ op: "drop", id: thread });
+    if (e.target.closest(".edit")) {
+      state.editing = thread;
+      state.texts["edit:" + thread] = lastOf(state.threads.find((x) => x.id === thread)).text;
+      renderComments();
+      return void side.querySelector(`.composer[data-key="edit:${CSS.escape(thread)}"] textarea`)?.focus();
+    }
+    if (e.target.closest(".cancel")) {
+      state.editing = null;
+      delete state.texts["edit:" + thread];
+      return void renderComments();
+    }
+    if (e.target.closest(".save")) return void saveEdit(thread);
+    if (e.target.closest("textarea, button")) return;
+    if (thread && thread !== state.active) {
+      state.active = thread;
+      const a = state.threads.find((x) => x.id === thread)?.anchor;
+      renderComments();
+      const keys = (a?.items ?? []).map((x) => x.key).filter((k) => items.has(k));
+      state.lit = new Set(keys.length > 1 ? keys : []);
+      if (NARROW.matches) {
+        state.sideOpen = false;
+        layout();
+      }
+      if (keys.length === 1) {
+        if (state.view === "list" || NARROW.matches) state.open = keys[0];
+        else if (!state.order.includes(keys[0])) {
+          state.view = "list";
+          state.open = keys[0];
+          renderRail();
+        }
+        choose(keys[0]);
+      } else renderMain();
+    }
+  });
+
+  // -- keys --
+
+  document.addEventListener("keydown", (e) => {
+    if (keyAction(e) === "all" && !e.target.closest?.(".composer")) {
+      e.preventDefault();
+      return void sendAll();
+    }
+    if (e.target.closest?.("input, textarea, select") || e.metaKey || e.ctrlKey || e.altKey) {
+      if (e.key === "Escape" && e.target.matches?.("input")) e.target.blur();
+      return;
+    }
+    const k = e.key.toLowerCase();
+    const move = (d) => {
+      if (!state.order.length) return;
+      const at = state.order.indexOf(state.sel);
+      const next = state.order[Math.max(0, Math.min(state.order.length - 1, at < 0 ? 0 : at + d))];
+      if (state.open) state.open = next;
+      state.part = null;
+      choose(next);
+      main.querySelector(`[data-key="${CSS.escape(next)}"]`)?.scrollIntoView({ block: "nearest" });
+    };
+    if (k === "j") move(1);
+    else if (k === "k") move(-1);
+    else if (k === "x" && state.sel) {
+      toggle(state.sel);
+      renderMain();
+    } else if (k === "c") startComment();
+    else if (k === "o") {
+      const i = items.get(state.open ?? state.sel);
+      if (i?.url) window.open(i.url, "_blank", "noopener,noreferrer");
+    } else if (k === "r") syncNow();
+    else if (k === "/") rail.querySelector("input")?.focus();
+    else if (k === "enter" && state.view === "list" && state.sel) {
+      state.open = state.sel;
+      renderMain();
+    } else if (k === "escape") {
+      if (state.railOpen || (state.sideOpen && MID.matches)) {
+        state.railOpen = false;
+        state.sideOpen = false;
+        return void layout();
+      }
+      if (state.open) state.open = null;
+      else if (state.checked.size || state.group || state.lit.size) {
+        state.checked.clear();
+        state.group = null;
+        state.lit = new Set();
+        state.finding = null;
+        if (state.side === "review") renderReview();
+      } else return;
+      renderMain();
+    } else return;
+    e.preventDefault();
+  });
+
+  // -- keeping up --
+
+  async function loadComments(force = false) {
+    try {
+      const r = await api.comments(id);
+      const sig = JSON.stringify(r);
+      if (sig === state.seen && !force) return;
+      state.seen = sig;
+      state.threads = r.threads;
+      state.listening = r.listening;
+      if (state.active && !openThreads().some((x) => x.id === state.active)) state.active = null;
+      if (state.editing && !inState("pending").some((x) => x.id === state.editing)) state.editing = null;
+      renderTop();
+      if (state.side === "comments") renderComments();
+    } catch {
+      // The server is away for a moment: what was last read stays.
+    }
+  }
+  async function refresh() {
+    try {
+      const next = await api.project(id, p.rev);
+      if (next.same) return;
+      const before = items.get(state.detail?.key ?? "")?.updatedAt;
+      p = next;
+      items = byKey();
+      renderTop();
+      renderRail();
+      renderMain();
+      if (state.side !== "comments") renderSide();
+      if (state.detail && items.get(state.detail.key)?.updatedAt !== before) loadDetail(state.detail.key, true);
+    } catch (e) {
+      if (e.code === "NotFound") gone(t("This project was closed."));
+    }
+  }
+
+  renderTop();
+  renderRail();
+  renderMain();
+  renderSide();
+  await loadComments(true);
+  if (state.sel) loadDetail(state.sel);
+  for (;;) {
+    await sleep(document.hidden ? 6000 : 2000);
+    await refresh();
+    await loadComments();
+  }
+}
+
+const m = location.pathname.match(/^\/p\/([0-9a-f]{16})\/?$/);
+if (m) showProject(m[1]);
+else showList();

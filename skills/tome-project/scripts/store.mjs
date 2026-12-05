@@ -1,0 +1,269 @@
+// What tome-project keeps on this computer, in `~/.tome-project`
+// (`$TOME_PROJECT_HOME` moves it), and never in a repo:
+//
+//   projects.json              the opened projects
+//   data/<id>/snapshot.json    the items last read from GitHub, and the repos' and the Project's facts
+//   data/<id>/changes.json     what `apply` sent and `undo` put back
+//   data/<id>/sync.lock        while a sync of it runs
+//   comments/<id>/comments.json  the person's comments and the agent's replies
+//   servers/                   the page's process (the shared page server)
+//
+// A project is one or more repos (`owner/name`), or one GitHub Project
+// (`https://github.com/users/<login>/projects/<n>`, or `orgs/…`).
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export class Fail extends Error {
+  constructor(code, detail, extra = {}) {
+    super(detail);
+    this.code = code;
+    Object.assign(this, extra);
+  }
+}
+export const STATUS = { NotFound: 404, Forbidden: 403, Invalid: 400, Busy: 409, Io: 500, Scope: 403, Gh: 502 };
+
+export const now = () => new Date().toISOString();
+export const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
+
+export function homeDir() {
+  return process.env.TOME_PROJECT_HOME || path.join(os.homedir(), ".tome-project");
+}
+
+export function atomicWrite(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  try {
+    fs.writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+export function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// ---- what is opened ----
+
+const REPO = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/;
+const PROJECT_URL = /^https?:\/\/github\.com\/(users|orgs)\/([A-Za-z0-9-]{1,39})\/projects\/(\d{1,9})(?:\/.*)?$/i;
+const REPO_URL = /^https?:\/\/github\.com\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?(?:\/.*)?$/i;
+
+/** One word of `open` as a repo ({repo}) or a Project ({project: {ownerType, owner, number, url}}), or null. */
+export function parseWord(word) {
+  const w = String(word ?? "").trim();
+  let m = PROJECT_URL.exec(w);
+  if (m) {
+    const ownerType = m[1].toLowerCase() === "orgs" ? "org" : "user";
+    return { project: { ownerType, owner: m[2], number: Number(m[3]), url: `https://github.com/${m[1].toLowerCase()}/${m[2]}/projects/${m[3]}` } };
+  }
+  m = REPO_URL.exec(w);
+  if (m && !["users", "orgs"].includes(m[1].toLowerCase())) return { repo: `${m[1]}/${m[2]}` };
+  m = REPO.exec(w.replace(/\.git$/, ""));
+  return m ? { repo: `${m[1]}/${m[2]}` } : null;
+}
+
+/** What `open` was given, as a project: {key, kind, repos, project}. Throws on words that are neither. */
+export function parseSpec(words) {
+  const parsed = words.map((w) => [w, parseWord(w)]);
+  const bad = parsed.filter(([, p]) => !p).map(([w]) => w);
+  if (bad.length) throw new Fail("Invalid", `not a repo (owner/name) or a GitHub Project's address: ${bad.join(", ")}`);
+  const projects = parsed.filter(([, p]) => p.project).map(([, p]) => p.project);
+  if (projects.length > 1 || (projects.length && parsed.length > 1)) throw new Fail("Invalid", "a GitHub Project is opened alone: give its address and nothing else");
+  if (projects.length) {
+    const p = projects[0];
+    return { key: `project:${p.ownerType}:${p.owner.toLowerCase()}:${p.number}`, kind: "project", repos: [], project: p };
+  }
+  const repos = [];
+  for (const [, p] of parsed) if (!repos.some((r) => r.toLowerCase() === p.repo.toLowerCase())) repos.push(p.repo);
+  if (!repos.length) throw new Fail("Invalid", "no repo given");
+  if (repos.length > 20) throw new Fail("Invalid", "at most 20 repos in one project");
+  return { key: `repos:${repos.map((r) => r.toLowerCase()).sort().join(",")}`, kind: "repos", repos, project: null };
+}
+
+export class Projects {
+  get note() {
+    return path.join(homeDir(), "projects.json");
+  }
+
+  entries() {
+    const v = readJson(this.note);
+    return Array.isArray(v) ? v.filter((e) => e && typeof e.key === "string" && typeof e.id === "string") : [];
+  }
+
+  add(spec) {
+    const id = shortHash(spec.key);
+    const old = this.entries().find((e) => e.id === id);
+    const entry = { id, key: spec.key, kind: spec.kind, repos: spec.repos, project: spec.project, openedAt: now(), title: old?.title ?? null };
+    atomicWrite(this.note, JSON.stringify([entry, ...this.entries().filter((e) => e.id !== id)], null, 2));
+    return entry;
+  }
+
+  /** Remembers what GitHub calls the project (a Project's title, the repos it links). */
+  update(id, fields) {
+    const list = this.entries();
+    const e = list.find((x) => x.id === id);
+    if (!e) return;
+    Object.assign(e, fields);
+    atomicWrite(this.note, JSON.stringify(list, null, 2));
+  }
+
+  remove(id) {
+    atomicWrite(this.note, JSON.stringify(this.entries().filter((e) => e.id !== id), null, 2));
+  }
+
+  get(id) {
+    const e = this.entries().find((x) => x.id === id);
+    if (!e) throw new Fail("NotFound", `no opened project ${id}`);
+    return e;
+  }
+
+  /**
+   * The opened project a word names: its id, a repo in it (`owner/name` or
+   * `name`), a Project's address, or its title. No word: the only one opened.
+   */
+  find(word) {
+    const list = this.entries();
+    if (word === undefined || word === null || word === "") {
+      if (list.length === 1) return list[0];
+      throw new Fail("Invalid", list.length ? `${list.length} projects are open: name one (${list.map((e) => titleOf(e)).join(", ")})` : "no project is open: open one first");
+    }
+    const w = String(word).trim();
+    const lower = w.toLowerCase();
+    const byId = list.find((e) => e.id === w);
+    if (byId) return byId;
+    const spec = parseWord(w);
+    const hits = list.filter((e) => {
+      if (spec?.project) return e.project && e.key === `project:${spec.project.ownerType}:${spec.project.owner.toLowerCase()}:${spec.project.number}`;
+      const repos = [...(e.repos ?? []), ...(e.linked ?? [])].map((r) => r.toLowerCase());
+      if (spec?.repo) return repos.includes(spec.repo.toLowerCase());
+      return repos.some((r) => r.split("/")[1] === lower) || (e.title ?? "").toLowerCase() === lower;
+    });
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return hits.find((e) => e.kind === "repos" && e.repos.length === 1) ?? hits[0];
+    throw new Fail("NotFound", `no opened project is ${w}: open it first`);
+  }
+}
+
+/** A project's name on the page: a Project's title, or its first repo's name. */
+export function titleOf(e) {
+  if (e.title) return e.title;
+  if (e.kind === "project") return `Project #${e.project.number}`;
+  return e.repos[0].split("/")[1];
+}
+
+// ---- what was read ----
+
+export const dataDir = (id) => path.join(homeDir(), "data", id);
+const snapshotFile = (id) => path.join(dataDir(id), "snapshot.json");
+
+/** The items last read and the facts around them; an empty one before the first sync. */
+export function loadSnapshot(id) {
+  const v = readJson(snapshotFile(id));
+  if (v && typeof v === "object" && v.items && typeof v.items === "object") return v;
+  return { format: 1, syncedAt: null, viewer: null, rate: null, error: null, repos: {}, project: null, items: {} };
+}
+
+export function saveSnapshot(id, snap) {
+  atomicWrite(snapshotFile(id), JSON.stringify(snap));
+}
+
+/** When the snapshot or the change log last changed: what the page asks with, to hear "nothing new". */
+export function revOf(id) {
+  const m = (f) => Math.floor(fs.statSync(path.join(dataDir(id), f), { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36);
+  return `${m("snapshot.json")}.${m("changes.json")}.${fs.existsSync(path.join(dataDir(id), "sync.lock")) ? 1 : 0}`;
+}
+
+// ---- one sync at a time ----
+
+const LOCK_STALE_MS = 10 * 60 * 1000;
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+};
+
+/** Takes the project's sync lock: a function that gives it back, or null while another sync runs. */
+export function lock(id) {
+  const file = path.join(dataDir(id), "sync.lock");
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: now() }), { flag: "wx", mode: 0o600 });
+      return () => {
+        if (readJson(file)?.pid === process.pid) fs.rmSync(file, { force: true });
+      };
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      const held = readJson(file);
+      const fresh = held && Date.now() - Date.parse(held.at) < LOCK_STALE_MS;
+      if (held && fresh && alive(held.pid)) return null;
+      fs.rmSync(file, { force: true });
+    }
+  }
+  return null;
+}
+
+export const syncing = (id) => {
+  const held = readJson(path.join(dataDir(id), "sync.lock"));
+  return Boolean(held && Date.now() - Date.parse(held.at) < LOCK_STALE_MS && alive(held.pid));
+};
+
+// ---- items ----
+
+/** An item's key: `owner/name#12`; a Project's draft: `draft:<its item id>`. */
+export const keyOf = (repo, number) => `${repo}#${number}`;
+
+/**
+ * The item a word names in a snapshot: `owner/name#12`, `name#12`, `#12`
+ * or `12` (in the only repo, or the first that has it), a GitHub address of
+ * it, or `draft:<id>`. Null when the snapshot has no such item.
+ */
+export function findItem(snap, word) {
+  const w = String(word ?? "").trim();
+  const items = snap.items ?? {};
+  if (items[w]) return items[w];
+  const url = /^https?:\/\/github\.com\/([^/]+\/[^/]+)\/(?:issues|pull)\/(\d+)/i.exec(w);
+  const full = url ? [null, url[1], url[2]] : /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#(\d+)$/.exec(w);
+  if (full) return Object.values(items).find((i) => i.repo?.toLowerCase() === full[1].toLowerCase() && i.number === Number(full[2])) ?? null;
+  const named = /^([A-Za-z0-9._-]+)#(\d+)$/.exec(w);
+  if (named) return Object.values(items).find((i) => i.repo?.split("/")[1].toLowerCase() === named[1].toLowerCase() && i.number === Number(named[2])) ?? null;
+  const bare = /^#?(\d+)$/.exec(w);
+  if (bare) {
+    const n = Number(bare[1]);
+    const hits = Object.values(items).filter((i) => i.number === n);
+    const order = [...Object.keys(snap.repos ?? {}), ...new Set(hits.map((i) => i.repo))];
+    for (const r of order) {
+      const hit = hits.find((i) => i.repo === r && i.inProject !== false);
+      if (hit) return hit;
+    }
+    return hits[0] ?? null;
+  }
+  return null;
+}
+
+/** The items a person's text names (`#71`, `name#71`, `owner/name#71`, a GitHub address), as keys found in the snapshot. */
+export function namedIn(snap, text) {
+  const out = [];
+  const re = /https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:issues|pull)\/\d+|(?:[A-Za-z0-9-]+\/)?[A-Za-z0-9._-]*#\d+/g;
+  for (const m of String(text ?? "").matchAll(re)) {
+    const hit = findItem(snap, m[0]);
+    if (hit && !out.includes(hit.key)) out.push(hit.key);
+  }
+  return out;
+}
+
+/** An item as one short line of where it is: `tome-skill#58`, or a draft's title. */
+export const shortRef = (item, many = true) => (item.kind === "draft" ? `draft · ${item.title}` : many ? `${item.repo.split("/")[1]}#${item.number}` : `#${item.number}`);

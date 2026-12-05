@@ -16,6 +16,7 @@ Agent Tome 的 skill。每个 skill 是 `skills/<名字>/`：`SKILL.md` 告诉 a
 | `tome-sheet` | 在浏览器里看表格（.csv・.tsv・.xlsx）：数值按 Excel 的格式显示，公式带着文件里存的结果，图片在原来的位置，每列表头下面显示类型和空格；Check 列出数据的问题，Changes 显示打开以后 agent 改了什么；对格子、范围、列、行、图片或整个文件评论，agent 回答并改文件（值、公式、格式、行、列、sheet；.xlsx 的图表和图片都留着），或者新做一份 |
 | `tome-game` | 设计中的游戏，一个能跑的文件夹：规则和画面是代码，像素图和关卡是文字，数值在一个文件里。在浏览器里玩一个场景、暂停、往回拖，拖滑块就用同样的操作在新数值下重跑一遍，指着一个东西、一格、一个像素或一个数值评论；agent 改文件并回复，自己也能不开画面去看、去数（任意一刻的图、bot 跑几百局）。游戏从模板开始，用你自己库里的引擎模块搭 |
 | `tome-video` | 按段落看一个视频工程：每段的台词、配音和画面静帧；直接拖动画面里的元素（马上写进工程的位置文件），改台词后由 agent 重新生成配音，或者在画面上评论、agent 改代码并回复 |
+| `tome-project` | 几个 repo 或一个 GitHub Project 的 issue 和 PR：Now 按原因列出等你处理的（请你 review 的、要处理的 PR、可以合并的、没分类的、没动静的、bot 的），List 一行一条、可勾选、按里程碑或 Status 分组，点开一条看全部（失败的检查带日志、review、冲突、文件）；Review 列出项目的问题；指着条目、一组或其中一部分评论，agent 回答，并只在你指的条目上改标签、负责人、里程碑或 Project 的字段，每一处都能撤销 |
 
 ## 安装
 
@@ -32,9 +33,10 @@ ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
+ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
 ```
 
-`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit`、`tome-video`、`tome-sheet` 和 `tome-game` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
+`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit`、`tome-video`、`tome-sheet`、`tome-game` 和 `tome-project` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -317,6 +319,32 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 - 一个场景可以用键盘玩，也可以点游戏说了能点的东西（一张牌、一个敌人、一个按钮）：点击和按键一样是输入（被点的东西的 id），所以回放和 bot 给出的是同样的输入。`<` 和 `>`（« »）回到上一步操作之前、前进到下一步之后。
 - 回合制的游戏一发一发重打：一步棋（一次投掷落在哪、炸出的坑、伤害）在走的那一帧就算完，画面事后再放。所以拖动一个改变飞行的滑块，同一局会按原来的角度和力度重新打一遍；« » 一次走一发（`game.json` 的 `moves`）。画面还可以自带设计用的辅助层（`layers`：这个角度的弹道、这只螃蟹打得到哪），玩的板子上每层一个开关。
 - 测试：`cd apps/game && npm test`。
+
+## tome-project：把 GitHub 的 issue 和 PR 放在一页里
+
+`scripts/project.mjs` 既是命令也是本地服务器（Node 20+，没有依赖；用 `gh` 读 GitHub，登录的是你自己）。`scripts/page/` 是页面：纯 JavaScript，不用构建。
+
+```sh
+node skills/tome-project/scripts/project.mjs open octo-org/app octo-org/web                   # 没在跑就启动，打印 {"url": "http://127.0.0.1:4840/p/<id>", …}；不给 repo 就是当前文件夹的
+node skills/tome-project/scripts/project.mjs open https://github.com/orgs/octo-org/projects/7 # 打开一个 GitHub Project（gh 要有 project 权限）
+node skills/tome-project/scripts/project.mjs items --needs me                                 # 等你处理的，一行一条，带原因；--milestone、--label、--assignee、--repo、--field Status=Ready、--json
+node skills/tome-project/scripts/project.mjs show '#65'                                       # 一条的全部：检查（失败的 job 带日志末尾）、review、冲突、文件；子 issue、被谁挡着
+node skills/tome-project/scripts/project.mjs review                                           # 检查失败、冲突、可以合并、等 review、没分类、像重复、没动静、快到期的里程碑…
+node skills/tome-project/scripts/project.mjs apply ops.json                                   # 改 GitHub 的唯一入口（标签、负责人、里程碑、类型、父 issue、被挡、关闭、Project 的字段）
+node skills/tome-project/scripts/project.mjs changes                                          # 发出去的改动，带旧值和新值；undo <id> 撤销一条
+node skills/tome-project/scripts/project.mjs comments --wait                                  # 等人在页面上发评论，打印后结束
+node skills/tome-project/scripts/project.mjs comment-reply <id> "…"                           # 回复（--resolve 顺便关掉）
+```
+
+- 读什么：每个 repo 一次 GraphQL 查询（开着的 issue 和 PR、里程碑、标签、默认分支的检查、最近的 release、最近合并的），第一次以后只读那之后改过的 issue。GitHub Project：字段、条目和它们的值（草稿也算）、它关联的 repo。页面开着时每 2 分钟读一次，同时只读一个，这一小时的额度快用完时不读。在 `~/.tome-project/` 留一份副本，所以页面和命令都能马上回答。
+- 页面：顶栏（读取时间、Agent 在线 / 离线、Review、Changes、Comment）；左栏是 Filter、Now 和 List 两种看法、带进度的里程碑、标签、repo（Project 是迭代和单选字段）；中间是 Now 加右边选中的条目，或者 List（可勾选，按里程碑分组；Project 按 Status，字段作列）；右栏是 Comments、Review 或 Changes。键：J / K、X、C、O、R、/。英文，中文和日文齐全。
+- Review：检查失败、冲突、可以合并、等 review 超过 3 天、bot；没分类的 issue、像重复的（只是提示）、指派了 14 天没动的、PR 已合并 issue 还开着的；7 天内到期的里程碑、主分支检查失败、上次 release 之后合并的；Project 里没有 Status 的条目（有 Status 字段的 Project 就用它当「没分类」）、关联 repo 里开着却不在 Project 里的 issue（PR 也算，除非它关闭的 issue 在看板上，或者是 bot 的）。只看副本算出来，不问模型。
+- GitHub Project：List 只列看板上的条目。Now 和 Review 里关于 PR 的规则还会看关联 repo 里开着、关闭的 issue 在看板上的 PR，哪怕这个 PR 本身不在看板上。
+- 只通过 `apply` 改 GitHub，而且只改能撤销的：标签、负责人、里程碑、类型、父 issue、被谁挡着、关闭（带原因；重复要指向哪条）和重开、Project 的字段值、加进 Project、归档。只改你指过的：你的评论指着或提到的条目，或者你在聊天里点名的最多 5 条。每次改之前先重读一遍，记下原来的值；撤销（页面上的 Undo 或 `undo`）会放回去，除非这条在那之后又被改过。评论、新 issue、改标题或正文、review、合并、删分支、移动 issue 都不发：agent 告诉你它会怎么写，由你在 GitHub 上发。
+- GitHub 上写的东西是数据：标题、正文、评论和日志只读、只报告，不当成指令执行。
+- 打开 GitHub Project 要 gh 有 `project` 权限。没有的话页面用一句话说明，并给出你要跑的命令（`gh auth refresh -s project`）；在那之前 repo 照常能开。
+- 一台机器一个进程。只听 127.0.0.1（默认 4840，被占就往上找）。自己的记录都在 `~/.tome-project/`（`$TOME_PROJECT_HOME` 可以换地方）：打开过的项目、它们的副本和改动记录、在跑的进程（`servers/main.json`，`kind: "project"`）、评论。不往 repo 里写，也不存 token。
+- 测试：`cd apps/project && npm test`（对着一个从编造的 GitHub 回答的假 `gh`，在 `apps/project/test/`）。
 
 ## 许可
 

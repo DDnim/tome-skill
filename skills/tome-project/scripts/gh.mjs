@@ -1,0 +1,130 @@
+// Every call to GitHub goes through `gh`, logged in as the person: this
+// file starts it, reads its answer, and tells what went wrong in words a
+// person can act on (no login, no `project` scope, the rate limit, a repo
+// that is not there). It never stores or prints a token.
+//
+// `$TOME_PROJECT_GH` names another gh (the tests' fake one): an executable,
+// or a `.mjs` / `.js` file run with this Node.
+
+import { spawn } from "node:child_process";
+
+const RUN_MS = 90 * 1000;
+
+/** What went wrong at GitHub, by kind: "nogh", "auth", "scope", "rate", "notfound", "gh". `fix`: a command the person runs. */
+export class GhError extends Error {
+  constructor(kind, message, { fix = null, detail = null } = {}) {
+    super(message);
+    this.kind = kind;
+    this.fix = fix;
+    this.detail = detail;
+  }
+}
+
+export const SCOPE_FIX = "gh auth refresh -s project";
+export const SCOPE_TEXT = "Reading a GitHub Project needs the project scope, which gh's login does not have yet. Run it once in a terminal:";
+
+function command() {
+  const v = process.env.TOME_PROJECT_GH;
+  if (!v) return ["gh"];
+  return /\.(m?js)$/.test(v) ? [process.execPath, v] : [v];
+}
+
+/** Runs gh with these words: {code, stdout, stderr}. */
+export function run(args, { input = null, cwd = undefined, ms = RUN_MS } = {}) {
+  const [bin, ...pre] = command();
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(bin, [...pre, ...args], { cwd, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1", GH_NO_UPDATE_NOTIFIER: "1" } });
+    } catch (e) {
+      return reject(new GhError("nogh", `gh could not be started: ${e.message}`));
+    }
+    const out = [];
+    const err = [];
+    const timer = setTimeout(() => child.kill("SIGTERM"), ms);
+    child.stdout.on("data", (c) => out.push(c));
+    child.stderr.on("data", (c) => err.push(c));
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e.code === "ENOENT" ? new GhError("nogh", "gh is not installed: see https://cli.github.com", { fix: "brew install gh && gh auth login" }) : new GhError("gh", e.message));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(input ?? "");
+  });
+}
+
+/** What gh said when it failed, as a GhError. */
+export function failure(stderr, errors = []) {
+  const types = errors.map((e) => e?.type);
+  const said = [stderr, ...errors.map((e) => e?.message ?? "")].join("\n");
+  if (types.includes("INSUFFICIENT_SCOPES") || /read:project|required scopes.*project|scopes: \['?project/i.test(said)) return new GhError("scope", SCOPE_TEXT, { fix: SCOPE_FIX });
+  if (types.includes("RATE_LIMITED") || /rate limit/i.test(said)) return new GhError("rate", "GitHub's rate limit for this hour is used up: it waits until it resets.");
+  if (/gh auth login|not logged in|authentication required|HTTP 401|Bad credentials/i.test(said)) return new GhError("auth", "gh is not logged in to GitHub. Run it once in a terminal:", { fix: "gh auth login" });
+  if (types.includes("NOT_FOUND") || /Could not resolve to a|HTTP 404|Not Found/i.test(said)) return new GhError("notfound", (errors.find((e) => e?.type === "NOT_FOUND")?.message ?? said.trim().split("\n")[0]) || "not found");
+  const first = errors[0]?.message ?? said.trim().split("\n").find((l) => l.trim()) ?? "gh failed";
+  return new GhError("gh", first.replace(/^gh: /, ""), { detail: said.trim().slice(0, 2000) });
+}
+
+/**
+ * Asks GitHub's GraphQL API: the `data` of the answer. Errors on parts of
+ * the answer that still came (a node one may not see) are kept in
+ * `data.__errors`; an answer with no data throws a GhError.
+ */
+export async function graphql(query, variables = {}) {
+  const r = await run(["api", "graphql", "--input", "-"], { input: JSON.stringify({ query, variables }) });
+  let v = null;
+  try {
+    v = JSON.parse(r.stdout);
+  } catch {
+    v = null;
+  }
+  const errors = Array.isArray(v?.errors) ? v.errors : [];
+  if (errors.some((e) => e?.type === "INSUFFICIENT_SCOPES")) throw failure(r.stderr, errors);
+  const data = v?.data && typeof v.data === "object" ? v.data : null;
+  const empty = !data || Object.entries(data).every(([k, x]) => k === "rateLimit" || k === "viewer" || x === null);
+  if (empty && (errors.length || r.code !== 0)) throw failure(r.stderr, errors);
+  if (!data) throw failure(r.stderr || "gh gave no answer", errors);
+  if (errors.length) Object.defineProperty(data, "__errors", { value: errors, enumerable: false });
+  return data;
+}
+
+/**
+ * A failed GitHub Actions job's log, or null when GitHub has none (it keeps
+ * logs 90 days; a job still running has none yet). First the failed step's
+ * lines (`gh run view --log-failed`, each `job<TAB>step<TAB>time text`),
+ * else the whole job's (`gh api …/logs`: newer gh answers it only with
+ * --allow-escape-sequences, older gh has no such flag).
+ */
+export async function jobLog(repo, jobId) {
+  const failed = await run(["run", "view", "--repo", repo, "--job", String(jobId), "--log-failed"], { ms: 60 * 1000 });
+  if (failed.code === 0 && failed.stdout.trim()) {
+    return failed.stdout
+      .split(/\r?\n/)
+      .map((l) => {
+        const parts = l.split("\t");
+        return parts.length >= 3 ? parts.slice(2).join("\t") : l;
+      })
+      .join("\n");
+  }
+  const logs = `repos/${repo}/actions/jobs/${jobId}/logs`;
+  for (const args of [["api", "--allow-escape-sequences", logs], ["api", logs]]) {
+    const r = await run(args, { ms: 30 * 1000 });
+    if (r.code === 0 && r.stdout.trim()) return r.stdout;
+  }
+  return null;
+}
+
+/** The GitHub repo of a folder as gh sees it (`owner/name`), or null. */
+export async function repoOf(cwd) {
+  try {
+    const r = await run(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { cwd, ms: 30 * 1000 });
+    const name = r.stdout.trim();
+    return r.code === 0 && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(name) ? name : null;
+  } catch {
+    return null;
+  }
+}

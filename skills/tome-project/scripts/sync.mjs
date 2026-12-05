@@ -1,0 +1,482 @@
+// Reading GitHub into the snapshot. A repo is one GraphQL query: its open
+// pull requests, its issues (the open ones the first time; after that only
+// those changed since the last sync, `filterBy.since`), its milestones,
+// labels, the default branch's checks, the last release and the pull
+// requests merged lately. A GitHub Project is its fields and its items with
+// their field values (the issues and pull requests in it carry the same
+// facts as a repo's), then the repos it links, for what is open there and
+// not in it. Every answer says how much of the hour's rate is left; below
+// MIN_RATE nothing is read until it resets.
+
+import { graphql, GhError } from "./gh.mjs";
+import { keyOf, loadSnapshot, lock, now, saveSnapshot } from "./store.mjs";
+
+export const MIN_RATE = 250;
+/** What the page's own reading may spend of the hour's rate (5000): it waits longer when a sync costs more. */
+export const RATE_PER_HOUR = 500;
+export const SYNC_EVERY_MS = 2 * 60 * 1000;
+/** How long the page waits between its own syncs: 2 minutes, or longer when the last one cost more (a manual sync waits for nothing). */
+export const syncEvery = (snap) => Math.max(SYNC_EVERY_MS, Math.ceil((snap?.rate?.used ?? 0) * (3600 * 1000 / RATE_PER_HOUR)));
+const ISSUE_PAGES = 10;
+const PR_PAGES = 4;
+const ITEM_PAGES = 20;
+const OVERLAP_MS = 5 * 60 * 1000;
+const KEEP_CLOSED_MS = 30 * 24 * 3600 * 1000;
+const LINKED_REPOS = 10;
+
+// ---- the queries ----
+
+export const ISSUE_FACTS = `fragment IssueFacts on Issue {
+  id number title url state stateReason(enableDuplicate: true) createdAt updatedAt closedAt
+  author { login __typename }
+  labels(first: 20) { nodes { name color } }
+  assignees(first: 10) { nodes { login } }
+  milestone { number title dueOn }
+  issueType { name }
+  comments { totalCount }
+  parent { number repository { nameWithOwner } }
+  subIssuesSummary { total completed }
+  issueDependenciesSummary { blockedBy blocking }
+  closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { number state repository { nameWithOwner } } }
+}`;
+
+export const PR_FACTS = `fragment PrFacts on PullRequest {
+  id number title url state isDraft createdAt updatedAt closedAt mergedAt
+  author { login __typename }
+  labels(first: 20) { nodes { name color } }
+  assignees(first: 10) { nodes { login } }
+  milestone { number title dueOn }
+  comments { totalCount }
+  baseRefName headRefName additions deletions changedFiles
+  mergeable reviewDecision
+  reviewRequests(first: 10) { nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Team { slug } } } }
+  latestReviews(first: 10) { nodes { author { login } state submittedAt } }
+  closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 1) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
+}`;
+
+export const REPO_QUERY = `query RepoItems($owner: String!, $name: String!, $since: DateTime, $states: [IssueState!], $issuesAfter: String, $prsAfter: String, $withMeta: Boolean!, $withIssues: Boolean!, $withPrs: Boolean!) {
+  rateLimit { cost remaining limit resetAt }
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    nameWithOwner url isArchived viewerPermission
+    defaultBranchRef @include(if: $withMeta) { name target { ... on Commit { statusCheckRollup { state } } } }
+    latestRelease @include(if: $withMeta) { tagName publishedAt url }
+    milestones(states: OPEN, first: 25, orderBy: {field: DUE_DATE, direction: ASC}) @include(if: $withMeta) { nodes { number title dueOn url progressPercentage open: issues(states: OPEN) { totalCount } closed: issues(states: CLOSED) { totalCount } } }
+    labels(first: 100) @include(if: $withMeta) { nodes { name color } }
+    issues(first: 100, after: $issuesAfter, filterBy: {since: $since, states: $states}, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $withIssues) { pageInfo { hasNextPage endCursor } nodes { ...IssueFacts } }
+    pullRequests(states: OPEN, first: 50, after: $prsAfter, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $withPrs) { pageInfo { hasNextPage endCursor } nodes { ...PrFacts } }
+    merged: pullRequests(states: MERGED, first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $withMeta) { nodes { number mergedAt closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } } } }
+  }
+}
+${ISSUE_FACTS}
+${PR_FACTS}`;
+
+const FIELD_NAME = `field { ... on ProjectV2FieldCommon { name dataType } }`;
+export const PROJECT_FACTS = `fragment ProjectFacts on ProjectV2 {
+  id number title url closed
+  repositories(first: ${LINKED_REPOS}) @include(if: $withMeta) { nodes { nameWithOwner } }
+  fields(first: 50) @include(if: $withMeta) { nodes { __typename
+    ... on ProjectV2FieldCommon { id name dataType }
+    ... on ProjectV2SingleSelectField { options { id name color } }
+    ... on ProjectV2IterationField { configuration { iterations { id title startDate duration } completedIterations { id title startDate duration } } } } }
+  archived: items(first: 100, archivedStates: [ARCHIVED]) @include(if: $withMeta) { nodes { id type content { __typename
+    ... on DraftIssue { id title }
+    ... on Issue { number title state repository { nameWithOwner } }
+    ... on PullRequest { number title state repository { nameWithOwner } } } } }
+  items(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
+    id isArchived type updatedAt
+    fieldValues(first: 20) { nodes { __typename
+      ... on ProjectV2ItemFieldSingleSelectValue { name optionId ${FIELD_NAME} }
+      ... on ProjectV2ItemFieldIterationValue { title iterationId ${FIELD_NAME} }
+      ... on ProjectV2ItemFieldTextValue { text ${FIELD_NAME} }
+      ... on ProjectV2ItemFieldNumberValue { number ${FIELD_NAME} }
+      ... on ProjectV2ItemFieldDateValue { date ${FIELD_NAME} } } }
+    content { __typename
+      ... on DraftIssue { id title createdAt updatedAt creator { login } assignees(first: 10) { nodes { login } } }
+      ... on Issue { ...IssueFacts repository { nameWithOwner } }
+      ... on PullRequest { ...PrFacts repository { nameWithOwner } } } } }
+}`;
+
+const projectQuery = (ownerType) => `query ProjectItems($login: String!, $number: Int!, $after: String, $withMeta: Boolean!) {
+  rateLimit { cost remaining limit resetAt }
+  viewer { login }
+  owner: ${ownerType === "org" ? "organization" : "user"}(login: $login) { projectV2(number: $number) { ...ProjectFacts } }
+}
+${PROJECT_FACTS}
+${ISSUE_FACTS}
+${PR_FACTS}`;
+export const PROJECT_QUERY = { user: projectQuery("user"), org: projectQuery("org") };
+
+// ---- what an answer says, as items ----
+
+const lower = (v) => (typeof v === "string" ? v.toLowerCase() : null);
+const names = (conn, k = "name") => (conn?.nodes ?? []).map((n) => n?.[k]).filter((x) => typeof x === "string");
+const isBot = (author) => author?.__typename === "Bot" || /\[bot\]$/.test(author?.login ?? "");
+const login = (author) => (author?.login ? (author.__typename === "Bot" && !author.login.endsWith("[bot]") ? `${author.login}[bot]` : author.login) : "ghost");
+const refKey = (n) => (n?.repository?.nameWithOwner && n.number ? keyOf(n.repository.nameWithOwner, n.number) : null);
+
+const FAILING = ["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED"];
+const PENDING = ["PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "EXPECTED", "REQUESTED"];
+
+/** A pull request's checks in counts: {failing, pending, passing, total}. */
+export function checkCounts(contexts) {
+  const out = { failing: 0, pending: 0, passing: 0, total: contexts?.totalCount ?? 0 };
+  for (const c of [...(contexts?.checkRunCountsByState ?? []), ...(contexts?.statusContextCountsByState ?? [])]) {
+    if (FAILING.includes(c.state)) out.failing += c.count;
+    else if (PENDING.includes(c.state)) out.pending += c.count;
+    else out.passing += c.count;
+  }
+  return out;
+}
+
+const base = (n, repo, kind) => ({
+  key: keyOf(repo, n.number),
+  kind,
+  repo,
+  number: n.number,
+  id: n.id,
+  url: n.url,
+  title: n.title ?? "",
+  author: login(n.author),
+  bot: isBot(n.author),
+  createdAt: n.createdAt,
+  updatedAt: n.updatedAt,
+  closedAt: n.closedAt ?? null,
+  labels: names(n.labels),
+  assignees: names(n.assignees, "login"),
+  milestone: n.milestone?.title ?? null,
+  comments: n.comments?.totalCount ?? 0,
+});
+
+export function issueOf(n, repo) {
+  return {
+    ...base(n, repo, "issue"),
+    state: lower(n.state) ?? "open",
+    reason: lower(n.stateReason),
+    type: n.issueType?.name ?? null,
+    parent: refKey(n.parent),
+    subIssues: n.subIssuesSummary?.total ? { total: n.subIssuesSummary.total, completed: n.subIssuesSummary.completed } : null,
+    blockedBy: n.issueDependenciesSummary?.blockedBy ?? 0,
+    blocking: n.issueDependenciesSummary?.blocking ?? 0,
+    closedBy: (n.closedByPullRequestsReferences?.nodes ?? []).map((p) => ({ key: refKey(p), state: lower(p.state) })).filter((p) => p.key),
+  };
+}
+
+export function prOf(n, repo) {
+  const rollup = n.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
+  const reviews = n.latestReviews?.nodes ?? [];
+  return {
+    ...base(n, repo, "pr"),
+    state: n.mergedAt || n.state === "MERGED" ? "merged" : lower(n.state) ?? "open",
+    draft: n.isDraft === true,
+    mergedAt: n.mergedAt ?? null,
+    base: n.baseRefName ?? null,
+    head: n.headRefName ?? null,
+    additions: n.additions ?? 0,
+    deletions: n.deletions ?? 0,
+    files: n.changedFiles ?? 0,
+    mergeable: n.mergeable ?? "UNKNOWN",
+    review: n.reviewDecision ?? null,
+    reviewRequests: (n.reviewRequests?.nodes ?? []).map((r) => r?.requestedReviewer?.login ?? (r?.requestedReviewer?.slug ? `team:${r.requestedReviewer.slug}` : null)).filter(Boolean),
+    reviews: reviews.map((r) => ({ by: r.author?.login ?? "ghost", state: r.state, at: r.submittedAt })).filter((r) => r.at),
+    closes: (n.closingIssuesReferences?.nodes ?? []).map(refKey).filter(Boolean),
+    checks: lower(rollup?.state),
+    checkCounts: rollup ? checkCounts(rollup.contexts) : null,
+  };
+}
+
+/** The kinds of a Project's fields an item's values are kept of (its Title, labels, assignees… are the item's own). */
+export const VALUE_TYPES = ["SINGLE_SELECT", "ITERATION", "TEXT", "NUMBER", "DATE"];
+
+/** A Project item's field values by the field's name: a single select's option, an iteration's title, a text, a number or a date. */
+export function fieldsOf(fieldValues) {
+  const out = {};
+  for (const v of fieldValues?.nodes ?? []) {
+    const name = v?.field?.name;
+    if (!name || (v.field.dataType && !VALUE_TYPES.includes(v.field.dataType))) continue;
+    if ("optionId" in v) out[name] = v.name;
+    else if ("iterationId" in v) out[name] = v.title;
+    else if ("text" in v) out[name] = v.text;
+    else if ("number" in v) out[name] = v.number;
+    else if ("date" in v) out[name] = v.date;
+  }
+  return out;
+}
+
+export function draftOf(node) {
+  const c = node.content;
+  return {
+    key: `draft:${node.id}`,
+    kind: "draft",
+    repo: null,
+    number: null,
+    id: c.id,
+    url: null,
+    title: c.title ?? "",
+    author: c.creator?.login ?? "ghost",
+    bot: false,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt ?? node.updatedAt,
+    closedAt: null,
+    state: "open",
+    labels: [],
+    assignees: names(c.assignees, "login"),
+    milestone: null,
+    comments: 0,
+  };
+}
+
+/** A Project's field as the page and `apply` use it: {id, name, type, options?, iterations?}. */
+function fieldDef(f) {
+  const type = { SINGLE_SELECT: "single", ITERATION: "iteration", TEXT: "text", NUMBER: "number", DATE: "date" }[f.dataType] ?? lower(f.dataType);
+  const def = { id: f.id, name: f.name, type };
+  if (f.options) def.options = f.options.map((o) => ({ id: o.id, name: o.name, color: o.color }));
+  if (f.configuration) {
+    const it = (list, done) => (list ?? []).map((i) => ({ id: i.id, title: i.title, startDate: i.startDate, duration: i.duration, done }));
+    def.iterations = [...it(f.configuration.iterations, false), ...it(f.configuration.completedIterations, true)].sort((a, b) => (a.startDate < b.startDate ? -1 : 1));
+  }
+  return def;
+}
+
+// ---- reading into the snapshot ----
+
+const keepProject = (old) => (old ? { inProject: old.inProject, projectItem: old.projectItem, archived: old.archived, fields: old.fields } : {});
+const strip = (v) => Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined));
+
+function noteRate(snap, data) {
+  const r = data?.rateLimit;
+  if (!r) return;
+  snap.rate = { remaining: r.remaining, limit: r.limit, resetAt: r.resetAt, used: (snap.rate?.used ?? 0) + (r.cost ?? 0) };
+  if (data.viewer?.login) snap.viewer = data.viewer.login;
+}
+
+/** Reads one repo into the snapshot (its changed issues, its open pull requests, its facts). */
+export async function syncRepo(snap, repo, started) {
+  const [owner, name] = repo.split("/");
+  const known = snap.repos[repo] ?? Object.entries(snap.repos).find(([k]) => k.toLowerCase() === repo.toLowerCase())?.[1];
+  const since = known?.since ?? null;
+  let issuesAfter = null;
+  let prsAfter = null;
+  let pages = 0;
+  const issues = [];
+  const prs = [];
+  let meta = null;
+  for (;;) {
+    const withMeta = pages === 0;
+    const data = await graphql(REPO_QUERY, { owner, name, since, states: since ? null : ["OPEN"], issuesAfter, prsAfter, withMeta, withIssues: withMeta || issuesAfter !== null, withPrs: withMeta || prsAfter !== null });
+    noteRate(snap, data);
+    const r = data.repository;
+    if (!r) throw new GhError("notfound", `no repo ${repo}, or gh's login may not see it`);
+    if (withMeta) meta = r;
+    issues.push(...(r.issues?.nodes ?? []));
+    prs.push(...(r.pullRequests?.nodes ?? []));
+    pages += 1;
+    issuesAfter = r.issues?.pageInfo?.hasNextPage && pages < ISSUE_PAGES ? r.issues.pageInfo.endCursor : null;
+    prsAfter = r.pullRequests?.pageInfo?.hasNextPage && pages < PR_PAGES ? r.pullRequests.pageInfo.endCursor : null;
+    if (!issuesAfter && !prsAfter) break;
+  }
+  const full = meta.nameWithOwner;
+  if (full !== repo) for (const k of Object.keys(snap.repos)) if (k.toLowerCase() === repo.toLowerCase() && k !== full) delete snap.repos[k];
+  for (const n of issues) {
+    const item = issueOf(n, full);
+    snap.items[item.key] = strip({ ...item, ...keepProject(snap.items[item.key]) });
+  }
+  const open = new Set();
+  for (const n of prs) {
+    const item = prOf(n, full);
+    open.add(item.key);
+    snap.items[item.key] = strip({ ...item, ...keepProject(snap.items[item.key]) });
+  }
+  const merged = new Map((meta.merged?.nodes ?? []).map((m) => [keyOf(full, m.number), m]));
+  // A pull request that was open and is not now: merged, or closed.
+  for (const item of Object.values(snap.items)) {
+    if (item.kind !== "pr" || item.repo !== full || item.state !== "open" || open.has(item.key)) continue;
+    const m = merged.get(item.key);
+    Object.assign(item, m ? { state: "merged", mergedAt: m.mergedAt, closedAt: m.mergedAt } : { state: "closed", closedAt: started });
+  }
+  // A merged pull request that closes an issue: the issue knows it, even when the issue itself did not change.
+  for (const [prKey, m] of merged) {
+    for (const ref of m.closingIssuesReferences?.nodes ?? []) {
+      const issue = snap.items[refKey(ref)];
+      if (issue?.kind !== "issue") continue;
+      issue.closedBy = [...(issue.closedBy ?? []).filter((p) => p.key !== prKey), { key: prKey, state: "merged" }];
+    }
+  }
+  const release = meta.latestRelease ? { tag: meta.latestRelease.tagName, at: meta.latestRelease.publishedAt, url: meta.latestRelease.url } : null;
+  const mergedAfter = release ? [...merged.values()].filter((m) => m.mergedAt > release.at).length : null;
+  snap.repos[full] = {
+    url: meta.url,
+    archived: meta.isArchived === true,
+    permission: meta.viewerPermission ?? null,
+    defaultBranch: meta.defaultBranchRef?.name ?? null,
+    mainChecks: lower(meta.defaultBranchRef?.target?.statusCheckRollup?.state),
+    release,
+    mergedSinceRelease: mergedAfter === null ? null : { count: mergedAfter, more: mergedAfter >= (meta.merged?.nodes ?? []).length && mergedAfter >= 30 },
+    milestones: (meta.milestones?.nodes ?? []).map((m) => ({ number: m.number, title: m.title, dueOn: m.dueOn ?? null, url: m.url, open: m.open?.totalCount ?? 0, closed: m.closed?.totalCount ?? 0, progress: Math.round(m.progressPercentage ?? 0) })),
+    labels: (meta.labels?.nodes ?? []).map((l) => ({ name: l.name, color: l.color })),
+    since: new Date(Date.parse(started) - OVERLAP_MS).toISOString(),
+    syncedAt: started,
+    error: null,
+  };
+  return full;
+}
+
+/** Reads a GitHub Project into the snapshot: its fields, its items with their values, and the repos it links. */
+export async function syncProject(snap, entry, started) {
+  const p = entry.project;
+  const seen = new Set();
+  let after = null;
+  let pages = 0;
+  let meta = null;
+  for (;;) {
+    const data = await graphql(PROJECT_QUERY[p.ownerType], { login: p.owner, number: p.number, after, withMeta: pages === 0 });
+    noteRate(snap, data);
+    const proj = data.owner?.projectV2;
+    if (!proj) throw new GhError("notfound", `no Project #${p.number} of ${p.owner}, or gh's login may not see it`);
+    if (pages === 0) meta = proj;
+    for (const node of proj.items?.nodes ?? []) {
+      const c = node?.content;
+      if (!c) continue;
+      const kind = c.__typename;
+      let item;
+      if (kind === "DraftIssue") item = draftOf(node);
+      else if (kind === "Issue" && c.repository) item = issueOf(c, c.repository.nameWithOwner);
+      else if (kind === "PullRequest" && c.repository) item = prOf(c, c.repository.nameWithOwner);
+      else continue;
+      Object.assign(item, { inProject: true, projectItem: node.id, archived: node.isArchived === true, fields: fieldsOf(node.fieldValues) });
+      seen.add(item.key);
+      snap.items[item.key] = strip(item);
+    }
+    pages += 1;
+    after = proj.items?.pageInfo?.hasNextPage && pages < ITEM_PAGES ? proj.items.pageInfo.endCursor : null;
+    if (!after) break;
+  }
+  // The archived ones (GitHub lists them apart): kept as on the Project and archived, out of the views.
+  for (const node of meta.archived?.nodes ?? []) {
+    const c = node?.content;
+    if (!c) continue;
+    const draft = c.__typename === "DraftIssue";
+    if (!draft && !c.repository) continue;
+    const key = draft ? `draft:${node.id}` : keyOf(c.repository.nameWithOwner, c.number);
+    const old = snap.items[key];
+    const shell = draft
+      ? { key, kind: "draft", repo: null, number: null, id: c.id, url: null, title: c.title ?? "", author: "ghost", bot: false, state: "open", labels: [], assignees: [], milestone: null, comments: 0, fields: {} }
+      : { key, kind: c.__typename === "PullRequest" ? "pr" : "issue", repo: c.repository.nameWithOwner, number: c.number, title: c.title ?? "", author: "ghost", bot: false, state: c.state === "MERGED" ? "merged" : lower(c.state) ?? "open", labels: [], assignees: [], milestone: null, comments: 0, fields: {} };
+    snap.items[key] = { ...(old ?? shell), inProject: true, projectItem: node.id, archived: true };
+    seen.add(key);
+  }
+  // Only the fields that hold a value of their own (Title, Assignees, Labels… are the item's, not settable here).
+  const fields = (meta.fields?.nodes ?? []).filter((f) => f?.id && f.name && VALUE_TYPES.includes(f.dataType)).map(fieldDef);
+  const status = fields.find((f) => f.type === "single" && f.name.toLowerCase() === "status") ?? null;
+  snap.project = {
+    id: meta.id,
+    number: meta.number,
+    title: meta.title,
+    url: meta.url,
+    closed: meta.closed === true,
+    owner: p.owner,
+    ownerType: p.ownerType,
+    fields,
+    // The rest of its fields (Title, Assignees, Labels…): named, to say why they are not set from here.
+    others: (meta.fields?.nodes ?? []).filter((f) => f?.name && !VALUE_TYPES.includes(f.dataType)).map((f) => f.name),
+    status: status?.name ?? null,
+    repos: (meta.repositories?.nodes ?? []).map((r) => r.nameWithOwner),
+  };
+  // What left the Project since: a draft is gone; an issue or a pull request stays as a repo's.
+  for (const item of Object.values(snap.items)) {
+    if (item.inProject !== true || seen.has(item.key)) continue;
+    if (item.kind === "draft") delete snap.items[item.key];
+    else Object.assign(item, { inProject: false, projectItem: null, archived: false, fields: {} });
+  }
+  const linked = [];
+  for (const repo of snap.project.repos) {
+    try {
+      linked.push(await syncRepo(snap, repo, started));
+    } catch (e) {
+      if (!(e instanceof GhError) || e.kind !== "notfound") throw e;
+      snap.repos[repo] = { ...(snap.repos[repo] ?? {}), error: e.message };
+    }
+  }
+  for (const item of Object.values(snap.items)) if (item.inProject !== true) Object.assign(item, { inProject: false, projectItem: null, archived: false, fields: {} });
+  return { title: meta.title, linked };
+}
+
+/** Each issue's pull requests: what GitHub says closes it, and the pull requests read that say they close it. */
+function link(snap) {
+  const byIssue = new Map();
+  for (const pr of Object.values(snap.items)) {
+    if (pr.kind !== "pr") continue;
+    for (const k of pr.closes ?? []) {
+      if (!byIssue.has(k)) byIssue.set(k, []);
+      byIssue.get(k).push({ key: pr.key, state: pr.state });
+    }
+  }
+  for (const issue of Object.values(snap.items)) {
+    if (issue.kind !== "issue") continue;
+    const all = new Map((issue.closedBy ?? []).map((p) => [p.key, p]));
+    for (const p of byIssue.get(issue.key) ?? []) all.set(p.key, p);
+    for (const p of all.values()) if (snap.items[p.key]) p.state = snap.items[p.key].state;
+    issue.linkedPrs = [...all.values()];
+  }
+}
+
+function prune(snap, started) {
+  const edge = Date.parse(started) - KEEP_CLOSED_MS;
+  for (const [k, item] of Object.entries(snap.items)) {
+    if (item.state === "open" || item.inProject) continue;
+    if (Date.parse(item.closedAt ?? item.updatedAt ?? started) < edge) delete snap.items[k];
+  }
+}
+
+/** Whether the hour's rate is too low to read now: {resetAt} or null. */
+export function rateLow(snap) {
+  const r = snap.rate;
+  return r && typeof r.remaining === "number" && r.remaining < MIN_RATE && Date.parse(r.resetAt) > Date.now() ? { remaining: r.remaining, resetAt: r.resetAt } : null;
+}
+
+/**
+ * Reads the project from GitHub into its snapshot, unless a sync of it runs
+ * already ({busy: true}) or the rate is low ({skipped: "rate"}). An error
+ * GitHub gave is kept in the snapshot (`error`) for the page to say.
+ */
+export async function sync(entry, { projects = null } = {}) {
+  const release = lock(entry.id);
+  if (!release) return { busy: true };
+  try {
+    const snap = loadSnapshot(entry.id);
+    const low = rateLow(snap);
+    if (low) return { skipped: "rate", ...low, note: `GitHub's rate for this hour is low (${low.remaining} left): it reads again after ${low.resetAt}` };
+    const started = now();
+    if (snap.rate) snap.rate.used = 0;
+    try {
+      if (entry.kind === "project") {
+        const got = await syncProject(snap, entry, started);
+        projects?.update(entry.id, { title: got.title, linked: got.linked });
+      } else {
+        for (const repo of entry.repos) {
+          try {
+            await syncRepo(snap, repo, started);
+          } catch (e) {
+            if (!(e instanceof GhError) || e.kind !== "notfound" || entry.repos.length === 1) throw e;
+            snap.repos[repo] = { ...(snap.repos[repo] ?? {}), error: e.message };
+          }
+        }
+      }
+      snap.error = null;
+    } catch (e) {
+      if (!(e instanceof GhError)) throw e;
+      snap.error = { kind: e.kind, message: e.message, fix: e.fix, at: started };
+      saveSnapshot(entry.id, snap);
+      return { error: snap.error };
+    }
+    link(snap);
+    prune(snap, started);
+    snap.syncedAt = started;
+    snap.format = 1;
+    saveSnapshot(entry.id, snap);
+    return { syncedAt: started, items: Object.keys(snap.items).length, rate: snap.rate };
+  } finally {
+    release();
+  }
+}
