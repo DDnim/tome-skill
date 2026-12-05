@@ -20,8 +20,8 @@ const zh = {
   "Comments": "评论",
   "An agent is listening. What you send goes to it now.": "Agent 在等。发出的评论马上交给它。",
   "No agent is listening. What you send waits in line, and it takes them in order next time.": "Agent 没在等。发出的评论先排队，它下次来取时按顺序一起拿走。",
-  "Agent listening": "Agent 在等",
-  "Agent not listening": "Agent 没在等",
+  "Agent Online": "Agent 在线",
+  "Agent Offline": "Agent 离线",
   "{n} queued": "排队 {n}",
   "Ask about this file, or say what to change.": "对这篇文档提问，或者说要怎么改。",
   "What about this part? Ask, or say what to change.": "这一段怎么了？提问，或者说要怎么改。",
@@ -86,8 +86,8 @@ const ja = {
   "Comments": "コメント",
   "An agent is listening. What you send goes to it now.": "Agent が待っています。送ったコメントはすぐに届きます。",
   "No agent is listening. What you send waits in line, and it takes them in order next time.": "待っている Agent はいません。送ったコメントは送信待ちになり、次に来たとき順番にまとめて届きます。",
-  "Agent listening": "Agent 待機中",
-  "Agent not listening": "Agent 不在",
+  "Agent Online": "Agent オンライン",
+  "Agent Offline": "Agent オフライン",
   "{n} queued": "送信待ち {n}",
   "Ask about this file, or say what to change.": "この文書について質問するか、どう変えるかを書く。",
   "What about this part? Ask, or say what to change.": "この部分について質問するか、どう変えるかを書く。",
@@ -453,7 +453,7 @@ async function showDoc(id) {
     toggle.textContent = `${t("Comments")} ${n}`;
     const queued = inState("queued").length;
     pill.className = "agent-pill" + (state.listening ? " on" : queued ? " queued" : "");
-    pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent listening")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent not listening"))}` : esc(t("Agent not listening")));
+    pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent Online")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent Offline"))}` : esc(t("Agent Offline")));
     const pending = pendingComments().length;
     sendAllButton.disabled = pending === 0;
     sendAllButton.innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span>` + (pending ? `<kbd>${esc(KEY.all)}</kbd>` : "");

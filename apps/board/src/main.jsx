@@ -298,7 +298,7 @@ function Board({ name, file }) {
             )}
             <div className={"board-agent" + (comments.listening ? " on" : queuedCount ? " queued" : "")}>
               <i className="dot" aria-hidden="true" />
-              {comments.listening ? t("Agent listening") : queuedCount ? <><strong>{t("{n} queued", { n: queuedCount })}</strong> · {t("Agent not listening")}</> : t("Agent not listening")}
+              {comments.listening ? t("Agent Online") : queuedCount ? <><strong>{t("{n} queued", { n: queuedCount })}</strong> · {t("Agent Offline")}</> : t("Agent Offline")}
             </div>
             <button className="sendall" disabled={pendingCount === 0} onClick={() => comments.sendAll()}>
               {t("Send all")} <i className="n">{pendingCount}</i>{pendingCount > 0 && <kbd>{KEY.all}</kbd>}
