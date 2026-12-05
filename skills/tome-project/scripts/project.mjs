@@ -426,6 +426,7 @@ async function main(argv) {
         ...problem(snap),
         ...(snap.error?.kind === "scope" ? { note: `${SCOPE_TEXT} ${SCOPE_FIX} — the person runs it; repos open as usual meanwhile` } : {}),
         stop: `node ${JSON.stringify(ME)} stop`,
+        wait: `node ${JSON.stringify(ME)} comments ${JSON.stringify(e.id)} --wait${port !== DEFAULT_PORT ? ` --port ${port}` : ""}`,
       }));
     }
     if (command === "sync") {
@@ -521,7 +522,7 @@ async function main(argv) {
         }
         return print(out);
       }
-      const again = `node ${JSON.stringify(ME)} comments${e ? " " + JSON.stringify(e.id) : ""} --wait`;
+      const again = `node ${JSON.stringify(ME)} comments${e ? " " + JSON.stringify(e.id) : ""} --wait${port !== DEFAULT_PORT ? ` --port ${port}` : ""}`;
       for (;;) {
         try {
           const state = await shell.ensure(port);

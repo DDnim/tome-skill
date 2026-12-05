@@ -3,7 +3,7 @@
 
 const zh = {
   "All projects": "全部项目",
-  "Open": "打开",
+  "Open": "开着",
   "Closed": "已关闭",
   "Merged": "已合并",
   "Draft": "草稿",
@@ -197,6 +197,18 @@ const zh = {
   "Next": "下一条",
   "Open on GitHub": "在 GitHub 打开",
   "Sync": "重新读取",
+  "Close": "关闭",
+  "{n} running": "{n} 个进行中",
+  "{n} skipped": "{n} 个跳过",
+  "Skipped": "跳过",
+  "Review asked of {who}": "请 {who} review",
+  "No reviews yet.": "还没有 review。",
+  "Show all": "全部显示",
+  "Show less": "收起",
+  "behind {base}": "落后于 {base}",
+  "blocked by the branch's rules": "被分支规则挡着",
+  "checks not passing": "检查没通过",
+  "can be merged": "可以合并",
 };
 
 const ja = {
@@ -395,6 +407,18 @@ const ja = {
   "Next": "次へ",
   "Open on GitHub": "GitHub で開く",
   "Sync": "読み直す",
+  "Close": "閉じる",
+  "{n} running": "実行中 {n} 件",
+  "{n} skipped": "スキップ {n} 件",
+  "Skipped": "スキップ",
+  "Review asked of {who}": "{who} にレビュー依頼",
+  "No reviews yet.": "レビューはまだありません。",
+  "Show all": "すべて表示",
+  "Show less": "たたむ",
+  "behind {base}": "{base} より古い",
+  "blocked by the branch's rules": "ブランチのルールで止まっている",
+  "checks not passing": "チェック未通過",
+  "can be merged": "マージできる",
 };
 
 export const tables = { zh, ja };

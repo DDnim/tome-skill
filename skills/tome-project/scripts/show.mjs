@@ -62,6 +62,12 @@ const lower = (v) => (typeof v === "string" ? v.toLowerCase() : null);
 const refOf = (n) => (n?.repository ? { key: keyOf(n.repository.nameWithOwner, n.number), title: n.title, state: lower(n.state) } : null);
 const said = (n) => ({ by: n.author?.login ? (n.author.__typename === "Bot" && !n.author.login.endsWith("[bot]") ? `${n.author.login}[bot]` : n.author.login) : "ghost", at: n.createdAt, text: n.body ?? "", url: n.url ?? null });
 
+/** How long a check ran, or null (a skipped one has no real start). */
+function seconds(c) {
+  const s = c.startedAt && c.completedAt ? Math.round((Date.parse(c.completedAt) - Date.parse(c.startedAt)) / 1000) : null;
+  return s !== null && s >= 0 && Number.isFinite(s) ? s : null;
+}
+
 /** A check's state in one word: "failure", "success", "pending", "skipped", "neutral", "cancelled"… */
 function checkState(c) {
   if (c.__typename === "StatusContext") return lower(c.state) === "error" ? "failure" : lower(c.state);
@@ -131,7 +137,7 @@ export async function detail(item, { projectId = null } = {}) {
   const checks = contexts.map((c) =>
     c.__typename === "StatusContext"
       ? { name: c.context, state: checkState(c), url: c.targetUrl ?? null, summary: c.description ?? null }
-      : { name: c.checkSuite?.workflowRun?.workflow?.name ? `${c.checkSuite.workflowRun.workflow.name} / ${c.name}` : c.name, state: checkState(c), url: c.detailsUrl ?? null, app: c.checkSuite?.app?.slug ?? null, job: c.databaseId ?? null, summary: c.title || c.summary || null, seconds: c.startedAt && c.completedAt ? Math.round((Date.parse(c.completedAt) - Date.parse(c.startedAt)) / 1000) : null },
+      : { name: c.checkSuite?.workflowRun?.workflow?.name ? `${c.checkSuite.workflowRun.workflow.name} / ${c.name}` : c.name, state: checkState(c), url: c.detailsUrl ?? null, app: c.checkSuite?.app?.slug ?? null, job: c.databaseId ?? null, summary: c.title || c.summary || null, seconds: seconds(c) },
   );
   checks.sort((a, b) => (b.state === "failure") - (a.state === "failure"));
   let logs = 0;
