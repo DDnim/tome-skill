@@ -413,6 +413,17 @@ test("skill: installed in the project or for every session, as a copy or a link;
   assert.equal(fs.readFileSync(path.join(home, ".tome-pipeline/runs/greeting-card", runName, "post/card.txt"), "utf8"), "Hi Ann\n");
   assert.ok(!fs.existsSync(path.join(sk, "pipeline/runs")));
 
+  // The copy uses the page that runs, of another build, and never takes it over.
+  const cli = (script, ...args) => spawnSync(process.execPath, [script, ...args, "--port", "0"], { env, encoding: "utf8" });
+  const main = JSON.parse(cli(path.join(scripts, "pipeline.mjs"), "open").stdout);
+  try {
+    const byCopy = cli(path.join(sk, "scripts/pipeline.mjs"), "open", path.join(sk, "pipeline"));
+    assert.equal(byCopy.status, 0, byCopy.stderr);
+    assert.deepEqual([JSON.parse(byCopy.stdout).pid, JSON.parse(byCopy.stdout).reused], [main.pid, true]);
+  } finally {
+    cli(path.join(scripts, "pipeline.mjs"), "stop");
+  }
+
   // A change to a step: the skill is to be made again, and making it takes the change.
   fs.appendFileSync(path.join(dir, "steps/greet.sh"), "# more\n");
   assert.equal(skillState(dir).state, "stale");
@@ -572,6 +583,9 @@ test("the server: only this machine, only opened pipelines, only the files of th
   assert.equal(file.status, 200);
   assert.match(file.type, /^text\/plain/);
   assert.match(file.headers["Content-Security-Policy"], /sandbox/);
+  // The page as it was when it started, when its file is gone (a skill's copy taken away while it serves).
+  assert.equal(String((await handle({ page: new Map([["gone.js", Buffer.from("kept")]]) }, req("GET", "/gone.js"))).body), "kept");
+  assert.match(String((await handle(ctx, req("GET", "/"))).body), /<html/);
   const part = await handle(ctx, req("GET", `/o/${d.id}/${st.run}/pic/t.csv`, undefined, { range: "bytes=0-2" }));
   assert.equal(part.status, 206);
   assert.equal(part.headers["Content-Range"], "bytes 0-2/8");

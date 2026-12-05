@@ -2086,11 +2086,24 @@ const TYPES = {
 const TEXT = /\.(txt|md|json|jsonl|ndjson|csv|tsv|srt|vtt|log|ya?ml|toml|xml|sql|html?|css|js|mjs|py|sh)$/i;
 const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
-function pageFile(urlPath) {
+/** The page's files as they were when it started: name → bytes. */
+function keepPage() {
+  const kept = new Map();
+  try {
+    for (const name of fs.readdirSync(PAGE)) if (/^[a-z]+\.(html|js|css)$/.test(name)) kept.set(name, fs.readFileSync(path.join(PAGE, name)));
+  } catch {
+    // no page
+  }
+  return kept;
+}
+
+/** The page's file at that path: from its folder, or as it was when it started when that is gone (a skill's copy taken away while it serves). */
+function pageFile(urlPath, kept) {
   const name = urlPath === "/" || /^\/p\/[0-9a-f]{16}\/?$/.test(urlPath) ? "index.html" : urlPath.slice(1);
   if (!/^[a-z]+\.(html|js|css)$/.test(name)) return null;
   const file = path.join(PAGE, name);
-  return isFile(file) ? file : null;
+  const body = isFile(file) ? fs.readFileSync(file) : kept?.get(name);
+  return body ? { type: TYPES[path.extname(name).slice(1)], body } : null;
 }
 
 export async function handle(ctx, req) {
@@ -2099,6 +2112,7 @@ export async function handle(ctx, req) {
   const bad = (detail) => json(400, { code: "Invalid", detail });
   const no = refuse(req, { write: WRITE_HEADER, paths: ["/api/", "/o/"] });
   if (no) return text(403, no);
+  ctx.page ??= keepPage();
   const pipelines = (ctx.pipelines ??= new Pipelines());
   const comments = (ctx.comments ??= new Comments());
   /** The agents waiting for a comment now: a key → {id (null: any pipeline), until}. */
@@ -2238,8 +2252,8 @@ export async function handle(ctx, req) {
       return sendFile(file, req, req.query.get("download") !== null);
     }
     if (req.method === "GET" || req.method === "HEAD") {
-      const file = pageFile(req.path);
-      if (file) return { status: 200, type: TYPES[path.extname(file).slice(1)], body: fs.readFileSync(file) };
+      const file = pageFile(req.path, ctx.page);
+      if (file) return { status: 200, ...file };
     }
     return text(404, "not found");
   } catch (e) {
@@ -2285,7 +2299,10 @@ function ownBuild() {
   return files.map((f) => Math.floor(fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36)).join("-");
 }
 
-const shell = new PageServer({ name: "tome-pipeline", kind: "pipeline", script: ME, home: homeDir, build: ownBuild });
+/** This runner is a skill's copy (SKILL.md and pipeline/ beside scripts/): it uses the page that runs, of any build, and never takes it over. */
+const IN_SKILL = isFile(path.join(here, "..", "SKILL.md")) && isFile(path.join(here, "..", "pipeline", INDEX));
+
+const shell = new PageServer({ name: "tome-pipeline", kind: "pipeline", script: ME, home: homeDir, build: ownBuild, replace: !IN_SKILL });
 
 export function serve(firstPort = DEFAULT_PORT) {
   return shell.serve(firstPort, { handle, csp: PAGE_CSP, maxBody: MAX_BODY });

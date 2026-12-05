@@ -28,7 +28,7 @@ const SCRIPTS = {
 
 process.env.TOME_ECHO_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-echo-home-")));
 const { shell, handle } = await import("./fixture/echo.mjs");
-const { refuse, admit, isTailnet, tailnetAddress, SHARE_PARAM } = await import(SOURCE);
+const { PageServer, refuse, admit, isTailnet, tailnetAddress, SHARE_PARAM } = await import(SOURCE);
 after(() => shell.stop());
 
 test("every skill's page-server.mjs is the shared one (run scripts/sync-shared.mjs after changing it)", () => {
@@ -169,6 +169,20 @@ test("started once, found again, noted, answering with the page's headers, and s
   assert.equal(fs.existsSync(shell.stateFile), false);
   assert.equal((await shell.status()).running, false);
   assert.deepEqual(await shell.stop(), { stopped: false, note: "it was not running" });
+});
+
+test("another build: replaced, unless replace is false (a copy that must not take the page over)", async () => {
+  const first = await shell.ensure(0);
+  try {
+    const copy = new PageServer({ name: "tome-echo", kind: "echo", script: shell.script, home: () => process.env.TOME_ECHO_HOME, build: () => "b2", replace: false });
+    assert.deepEqual([(await copy.ensure(0)).pid, (await copy.ensure(0)).reused], [first.pid, true]);
+    const newer = new PageServer({ name: "tome-echo", kind: "echo", script: shell.script, home: () => process.env.TOME_ECHO_HOME, build: () => "b2" });
+    const replaced = await newer.ensure(0);
+    assert.equal(replaced.reused, false);
+    assert.notEqual(replaced.pid, first.pid);
+  } finally {
+    await shell.stop();
+  }
 });
 
 test("handle is the fixture's: a request it is given", async () => {

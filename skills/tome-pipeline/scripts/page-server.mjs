@@ -163,10 +163,13 @@ export class PageServer {
    * function giving what it serves (default: the home), which `/api/ping`
    * answers as `ping` ("home"); args: more arguments of `serve`; build: a
    * function naming the copy of the script and page (a process of another
-   * build is replaced); stopMs: how long `stop` waits for the process to end.
+   * build is replaced); replace: false, a process of another build that runs
+   * is used as it is (a copy of the script that must not take the page over,
+   * such as one inside a skill made from what it serves); stopMs: how long
+   * `stop` waits for the process to end.
    */
-  constructor({ name, kind, script, home, id = "main", root = home, ping = "home", args = [], build, stopMs = 3000 }) {
-    Object.assign(this, { name, kind, script, homeOf: home, id, rootOf: root, pingKey: ping, args, buildOf: build, stopMs });
+  constructor({ name, kind, script, home, id = "main", root = home, ping = "home", args = [], build, replace = true, stopMs = 3000 }) {
+    Object.assign(this, { name, kind, script, homeOf: home, id, rootOf: root, pingKey: ping, args, buildOf: build, replace, stopMs });
     /** While serving: the servers to share (the page's first), and their twins on the Tailscale address. */
     this.servers = [];
     this.twins = [];
@@ -304,8 +307,8 @@ export class PageServer {
   /** Starts the process when none of this build is running; its note, and whether it was running (reused). */
   async ensure(port) {
     let state = await this.running();
-    if (state && state.build === this.build()) return { ...state, reused: true };
-    if (state) await this.stop(); // an older build: replaced
+    if (state && (state.build === this.build() || !this.replace)) return { ...state, reused: true };
+    if (state) await this.stop(); // another build: replaced
     fs.mkdirSync(path.dirname(this.logFile), { recursive: true, mode: 0o700 });
     const log = fs.openSync(this.logFile, "a", 0o600);
     const child = spawn(process.execPath, [this.script, "serve", ...this.args, "--port", String(port)], { detached: true, stdio: ["ignore", log, log] });
@@ -340,7 +343,7 @@ export class PageServer {
     } else fs.rmSync(this.shareFile, { force: true });
     let state = await this.running();
     if (!state && !on) return { share: false, running: false };
-    if (!state || state.build !== this.build()) state = await this.ensure(port);
+    if (!state || (state.build !== this.build() && this.replace)) state = await this.ensure(port);
     else {
       process.kill(state.pid, "SIGUSR2");
       const done = await until(SHARE_MS, () => {
