@@ -366,7 +366,8 @@ export async function syncProject(snap, entry, started) {
     snap.items[key] = { ...(old ?? shell), inProject: true, projectItem: node.id, archived: true };
     seen.add(key);
   }
-  const fields = (meta.fields?.nodes ?? []).filter((f) => f?.id && f.name).map(fieldDef);
+  // Only the fields that hold a value of their own (Title, Assignees, Labels… are the item's, not settable here).
+  const fields = (meta.fields?.nodes ?? []).filter((f) => f?.id && f.name && VALUE_TYPES.includes(f.dataType)).map(fieldDef);
   const status = fields.find((f) => f.type === "single" && f.name.toLowerCase() === "status") ?? null;
   snap.project = {
     id: meta.id,
@@ -377,6 +378,8 @@ export async function syncProject(snap, entry, started) {
     owner: p.owner,
     ownerType: p.ownerType,
     fields,
+    // The rest of its fields (Title, Assignees, Labels…): named, to say why they are not set from here.
+    others: (meta.fields?.nodes ?? []).filter((f) => f?.name && !VALUE_TYPES.includes(f.dataType)).map((f) => f.name),
     status: status?.name ?? null,
     repos: (meta.repositories?.nodes ?? []).map((r) => r.nameWithOwner),
   };

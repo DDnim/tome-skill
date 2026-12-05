@@ -480,7 +480,7 @@ test("a Project opens from its address: its fields, its items with their values,
   assert.deepEqual(entry.linked, ["DDnim/tome-skill"]);
   const s = snap();
   assert.equal(s.project.status, "Status");
-  assert.deepEqual(s.project.fields.map((f) => `${f.name}:${f.type}`), ["Title:title", "Status:single", "Priority:single", "Iteration:iteration", "Estimate:number"]);
+  assert.deepEqual(s.project.fields.map((f) => `${f.name}:${f.type}`), ["Status:single", "Priority:single", "Iteration:iteration", "Estimate:number"]);
   assert.deepEqual(s.project.fields.find((f) => f.name === "Iteration").iterations.map((i) => [i.title, i.done]), [["Iteration 7", true], ["Iteration 8", false], ["Iteration 9", false]]);
   assert.deepEqual(s.items[K(52)].fields, { Status: "In progress", Priority: "P1", Iteration: "Iteration 8", Estimate: 5 }, "the Title value is not a field");
   assert.equal(s.items[K(52)].projectItem, "PVTI_52");
@@ -490,6 +490,7 @@ test("a Project opens from its address: its fields, its items with their values,
   assert.equal(draft.number, null);
   assert.equal(draft.fields.Status, "Todo");
   assert.equal(draft.fields.Title, undefined);
+  assert.deepEqual(s.project.fields.map((f) => f.name), ["Status", "Priority", "Iteration", "Estimate"], "only the fields that hold values");
   assert.equal(s.items[K(44)].archived, true);
   assert.equal(s.items[K(71)].inProject, false, "open in a linked repo, not on the board");
   assert.equal(findItem(s, "draft:PVTI_d1").title, "Homebrew formula: one command installs every skill");

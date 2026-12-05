@@ -356,6 +356,8 @@ const KINDS = {
     async prepare(c, op) {
       if (!c.snap.project) throw new Fail("Invalid", "field: this project is repos, not a GitHub Project");
       const f = c.snap.project.fields.find((x) => ci(x.name, op.field ?? ""));
+      const other = (c.snap.project.others ?? []).find((x) => ci(x, op.field ?? ""));
+      if (!f && other) throw new Fail("Invalid", `field: ${other} is not set from here (it is the item's own: labels, assignees and the milestone have their own changes; a title is edited on GitHub)`);
       if (!f) throw new Fail("Invalid", `field: the Project has no field ${op.field}`);
       if (!["single", "iteration", "text", "number", "date"].includes(f.type)) throw new Fail("Invalid", `field: ${f.name} is not set from here (labels, assignees and the milestone have their own changes)`);
       if (!("to" in op)) throw new Fail("Invalid", "field: give to (a value, or null to clear it)");
