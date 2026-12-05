@@ -184,7 +184,7 @@ function outline(frame, [x, y, w, h], [r, g, b]) {
  * whole level (`whole`). replay: a replay's file, played to those ticks (none: the start).
  * boxes: every thing's box drawn on it. → {scene, shots: [{png, tick, w, h, scale, view, things}]}.
  */
-export async function shotScene(root, { scene = null, replay = null, ticks = null, whole = false, boxes = false, scale = null, dir, name = "shot", set = {} }) {
+export async function shotScene(root, { scene = null, replay = null, ticks = null, whole = false, boxes = false, layers = [], scale = null, dir, name = "shot", set = {} }) {
   const g = await load(root, { set });
   if (typeof g.picture.draw !== "function") fail(`${g.game.draw} does not export draw()`);
   let rep = null;
@@ -199,6 +199,8 @@ export async function shotScene(root, { scene = null, replay = null, ticks = nul
   const run = new Run(g, s.scene, s.world);
   if (rep) run.take(rep);
   const art = artOf(g);
+  const known = Object.keys(g.picture.layers && typeof g.picture.layers === "object" ? g.picture.layers : {});
+  for (const name of layers) if (!known.includes(name)) fail(`--layer ${name}: the picture has ${known.length ? `these layers: ${known.join(", ")}` : "no layers (`layers` of the draw module)"}`);
   const list = ticks ?? [rep ? (Number.isInteger(rep.at) ? rep.at : run.inputs.length) : 0];
   const size = whole && Array.isArray(s.world.size) ? s.world.size : g.game.size;
   const k = scale ?? (whole ? Math.max(1, Math.min(g.game.scale, Math.floor(2400 / size[0]))) : g.game.scale);
@@ -210,7 +212,7 @@ export async function shotScene(root, { scene = null, replay = null, ticks = nul
     run.seek(tick);
     const frame = makeFrame(size[0], size[1]);
     const view = whole ? [0, 0] : (g.picture.view?.(run.state, s.world, g.game.size) ?? [0, 0]);
-    g.picture.draw(frame, run.state, s.world, art, view, { whole });
+    g.picture.draw(frame, run.state, s.world, art, view, { whole, ...(layers.length ? { layers: Object.fromEntries(layers.map((n) => [n, true])) } : {}) });
     const things = thingsOf(g, run);
     if (boxes) for (const t of things) outline(frame, [t.box[0] - view[0], t.box[1] - view[1], t.box[2], t.box[3]], t.kind === "hero" || t.id === "hero" ? [255, 215, 94] : [255, 107, 107]);
     const png = path.join(dir, `${name}-${s.scene.name}-${run.tick}${whole ? "-whole" : ""}.png`);

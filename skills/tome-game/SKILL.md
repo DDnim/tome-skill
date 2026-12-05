@@ -21,9 +21,9 @@ and the levels are text, the numbers are in one file. This skill's script starts
 that shows the game as boards on a canvas, in rows: the scenes (played there), the levels as written, the art,
 the numbers, tables and notes, and the results of runs you kept. The user double-clicks a board to work on it
 alone: plays a scene with the keys or by clicking what the game says can be clicked, pauses, steps back a
-tick, back to before the last thing they did (« ») or drags back a minute, moves a slider and watches the
-same play again under the new number (the path before stays in white beside the new one), and comments on
-what they point at.
+tick, back to before the last thing they did (« »: the last card played, the last throw) or drags back a
+minute, moves a slider and watches the same play again under the new number (the path before stays in white
+beside the new one), and comments on what they point at.
 You write the files; an open page draws again the boards whose files changed, outlined in green, and a scene
 being played goes on from the same keys.
 
@@ -48,7 +48,8 @@ something works. Tell the user what happens in the game and on the page, never t
   are problems.
 - `shot "<folder>"` → draws a scene into a PNG without a browser and prints `{shots: [{png, tick, things}]}`:
   read the PNG. `--scene <name>`; `--replay <file> --tick 120,240` as it is after those ticks of a replay;
-  `--whole` the whole level at once; `--boxes` every thing's box drawn; `--scale n`; `-o <folder>` where the
+  `--whole` the whole level at once; `--boxes` every thing's box drawn; `--layer fan,blast` with the
+  picture's own design aids (`layers`, below); `--scale n`; `-o <folder>` where the
   PNGs go (otherwise among the skill's notes). `shot "<folder>" art/hero.sprite` → that sheet's frames side
   by side. `shot "<folder>" data/cards.json` → that file's rows as the game draws them (`faces`, below), in
   one PNG, with each row's box; `--row <key>` one of them.
@@ -102,7 +103,8 @@ GAME.md              what the game is and should feel like, in the user's words
 
 `game.json`: `title`, `size` (the screen, px), `scale` (screen pixels a pixel on the canvas), `tick` (ticks a
 second), `tile`, `rules`, `draw`, `tuning`, `keys` (`{"jump": ["Space", "KeyZ"]}`: a name and the keyboard
-codes that hold it), `scenes` (`[{name, title, level}]`: what can be played; a scene need not be a level: a
+codes that hold it), `moves` (`["throw"]`: the keys that are a move of the game, and `"tap"` for a click;
+« » on the page then go by those alone, a throw at a time, not by every key of the aiming), `scenes` (`[{name, title, level}]`: what can be played; a scene need not be a level: a
 jump room, one fight, a starting hand; a scene may carry fields of its own, which `load` reads), `palette`,
 `font`, `art`, `data`, `docs` (each file listed becomes a board), `targets` (below).
 
@@ -136,6 +138,13 @@ the page, the game alone (`engine/pointer.js`) and a bot all give the same `{tap
 what was clicked, not where: it still plays after the layout changes, and a bot plays the game the user
 plays. A game of cards or menus has no other input; keys can stand for the same clicks (`1` the first card).
 
+**A game of turns settles a move on the tick it is made.** A replay is what was held on every tick. If the
+rules waited for a flight or an animation to end, a number that makes it longer would move every later key
+to the wrong moment, and "the same play under the new number" would be another play. So the rules work out
+all of a move at once (where the throw lands, the hole, the hurt, whose turn is next) and keep in the state
+what the picture needs to play it (`air`: the flight, and what was as it was before). The picture plays it;
+the rules never wait for the picture. Then a slider throws the same match again, shot by shot.
+
 The draw module exports `prepare(files, game)` → the art read once; `view(state, world, size)` → the camera's
 top-left; `draw(frame, state, world, art, view, opts)`: paints `frame` (`{w, h, data}`, RGBA) with the engine's
 `pixels`, `sprite`, `text` and `ui`. `opts.whole`: the whole level, no HUD; `opts.hover`: the id of the thing
@@ -143,10 +152,18 @@ under the pointer (lift it, light it). The page shows these pixels and `shot` sa
 see in the PNG is what the user sees. The picture gets no tuning: a number it must show (what a hit will do
 now) is kept in the state by the rules.
 
+`layers` (optional): `{fan: "the paths of this aim at four powers", …}`: design aids the picture can draw
+over the game, a name and a line of what it shows. The play board has a switch for each and `shot --layer`
+asks for them (`opts.layers = {fan: true}`); the game alone never does. Make one when a question keeps
+coming back that the game itself must not answer: where would this land, what can this piece reach. Draw it
+from the rules' own functions, so that what it shows is what would happen.
+
 `faces` (optional): `{"data/cards.json": {size: [w, h], draw(frame, row, art, key)}}`: how a row of a data
 file looks (a card as the hand shows it, an enemy with its plan). Draw the hand with the same function. The
 file's board then shows its rows as these pictures, each with what the kept runs said of it, and the table
-under them; `shot "<folder>" data/cards.json` draws them for you; `check` draws every one.
+under them; `shot "<folder>" data/cards.json` draws them for you; `check` draws every one. What the runs
+said of a row: its `with` (a card taken), and every score named `<row's key>.<what>` (`coconut.hurt a
+throw`): name a score so when it is one row's own number.
 
 Text: `engine/text.js` has a tiny built-in face (capitals and digits, 3 × 5) and `write(frame, font, text, x,
 y, colour, {width, align, lines})` for a font file: 16 px high, Latin 8 wide, Chinese, Japanese and Korean 16
@@ -222,6 +239,8 @@ the modules it uses into its own `engine/`, so changing the engine for one game 
 - A template is a game that runs, with a `RECIPE.md`. A kind of game the user will make again, a look, a
   level structure: `template save`. Write its `RECIPE.md` first: the order of work for that kind, where
   things are, what usually goes wrong.
+- The starter templates: `platformer` (a body on a tilemap, real time), `deckbuilder` (cards, clicks, no
+  clock), `artillery` (turns, throws, ground that is blown away: `engine/terrain.js`, `engine/shot.js`).
 - A kind of game no template covers: start from the nearest one, or from the smallest, replace its rules,
   and keep the contract above. The page needs nothing else.
 

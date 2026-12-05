@@ -1,0 +1,31 @@
+size 8 8
+
+frame sand
+SSSSSSSS
+SSdSSSSS
+SSSSSsSS
+SSSSSSSS
+SSSSSSSd
+SsSSSSSS
+SSSSdSSS
+SSSSSSSS
+
+frame deep
+dddddddd
+ddDddddd
+dddddSdd
+dddddddd
+dddddddD
+dSdddddd
+ddddDddd
+dddddddd
+
+frame rock
+GGGGGGGh
+GgGGGGGG
+GGGGhGGG
+hhGGGGgG
+GGGGGGGG
+GGgGGhhG
+GGGGGGGG
+GhGGGGGG

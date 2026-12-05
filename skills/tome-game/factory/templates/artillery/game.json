@@ -1,0 +1,38 @@
+{
+  "title": "Sandbar Crabs",
+  "size": [320, 180],
+  "scale": 3,
+  "tick": 60,
+  "tile": 4,
+  "rules": "src/rules.js",
+  "draw": "src/draw.js",
+  "tuning": "data/tuning.json",
+  "keys": {
+    "left": ["ArrowLeft"],
+    "right": ["ArrowRight"],
+    "up": ["ArrowUp"],
+    "down": ["ArrowDown"],
+    "less": ["KeyA", "Minus"],
+    "more": ["KeyD", "Equal"],
+    "swap": ["KeyQ", "KeyE"],
+    "throw": ["Space", "KeyF"]
+  },
+  "moves": ["throw"],
+  "scenes": [
+    { "name": "sandbar", "title": "The sandbar", "level": "levels/sandbar.txt" },
+    { "name": "range", "title": "Firing range", "level": "levels/range.txt", "solo": "red", "wind": 0 }
+  ],
+  "palette": "art/palette.txt",
+  "font": "art/font.hex",
+  "art": ["art/crab.sprite", "art/shots.sprite", "art/land.sprite"],
+  "data": ["data/weapons.json"],
+  "docs": ["GAME.md"],
+  "targets": [
+    { "name": "the sandbar favours neither side", "scene": "sandbar", "bot": "gunner", "seeds": 600, "limit": 60000, "of": "won", "min": 0.44, "max": 0.56 },
+    { "name": "throwing first is worth less than 8 points of winning", "scene": "sandbar", "bot": "gunner", "seeds": 600, "limit": 60000, "of": "with.threw first", "min": -8, "max": 8 },
+    { "name": "a match takes 12 to 20 turns", "scene": "sandbar", "bot": "gunner", "seeds": 600, "limit": 60000, "of": "score.turns", "min": 12, "max": 20 },
+    { "name": "about half the throws of a steady hand hurt someone", "scene": "sandbar", "bot": "gunner", "seeds": 600, "limit": 60000, "of": "score.hit", "min": 0.4, "max": 0.65 },
+    { "name": "the water bomb gets thrown", "scene": "sandbar", "bot": "gunner", "seeds": 600, "limit": 60000, "of": "score.balloon.throws", "min": 2 },
+    { "name": "a steadier hand wins three matches in four", "scene": "sandbar", "bot": "gunner", "opts": { "red": 3, "blue": 8 }, "seeds": 300, "limit": 60000, "of": "won", "min": 0.75 }
+  ]
+}

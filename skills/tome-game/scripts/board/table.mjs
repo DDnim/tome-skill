@@ -8,14 +8,24 @@ import { artOf } from "/lib/run.mjs";
 /** The kept results of runs the page named (`!` before one counted before the game's last change). */
 const RUNS = (new URLSearchParams(location.search).get("runs") ?? "").split(",").filter(Boolean);
 
-/** What the runs said of each name they tell apart (a card taken): Map<name, [{by, delta, share, old}]>. */
+/**
+ * What the runs said of each name: Map<name, [{by, old, delta, share} or {by, old, what, value}]>.
+ * A name the runs tell apart (a card taken: `with`) gets its points of win rate; a score
+ * named `<name>.<what>` (`coconut.hurt a throw`) is that row's own number, its median.
+ */
 async function saidOf() {
   const out = new Map();
+  const add = (name, line) => out.set(name, [...(out.get(name) ?? []), line]);
   for (const entry of RUNS) {
     const old = entry.startsWith("!");
     try {
       const r = JSON.parse(await readText(old ? entry.slice(1) : entry));
-      for (const w of Array.isArray(r.with) ? r.with : []) if (typeof w.delta === "number") out.set(w.name, [...(out.get(w.name) ?? []), { by: `${r.bot} · ${r.scene}`, delta: w.delta, share: w.share, old }]);
+      const by = `${r.bot} · ${r.scene}`;
+      for (const w of Array.isArray(r.with) ? r.with : []) if (typeof w.delta === "number") add(w.name, { by, delta: w.delta, share: w.share, old });
+      for (const [name, five] of Object.entries(r.score && typeof r.score === "object" ? r.score : {})) {
+        const dot = name.indexOf(".");
+        if (dot > 0 && typeof five?.median === "number") add(name.slice(0, dot), { by, what: name.slice(dot + 1), value: five.median, old });
+      }
     } catch {
       // A result that can not be read says nothing.
     }
@@ -94,13 +104,16 @@ export async function table({ root, kind, arg, load }) {
       }
       for (const s of said.get(key) ?? [])
         cell.lastElementChild.append(
-          el(`<div class="said${s.old ? " old" : ""}" title="${esc(s.old ? t("Counted before the game's last change: count it again.") : t("Points of win rate: the runs that had it, less the runs that did not"))}"><span class="${s.delta > 0 ? "up" : s.delta < 0 ? "down" : ""}">${s.delta > 0 ? "+" : ""}${esc(s.delta)}</span> ${esc(s.by)} · ${Math.round((s.share ?? 0) * 100)}%</div>`),
+          s.what !== undefined
+            ? el(`<div class="said${s.old ? " old" : ""}" title="${esc(s.old ? t("Counted before the game's last change: count it again.") : `${t("The median of the runs")} · ${s.by}`)}"><span>${esc(s.value)}</span> ${esc(s.what)}</div>`)
+            : el(`<div class="said${s.old ? " old" : ""}" title="${esc(s.old ? t("Counted before the game's last change: count it again.") : t("Points of win rate: the runs that had it, less the runs that did not"))}"><span class="${s.delta > 0 ? "up" : s.delta < 0 ? "down" : ""}">${s.delta > 0 ? "+" : ""}${esc(s.delta)}</span> ${esc(s.by)} · ${Math.round((s.share ?? 0) * 100)}%</div>`),
         );
       picks.mark(cell, { key: `row:${key}`, row: key, place: { file: arg, line: lineOf(key), what: `#${key}` } });
       grid.append(cell);
     }
     body.append(grid);
-    if (said.size) body.append(el(`<div class="faces-note">${esc(t("Under a picture: points of win rate with it less without, who played, and the share of runs that had it."))}${[...said.values()].flat().some((x) => x.old) ? ` <span class="old">${esc(t("Counted before the game's last change: count it again."))}</span>` : ""}</div>`));
+    const lines = [...said.values()].flat();
+    if (lines.length) body.append(el(`<div class="faces-note">${esc(lines.some((x) => x.what === undefined) ? t("Under a picture: points of win rate with it less without, who played, and the share of runs that had it.") : t("Under a picture: what the kept runs counted for it."))}${[...said.values()].flat().some((x) => x.old) ? ` <span class="old">${esc(t("Counted before the game's last change: count it again."))}</span>` : ""}</div>`));
   }
   const tableEl = el(`<table class="data"><thead><tr><th></th>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody></tbody></table>`);
   for (const [key, v] of rows) {

@@ -1,0 +1,35 @@
+size 16 12
+
+frame idle
+................
+.kk..........kk.
+krrk..k..k..krrk
+krrk.kwkkwk.krrk
+.krk.kkkkkk.krk.
+..krkkrrrrkkrk..
+...kkrrrrrrkk...
+..krrrrrrrrrrk..
+..krRrrrrrrRrk..
+..kRRRRRRRRRRk..
+...kkkkkkkkkk...
+..kk.kk..kk.kk..
+
+frame step from idle
+@11
+.kk.kk....kk.kk.
+
+frame aim from idle
+@0
+.............kk.
+.kk.........krrk
+krrk..k..k..krrk
+krrk.kwkkwk..krk
+.krk.kkkkkk..krk
+
+frame ouch from idle
+@2
+krrk.k....k.krrk
+krrk.kkwwkk.krrk
+
+anim walk 8 idle step
+swap blue r>b R>B

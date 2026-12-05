@@ -1,0 +1,5 @@
+{
+  "coconut": { "name": "Coconut", "art": "coconut", "speed": 260, "wind": 1, "blast": { "radius": 14, "centre": 42, "edge": 10 } },
+  "balloon": { "name": "Water bomb", "art": "balloon", "speed": 230, "wind": 0.4, "bounce": 0.5, "fuse": 2.5, "ammo": 2, "blast": { "radius": 22, "centre": 46, "edge": 14 } },
+  "urchin": { "name": "Urchin", "art": "urchin", "speed": 290, "wind": 0, "weight": 1.5, "ammo": 2, "dig": 6, "blast": { "radius": 9, "centre": 60, "edge": 30 } }
+}

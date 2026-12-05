@@ -293,6 +293,8 @@ node skills/tome-game/scripts/game.mjs new games/stall --from deckbuilder   # �
 node skills/tome-game/scripts/game.mjs sim games/stall --bot greedy --seeds 1000 --keep   # …結果をゲームのフォルダー（runs/）に残す。ページではボードになる
 node skills/tome-game/scripts/game.mjs shot games/stall data/cards.json   # そのファイルの各行をゲームの描き方で：全カードの顔を 1 枚の PNG に
 node skills/tome-game/scripts/game.mjs font games/stall           # ゲームのフォントファイル：ファイルで使っている文字すべて、どの文字でも
+node skills/tome-game/scripts/game.mjs new games/crabs --from artillery     # ターン制のゲーム：爆発で穴があく地面をはさんで投げ合う
+node skills/tome-game/scripts/game.mjs shot games/crabs --layer fan,blast   # ……絵が持つ設計用の補助レイヤー付きで：この狙いがどこに落ち、誰に当たるか
 node skills/tome-game/scripts/game.mjs engine list                # ライブラリのエンジンモジュール。engine status | pull | promote <フォルダー>
 node skills/tome-game/scripts/game.mjs template save games/sprout --as my-platformer   # ゲームを自分のテンプレートとして残す
 node skills/tome-game/scripts/game.mjs comments --wait            # コメントが送られるまで待ち、出力して終了
@@ -313,6 +315,7 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 - **顔のある行**：ゲームの描画は、データの 1 行がどう見えるかを言えます（`faces`：手札に出るそのカード）。そのファイルのボードは各行をその絵で見せ、残した集計がその行について言ったことを下に添えます。1 枚を指せばそのカードへのコメントです。
 - **どの文字でも**：ゲームの文字は、ゲーム自身のフォントファイル（`art/font.hex`、高さ 16px、ラテン文字は幅 8、日中韓は幅 16）からピクセルで描きます。`font` が、skill に入っている GNU Unifont からゲームが使う文字だけを取り出して書きます。
 - **クリックも入力**：シーンはキーでも、ゲームがクリックできると言った物（カード、敵、ボタン）のクリックでも遊べます。クリックはキーと同じ入力（クリックした物の id）なので、リプレイも bot も同じ入力を出します。`<` と `>`（« »）で直前の操作の前へ、次の操作の後へ。
+- **ターン制は一発ずつ打ち直す**：ターン制のゲームは、一手（投げた物がどこに落ちるか、穴、ダメージ）をその tick で決め、絵はあとから再生します。だから飛び方を変えるスライダーを動かすと、同じ試合が同じ角度と力でもう一度投げ直されます。« » は一投ずつ進みます（`game.json` の `moves`）。絵は設計用の補助レイヤー（`layers`：この狙いの軌道、この駒が届く範囲）を持てて、プレイのボードにレイヤーごとのスイッチが出ます。
 - **テスト**：`cd apps/game && npm test`。
 
 ## ライセンス

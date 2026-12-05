@@ -38,6 +38,13 @@ function cardGame(title = "Cards") {
   library.newGame(lib.root, "deckbuilder", dest, { title });
   return fs.realpathSync(dest);
 }
+/** A game made from the factory's artillery: turns, throws, ground that is blown away. */
+function crabGame(title = "Crabs") {
+  const lib = library.ensureLibrary();
+  const dest = path.join(tmp("crabs"), "g");
+  library.newGame(lib.root, "artillery", dest, { title });
+  return fs.realpathSync(dest);
+}
 function req(method, target, body, headers = {}, port = 4830) {
   const url = new URL(target, "http://x");
   const h = { host: `127.0.0.1:${port}`, ...headers };
@@ -173,7 +180,7 @@ test("the library: the factory's once, then the person's own; modules pulled and
   const lib = library.ensureLibrary();
   assert.equal(lib.root, process.env.TOME_GAME_LIBRARY);
   assert.ok(library.listEngine(path.join(lib.root, "engine")).some((m) => m.name === "body" && m.side === "rules" && m.needs.includes("tilemap")));
-  assert.deepEqual(library.listTemplates(lib.root).map((t) => t.name), ["deckbuilder", "platformer"]);
+  assert.deepEqual(library.listTemplates(lib.root).map((t) => t.name), ["artillery", "deckbuilder", "platformer"]);
   // What the person changed or deleted in their library stays so: the factory offers a thing once.
   const text = path.join(lib.root, "engine/text.js");
   edit(text, (s) => s + "\n// mine\n");
@@ -381,6 +388,141 @@ test("a row of data as the game draws it: the faces of a file, in one picture", 
   edit(path.join(root, "src/draw.js"), (s) => s.replace("export function cardFace(frame, art, card, x, y, o = {}) {", "export function cardFace(frame, art, card, x, y, o = {}) {\n  if (card.cost === 3) throw new Error(\"no room for a 3\");"));
   const said = await checkGame(root);
   assert.ok(said.some((p) => /faces of data\/cards\.json/.test(p.file) && /no room for a 3/.test(p.problem)));
+});
+
+test("ground that is blown away, and a thing thrown over it", async () => {
+  const engine = path.join(scripts, "../factory/engine");
+  const { readMap } = await import(path.join(engine, "tilemap.js"));
+  const terrain = await import(path.join(engine, "terrain.js"));
+  const shot = await import(path.join(engine, "shot.js"));
+  const level = ["legend", "# sand solid", "% rock rock", "map", "........", "........", "########", "####%%%%", "####%%%%"].join("\n");
+  const map = readMap(level, "levels/t.txt", 4);
+  // As written: a cell a pixel, soft where the level says sand, hard where it says rock.
+  const land = terrain.makeLand(map, { solid: 1, rock: 2 }, 0);
+  assert.deepEqual([land.w, land.h], [32, 20]);
+  assert.deepEqual([terrain.groundAt(land, 3, 7), terrain.groundAt(land, 3, 8), terrain.groundAt(land, 20, 14), terrain.groundAt(land, -1, 8), terrain.groundAt(land, 3, 99)], [0, 1, 2, 0, 0]);
+  assert.equal(terrain.groundBelow(land, 10, 0), 8);
+  assert.deepEqual(terrain.amount(land), { soft: 32 * 4 + 16 * 8, hard: 16 * 8 });
+  // Rounded: no cell appears far from the tiles, and the flat top stays where it was.
+  const round = terrain.makeLand(map, { solid: 1, rock: 2 }, 3);
+  assert.equal(terrain.groundBelow(round, 16, 0), 8);
+  assert.equal(terrain.groundAt(round, 16, 4), 0);
+
+  // A hole takes sand and leaves rock; the land itself never changes.
+  const holes = [[8, 8, 5]];
+  const now = terrain.landNow(land, holes);
+  assert.equal(terrain.groundAt(now, 8, 9), 0);
+  assert.equal(terrain.groundAt(land, 8, 9), 1);
+  assert.equal(terrain.groundBelow(now, 8, 0), 14);
+  const rocky = terrain.landNow(land, [[24, 12, 5]]);
+  assert.equal(terrain.groundAt(rocky, 24, 12), 2);
+  assert.equal(terrain.groundAt(rocky, 24, 9), 0);
+  // The same list gives the same land; a list a hole longer starts from it; a shorter one is made again.
+  assert.equal(terrain.landNow(land, [[8, 8, 5]]), now);
+  const two = terrain.landNow(land, [[8, 8, 5], [26, 8, 2]]);
+  assert.equal(terrain.groundAt(two, 26, 8), 0);
+  assert.equal(terrain.groundAt(now, 26, 8), 1);
+  assert.equal(terrain.landNow(land, []), land);
+  // Walking: up a small step, not up a wall, down into a hole.
+  assert.equal(terrain.standAt(now, 14, 8, 5), 8);
+  assert.equal(terrain.standAt(now, 8, 8, 5), 14);
+  assert.equal(terrain.standAt(now, 13, 14, 3), null);
+  assert.deepEqual(terrain.normalAt(land, 16, 8), [0, -1]);
+
+  // A throw: up and over, down onto the ground; the wind moves where it lands.
+  const o = { solid: (x, y) => terrain.solidAt(land, x, y), gravity: 240, hz: 60, out: (x, y) => x < -50 || x > 80 || y > 30 };
+  const calm = shot.fly([2, 6], shot.launch(60, 60), o);
+  assert.equal(calm.why, "hit");
+  assert.ok(calm.hit[0] > 10 && calm.hit[0] < 22 && Math.abs(calm.hit[1] - 8) < 1.5, JSON.stringify(calm.hit));
+  assert.equal(calm.path.length, calm.ticks + 1);
+  assert.ok(Math.min(...calm.path.map((p) => p[1])) < 2);
+  const blown = shot.fly([2, 6], shot.launch(60, 60), { ...o, push: 40 });
+  assert.ok(blown.hit[0] > calm.hit[0] + 1);
+  assert.equal(shot.fly([2, 6], shot.launch(60, 60, -1), o).why, "out");
+  assert.equal(shot.fly([2, 6], shot.launch(60, 60), { ...o, trace: false }).path.length, 2);
+  // One that bounces goes off when its fuse says, wherever it is by then; a body sets off anything.
+  const fused = shot.fly([2, 6], shot.launch(60, 60), { ...o, bounce: 0.5, fuse: 2, normal: (x, y) => terrain.normalAt(land, x, y) });
+  assert.deepEqual([fused.why, fused.ticks], ["fuse", 120]);
+  assert.ok(fused.hit[0] > calm.hit[0]);
+  assert.equal(shot.fly([2, 6], shot.launch(60, 60), { ...o, bounce: 0.5, fuse: 2, touch: (x, y) => x > 8 }).why, "touch");
+  // A blast: all of it against the body, less with distance, nothing past its radius.
+  const blast = { radius: 10, centre: 40, edge: 10 };
+  assert.deepEqual([shot.blastHurt(blast, [0, 0], [3, 0], 5), shot.blastHurt(blast, [0, 0], [10, 0], 5), shot.blastHurt(blast, [0, 0], [15, 0], 5), shot.blastHurt(blast, [0, 0], [16, 0], 5)], [40, 25, 10, 0]);
+  assert.equal(Math.round(shot.flatReach(240, 45, 240).reach), 240);
+});
+
+test("a game of turns: a throw is settled on its tick, so the same keys throw the same match under other numbers", async () => {
+  const root = crabGame();
+  assert.deepEqual(await checkGame(root), []);
+  const g = await sim.load(root);
+  assert.deepEqual(g.game.moves, ["throw"]);
+  const s = openScene(g, "sandbar");
+  // Each side's first crab is its rearmost.
+  const placed = Object.fromEntries(s.world.crabs.map((c) => [c.id, c.x]));
+  assert.deepEqual(Object.keys(placed).sort(), ["blue#1", "blue#2", "red#1", "red#2"]);
+  assert.ok(placed["red#1"] < placed["red#2"] && placed["blue#1"] > placed["blue#2"]);
+
+  const run = new Run(g, s.scene, s.world, { seed: 5 });
+  const hold = (keys, ticks) => {
+    for (let i = 0; i < ticks; i++) run.step(keys);
+  };
+  const who = run.state.who;
+  hold({ up: true }, 10);
+  hold({ more: true }, 30);
+  assert.equal(run.state.log.length, 0);
+  run.step({ throw: true });
+  // All of it at once: the throw in the log, the hole, the turn passed, and a flight for the picture.
+  assert.equal(run.state.log.length, 1);
+  assert.equal(run.state.log[0].by, who);
+  assert.equal(run.state.log[0].aim, 55);
+  assert.notEqual(run.state.who, who);
+  assert.equal(run.state.turn, 2);
+  assert.ok(run.state.air.n > 20 && run.state.air.age === 0);
+  assert.equal(run.state.holes.length, run.state.log[0].hit ? 1 : 0);
+  const thrown = g.rules.things(run.state, s.world).find((t) => t.kind === "throw");
+  assert.ok(thrown.main && thrown.from === "data/weapons.json#coconut");
+  // The next crab throws while the first throw is still in the air.
+  hold({}, 5);
+  hold({ down: true }, 12);
+  run.step({ throw: true });
+  hold({}, 200);
+  assert.equal(run.state.log.length, 2);
+  const before = run.state.log.map((l) => [l.by, l.aim, l.power, l.wind]);
+  const hits = run.state.log.map((l) => l.hit);
+
+  // Under a heavier pull and a larger blast: the same crabs, aims, powers and winds; other landings.
+  run.again({ tuning: { ...g.tuning, gravity: 400, "blast.size": 1.5 } });
+  assert.deepEqual(run.state.log.map((l) => [l.by, l.aim, l.power, l.wind]), before);
+  assert.notDeepEqual(run.state.log.map((l) => l.hit), hits);
+
+  // A weapon is picked by a click on it; one that ran out can not be.
+  const fresh = new Run(g, s.scene, s.world, { seed: 5 });
+  const slot = () => g.rules.things(fresh.state, s.world).find((t) => t.id === "weapon:urchin");
+  assert.ok(slot().tap && slot().from === "data/weapons.json#urchin");
+  fresh.step({ tap: "weapon:urchin" });
+  assert.equal(fresh.state.crabs.find((c) => c.id === fresh.state.who).weapon, "urchin");
+  assert.equal(slot().tap, false);
+
+  // The bot plays both sides to the end; who threw first and what each weapon did are counted.
+  const sum = await sim.simBot(root, { bot: "gunner", scene: "sandbar", seeds: 12, limit: 60000, loaded: g });
+  assert.equal(sum.runs, 12);
+  assert.equal(sum.won + (sum.ends["blue wins"] ?? 0) + (sum.ends["blue wins on health"] ?? 0) + (sum.ends["out of turns, even"] ?? 0) + (sum.ends["nobody is left"] ?? 0), 12);
+  assert.ok(sum.score.turns.median >= 6 && sum.score["coconut.throws"].median >= 1 && typeof sum.score["coconut.hurt a throw"].median === "number");
+  assert.equal(sum.with[0].name, "threw first");
+
+  // The picture's own design aids: asked for by name, drawn over the game.
+  const dir = tmp("shots");
+  const plain = await sim.shotScene(root, { scene: "sandbar", ticks: [1], dir });
+  const aided = await sim.shotScene(root, { scene: "sandbar", ticks: [1], dir, name: "aided", layers: ["fan", "blast"] });
+  assert.ok(!fs.readFileSync(plain.shots[0].png).equals(fs.readFileSync(aided.shots[0].png)));
+  await assert.rejects(sim.shotScene(root, { scene: "sandbar", ticks: [1], dir, layers: ["nope"] }), /fan, blast, reach/);
+  const faces = await sim.shotFaces(root, "data/weapons.json", { dir });
+  assert.deepEqual(faces.faces.map((f) => f.key), ["coconut", "balloon", "urchin"]);
+
+  // game.json's moves: names of its keys, or "tap".
+  assert.deepEqual(normalizeGame({ ...g.game, moves: ["throw", "tap"] }).problems, []);
+  assert.match(normalizeGame({ ...g.game, moves: ["jump"] }).problems.join(" "), /moves: "jump" is not one of/);
+  assert.deepEqual(normalizeGame({ ...g.game, moves: undefined }).game.moves, []);
 });
 
 test("only opened games; a board's revision follows the files it reads; a slider writes the tuning file only", async () => {

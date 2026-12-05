@@ -1,0 +1,26 @@
+. transparent
+k #1b1420 ink
+w #fdf6e3 white
+s #f6e2ad sand in the sun
+S #e8c683 sand
+d #cfa25f sand in the shade
+D #a97b47 deep sand
+g #a2a6b0 rock in the sun
+G #71768a rock
+h #4c5063 rock in the shade
+r #e2574c crab red
+R #a8342f crab red, dark
+b #4a8fe0 crab blue
+B #2c5fa8 crab blue, dark
+c #8a5a34 coconut
+C #55331c coconut, dark
+y #ffd75e yellow
+o #f08a2b orange
+p #f07aa8 balloon
+P #b4467c balloon, dark
+u #7a55b8 urchin
+U #3f2a66 urchin, dark
+t #37b3ad sea
+T #1f858d deep sea
+e #6ccf6c leaf
+E #2e8f4a leaf, dark

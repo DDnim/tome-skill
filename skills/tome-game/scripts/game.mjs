@@ -778,6 +778,7 @@ game.mjs share                          let devices on your tailnet (Tailscale) 
 game.mjs shot FOLDER [--scene S]        draw a scene into a PNG without a browser: prints {shots: [{png, tick, things}]}
            --replay FILE --tick N[,N…]  as it is after that replay's first N ticks (no --tick: where the replay stopped)
            --whole | --boxes | --scale N   the whole level at once; every thing's box drawn; screen pixels a pixel
+           --layer NAME[,NAME]             with the picture's own design aids (the draw module's layers)
            -o FOLDER                    where the PNGs go (shot) and the bots' replays (sim); otherwise among the skill's notes
 game.mjs shot FOLDER FILE.sprite        a sprite sheet's frames side by side (--frame NAME: one), as a PNG
 game.mjs shot FOLDER FILE.json          a data file's rows as the game draws them (a card's face; --row KEY: one), as a PNG
@@ -804,7 +805,7 @@ game.mjs comment-resolve ID             close a comment; --reopen opens it again
 --port N      the first port to try (default ${DEFAULT_PORT}; the games' files are served at the next free one)
 `;
 
-const VALUES = ["from", "title", "board", "scene", "replay", "tick", "scale", "frame", "row", "until", "bot", "seeds", "limit", "as", "about", "side", "out"];
+const VALUES = ["from", "title", "board", "scene", "replay", "tick", "scale", "frame", "row", "layer", "until", "bot", "seeds", "limit", "as", "about", "side", "out"];
 
 async function main(argv) {
   const [command, ...rest] = argv;
@@ -903,7 +904,7 @@ async function main(argv) {
       if (words[1] && /\.json$/.test(words[1])) return print(await sim.shotFaces(root, words[1], { dir: kept("shots", root), row: opt.row ?? null, ...(scale ? { scale } : {}) }));
       if (words[1]) return print(sim.shotSheet(root, words[1], { dir: kept("shots", root), frame: opt.frame ?? null, ...(scale ? { scale } : {}) }));
       const ticks = opt.tick === undefined ? null : opt.tick.split(",").map((v) => (/^\d+$/.test(v.trim()) ? Number(v) : fail("--tick is a whole number, or several with commas")));
-      return print(await sim.shotScene(root, { scene: opt.scene ?? null, replay: opt.replay ? path.resolve(opt.replay) : null, ticks, whole: flags.has("whole"), boxes: flags.has("boxes"), scale, dir: kept("shots", root), set: pairs.set }));
+      return print(await sim.shotScene(root, { scene: opt.scene ?? null, replay: opt.replay ? path.resolve(opt.replay) : null, ticks, whole: flags.has("whole"), boxes: flags.has("boxes"), layers: (opt.layer ?? "").split(",").map((v) => v.trim()).filter(Boolean), scale, dir: kept("shots", root), set: pairs.set }));
     }
     if (command === "sim") {
       const root = folder("sim");

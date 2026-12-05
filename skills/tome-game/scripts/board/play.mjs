@@ -6,7 +6,7 @@
 // stood, the keys that led there and the picture of that moment.
 import { BOARD, MODE, clamp, el, esc, forwardKeys, host, pickables, pinEl, round, t } from "/b/board.mjs";
 import { parseLevel, tileAt, tilePlace } from "/lib/formats.mjs";
-import { artOf, openScene, Run } from "/lib/run.mjs";
+import { artOf, decodeInput, openScene, Run } from "/lib/run.mjs";
 
 const fmt = (v) => String(round(v, 3));
 
@@ -153,6 +153,7 @@ export async function play({ root, game, load, arg }) {
           <button class="speed" title="${esc(t("Speed"))} ([ ])">1×</button>
           <button class="trail on" title="T">${esc(t("Trail"))}</button>
           <button class="boxes" title="B">${esc(t("Boxes"))}</button>
+          <span class="layers"></span>
           <span class="events"></span>
           <span class="where score"></span>
         </div>
@@ -173,7 +174,7 @@ export async function play({ root, game, load, arg }) {
   const $ = (sel) => root.querySelector(sel);
 
   /** What the board holds besides the run. */
-  const ui = { k: game.scale, playing: false, taking: false, speed: 1, trail: focus, boxes: false, before: [], view: [0, 0], hot: null, spot: null, drag: null, dirty: true, started: false, failed: null, tap: null, hover: null };
+  const ui = { k: game.scale, playing: false, taking: false, speed: 1, trail: focus, boxes: false, layers: {}, before: [], view: [0, 0], hot: null, spot: null, drag: null, dirty: true, started: false, failed: null, tap: null, hover: null };
   const SPEEDS = [1, 0.5, 0.25];
   const down = new Set();
 
@@ -262,7 +263,8 @@ export async function play({ root, game, load, arg }) {
     }
     const list = thingsNow();
     ui.view = guard(() => g.picture.view?.(run.state, world, game.size)) ?? [0, 0];
-    guard(() => g.picture.draw(frame, run.state, world, art, ui.view, ui.hover ? { hover: ui.hover } : {}));
+    const lit = Object.keys(ui.layers).filter((k) => ui.layers[k]);
+    guard(() => g.picture.draw(frame, run.state, world, art, ui.view, { ...(ui.hover ? { hover: ui.hover } : {}), ...(lit.length ? { layers: Object.fromEntries(lit.map((k) => [k, true])) } : {}) }));
     pctx.putImageData(image, 0, 0);
     const scale = over.width / W;
     octx.setTransform(1, 0, 0, 1, 0, 0);
@@ -371,8 +373,15 @@ export async function play({ root, game, load, arg }) {
     else run.step(inputNow());
   }
   // The ticks where what the player did changed (a key pressed, a thing clicked): going back
-  // and on by these is going by what was done, whatever time passed between.
-  const acted = (i) => i < run.inputs.length && run.inputs[i] !== "" && (i === 0 || run.inputs[i] !== run.inputs[i - 1]);
+  // and on by these is going by what was done, whatever time passed between. A game that
+  // names its moves (`moves` in game.json: the key that throws) goes by those alone.
+  const moves = game.moves?.length ? game.moves : null;
+  const moved = (i) => {
+    const now = decodeInput(run.inputs[i]);
+    const was = i > 0 ? decodeInput(run.inputs[i - 1]) : {};
+    return moves.some((k) => (k === "tap" ? Boolean(now.tap) : Boolean(now[k]) && !was[k]));
+  };
+  const acted = (i) => i < run.inputs.length && run.inputs[i] !== "" && (moves ? moved(i) : i === 0 || run.inputs[i] !== run.inputs[i - 1]);
   function seekAct(dir) {
     if (dir < 0) {
       for (let i = Math.min(run.tick, run.inputs.length) - 1; i >= 0; i--) if (acted(i)) return seek(i);
@@ -477,6 +486,16 @@ export async function play({ root, game, load, arg }) {
       ui.trail = !ui.trail;
       ui.dirty = true;
     });
+    // The picture's own design aids (`layers` of the draw module): a switch each, in the game's words.
+    for (const [name, note] of Object.entries(g.picture.layers && typeof g.picture.layers === "object" ? g.picture.layers : {}).slice(0, 8)) {
+      const b = el(`<button class="layer" title="${esc(typeof note === "string" ? note : "")}">${esc(name)}</button>`);
+      b.addEventListener("click", () => {
+        ui.layers[name] = !ui.layers[name];
+        b.classList.toggle("on", ui.layers[name]);
+        ui.dirty = true;
+      });
+      $(".layers").append(b);
+    }
     $(".boxes").addEventListener("click", () => {
       ui.boxes = !ui.boxes;
       ui.dirty = true;

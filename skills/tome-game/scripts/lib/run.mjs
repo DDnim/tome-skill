@@ -46,6 +46,14 @@ export function normalizeGame(raw) {
       if (!/^[A-Za-z][\w-]{0,29}$/.test(name) || !Array.isArray(codes) || !codes.every((c) => typeof c === "string" && /^[A-Za-z0-9]{1,30}$/.test(c))) problems.push(`keys.${name}: a name (letters, digits, - and _) and a list of key codes (KeyboardEvent.code)`);
       else game.keys[name] = codes;
     }
+  // The keys that are a move of the game (a throw, the end of a turn): going back and on in a
+  // play goes by these. "tap" names a click. Not said: every change of what is held is one.
+  game.moves = [];
+  if (v.moves !== undefined && !Array.isArray(v.moves)) problems.push("`moves` is a list of names of `keys` (and \"tap\" for a click): the inputs that are a move of the game");
+  for (const name of Array.isArray(v.moves) ? v.moves : []) {
+    if (name !== "tap" && !(name in game.keys)) problems.push(`moves: ${JSON.stringify(name)} is not one of \`keys\` (${Object.keys(game.keys).join(", ") || "there are none"}) or "tap"`);
+    else if (!game.moves.includes(name)) game.moves.push(name);
+  }
   game.scenes = [];
   const seen = new Set();
   if (!Array.isArray(v.scenes) || v.scenes.length === 0) problems.push("`scenes` is a list with at least one {name, title?, level?}");

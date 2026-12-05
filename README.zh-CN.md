@@ -293,6 +293,8 @@ node skills/tome-game/scripts/game.mjs new games/stall --from deckbuilder   # �
 node skills/tome-game/scripts/game.mjs sim games/stall --bot greedy --seeds 1000 --keep   # ……并把结果留在游戏文件夹里（runs/），页面上是一块板
 node skills/tome-game/scripts/game.mjs shot games/stall data/cards.json   # 这个文件的每一行按游戏自己的画法画出来：所有牌面在一张 PNG 里
 node skills/tome-game/scripts/game.mjs font games/stall           # 游戏的字形文件：它的文件里用到的每个字，什么文字都行
+node skills/tome-game/scripts/game.mjs new games/crabs --from artillery     # 回合制的游戏：隔着会被炸出坑的地面互相投掷
+node skills/tome-game/scripts/game.mjs shot games/crabs --layer fan,blast   # ……带上画面自己的辅助层：这个角度会落在哪、会伤到谁
 node skills/tome-game/scripts/game.mjs engine list                # 你库里的引擎模块；engine status | pull | promote <文件夹>
 node skills/tome-game/scripts/game.mjs template save games/sprout --as my-platformer   # 把一个游戏存成自己的模板
 node skills/tome-game/scripts/game.mjs comments --wait            # 等人在页面上发评论，打印后结束
@@ -313,6 +315,7 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 - 有牌面的行：游戏的画面代码可以说明数据的一行长什么样（`faces`：手牌里看到的那张牌）。这个文件的板子就先把每一行画成牌面，下面带着留下来的统计对它的说法；点一张牌就是评论这张牌。
 - 什么文字都能写：游戏里的字是用它自己的字形文件（`art/font.hex`，16 像素高，拉丁字母宽 8、中日韩宽 16）一个像素一个像素画的。`font` 从 skill 自带的 GNU Unifont 里取出游戏用到的字写成这个文件。
 - 一个场景可以用键盘玩，也可以点游戏说了能点的东西（一张牌、一个敌人、一个按钮）：点击和按键一样是输入（被点的东西的 id），所以回放和 bot 给出的是同样的输入。`<` 和 `>`（« »）回到上一步操作之前、前进到下一步之后。
+- 回合制的游戏一发一发重打：一步棋（一次投掷落在哪、炸出的坑、伤害）在走的那一帧就算完，画面事后再放。所以拖动一个改变飞行的滑块，同一局会按原来的角度和力度重新打一遍；« » 一次走一发（`game.json` 的 `moves`）。画面还可以自带设计用的辅助层（`layers`：这个角度的弹道、这只螃蟹打得到哪），玩的板子上每层一个开关。
 - 测试：`cd apps/game && npm test`。
 
 ## 许可
