@@ -7,7 +7,8 @@
 // second port, so that a game's code can reach neither the page nor this server's calls.
 // No dependencies: Node 20+.
 //
-// It writes one file of an opened game: its tuning file, when the person moves a slider.
+// It writes two things of an opened game, both the person's own hand: its tuning file, when
+// they move a slider, and the pixels of a sheet of its art, when they paint on its board.
 // `new` makes a game's folder from a template; `template` and `engine` read and write the
 // person's library. Its own notes are in `~/.tome-game`: which games are open, the running
 // process, the comments with their replays and pictures, the shots.
@@ -18,6 +19,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkGame } from "./lib/check.mjs";
+import { paintSprite, parsePalette } from "./lib/formats.mjs";
 import { atomicWrite, INDEX, inside, isDir, isFile, playSignature, readGame, readJson, relParts, runFiles, RUNS, shortHash, walk } from "./lib/folder.mjs";
 import * as library from "./lib/library.mjs";
 import { pngSize } from "./lib/png.mjs";
@@ -29,6 +31,8 @@ const MAX_BODY = 4 * 1024 * 1024;
 const MAX_FILE = 32 * 1024 * 1024;
 const MAX_COMMENT = 8000;
 const MAX_SHOT = 2 * 1024 * 1024;
+/** The largest sheet of art the page paints. */
+const MAX_SHEET = 1024 * 1024;
 const WRITE_HEADER = "x-tome-game";
 const WAIT_MS = 25000;
 const WAIT_STEP_MS = 250;
@@ -171,7 +175,7 @@ export class Games {
   }
 }
 
-/** Writes numbers into a game's tuning file (the one file of a game the page writes): the file's values after. */
+/** Writes numbers into a game's tuning file (what the page writes when a slider moves): the file's values after. */
 export function writeTuning(root, values) {
   const { game } = readGame(root);
   const parts = relParts(game.tuning);
@@ -192,6 +196,30 @@ export function writeTuning(root, values) {
   const bytes = Buffer.from(JSON.stringify(cur, null, 2) + "\n");
   atomicWrite(file, bytes, 0o644);
   return { tuning: Object.fromEntries(Object.entries(cur).filter(([, v]) => num(v))), tune: shortHash(bytes) };
+}
+
+/**
+ * Paints pixels of one frame of a sheet of a game's art (what the page writes when the person
+ * paints): `file` is a `.sprite` that game.json lists as art, `pixels` [[x, y, character], …]
+ * in colours of the game's palette. → {text: the sheet's file after, changed: [[x, y, before, after], …]}.
+ */
+export function paintArt(root, file, frame, pixels) {
+  const { game } = readGame(root);
+  if (typeof file !== "string" || !file.endsWith(".sprite") || !game.art.includes(file)) throw new Fail("Invalid", "the file is not a .sprite sheet of the game's art");
+  const real = inside(root, file);
+  if (!real) throw new Fail("NotFound", `no file ${file}`);
+  const colours = game.palette ? inside(root, game.palette) : null;
+  if (!colours) throw new Fail("Invalid", "the game has no palette, and a sheet is painted with its colours");
+  const stat = fs.statSync(real);
+  if (stat.size > MAX_SHEET) throw new Fail("Invalid", "the sheet's file is too large to paint from the page");
+  let done;
+  try {
+    done = paintSprite(fs.readFileSync(real, "utf8"), parsePalette(fs.readFileSync(colours, "utf8")), frame, pixels);
+  } catch (e) {
+    throw new Fail("Invalid", String(e?.message ?? e));
+  }
+  if (done.changed.length) atomicWrite(real, Buffer.from(done.text), stat.mode & 0o777);
+  return done;
 }
 
 /** Makes a new game's folder from a template of the library: what `new` prints, before the address. */
@@ -587,6 +615,16 @@ export async function handle(ctx, req) {
       const d = games.get(id);
       const done = writeTuning(d.root, b.values);
       return json(200, { ...done, rev: games.read(id).rev });
+    }
+    if (route === "POST /api/paint") {
+      // The person painted: {file, frame, pixels: [[x, y, character], …]} go into that sheet of the game's art.
+      const id = req.query.get("id");
+      if (id === null) return bad("id");
+      const b = body();
+      if (!b) return bad("the body is not a JSON object");
+      const d = games.get(id);
+      const done = paintArt(d.root, b.file, b.frame, b.pixels);
+      return json(200, { ...done, game: read(id) });
     }
     if (route === "GET /api/replay") {
       // What the person did before a comment, to show that moment again.

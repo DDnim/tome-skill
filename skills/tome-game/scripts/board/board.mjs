@@ -28,6 +28,9 @@ const zh = {
   "The median of the runs": "这些局的中位数",
   "Under a picture: what the kept runs counted for it.": "图下面：留下来的统计里它自己的数字。",
   "Under a picture: points of win rate with it less without, who played, and the share of runs that had it.": "图下面：带它与不带它的胜率差（百分点）、谁玩的、多少局带了它。",
+  "Pencil": "铅笔", "Eraser": "橡皮", "Fill": "填充", "Take a colour": "取色", "Undo": "撤销", "Redo": "重做", "Not written into the file": "没写进文件",
+  "This sheet's file has problems. Mend them in the file, then paint.": "这张图的文件有问题。先在文件里改好，再来画。",
+  "Click a frame below to paint it. Right-click a pixel to take its colour. What you paint is written into the sheet's file.": "点下面的一帧来画它。右键点一个像素取它的颜色。画的内容会写进这张图的文件。",
 };
 const ja = {
   "Play": "再生", "Pause": "一時停止", "Again": "やり直す", "Back a tick": "1 フレーム戻る", "On a tick": "1 フレーム進む", "Trail": "軌跡", "Boxes": "当たり判定",
@@ -42,6 +45,9 @@ const ja = {
   "The median of the runs": "これらの回の中央値",
   "Under a picture: what the kept runs counted for it.": "絵の下：残した集計がそれについて数えた数字。",
   "Under a picture: points of win rate with it less without, who played, and the share of runs that had it.": "絵の下：それがある時とない時の勝率の差（ポイント）、誰が遊んだか、それを持っていた回の割合。",
+  "Pencil": "鉛筆", "Eraser": "消しゴム", "Fill": "塗りつぶし", "Take a colour": "色を取る", "Undo": "元に戻す", "Redo": "やり直す", "Not written into the file": "ファイルに書けませんでした",
+  "This sheet's file has problems. Mend them in the file, then paint.": "このシートのファイルに問題があります。ファイルを直してから描いてください。",
+  "Click a frame below to paint it. Right-click a pixel to take its colour. What you paint is written into the sheet's file.": "下のフレームをクリックすると、そのフレームを描けます。ピクセルを右クリックするとその色を取ります。描いた内容はこのシートのファイルに書き込まれます。",
 };
 export const tables = { zh, ja };
 const language = P.get("lang") || navigator.language || "en";

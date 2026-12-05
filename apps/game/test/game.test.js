@@ -13,8 +13,8 @@ const tmp = (name) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `tom
 process.env.TOME_GAME_HOME = tmp("home");
 process.env.TOME_GAME_LIBRARY = path.join(tmp("lib"), "library");
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-game/scripts");
-const { cleanAnchor, cleanReplay, cleanShot, Comments, Games, handle, handlePlay, writeTuning } = await import(path.join(scripts, "game.mjs"));
-const { parseLevel, parsePalette, parseSprite, swapped, tileAt, tilePlace } = await import(path.join(scripts, "lib/formats.mjs"));
+const { cleanAnchor, cleanReplay, cleanShot, Comments, Games, handle, handlePlay, paintArt, writeTuning } = await import(path.join(scripts, "game.mjs"));
+const { paintSprite, parseLevel, parsePalette, parseSprite, swapped, tileAt, tilePlace } = await import(path.join(scripts, "lib/formats.mjs"));
 const { boardsOf, decodeInput, loadGame, normalizeGame, openScene, ROWS, rowsOf, Run, sameState } = await import(path.join(scripts, "lib/run.mjs"));
 const { holds, measure, spread, tally } = await import(path.join(scripts, "lib/tally.mjs"));
 const font = await import(path.join(scripts, "lib/font.mjs"));
@@ -586,6 +586,128 @@ test("only opened games; a board's revision follows the files it reads; a slider
   assert.equal(fs.readFileSync(outside, "utf8"), "{}");
   edit(path.join(root, "game.json"), (s) => s.replace('"data/tuning.json"', '"../t.json"'));
   assert.throws(() => writeTuning(root, { gravity: 1 }));
+});
+
+test("a frame painted in its file: only its rows are written again, and a row painted back is its base's again", () => {
+  const pal = parsePalette(". transparent\nk #000000 ink\nr #ff0000 red\n");
+  const text = "size 4 3\n\nframe idle\n.kk.\nkrrk\n.kk.\n\nframe blink from idle\n@1\nkkkk\n\nanim wink 4 idle blink\nswap blue r>k\n";
+  const rows = (t, name) => parseSprite(t, pal).frames[name].rows;
+
+  // The base frame: its row is written, and the frame made from it follows where it wrote none of its own.
+  const a = paintSprite(text, pal, "idle", [[0, 0, "r"]]);
+  assert.deepEqual(a.changed, [[0, 0, ".", "r"]]);
+  assert.equal(a.text, text.replace("frame idle\n.kk.", "frame idle\nrkk."));
+  assert.deepEqual(rows(a.text, "blink"), ["rkk.", "kkkk", ".kk."]);
+  // A frame made from another: a row it had not written becomes its own, beside the one it had.
+  const b = paintSprite(text, pal, "blink", [[0, 0, "r"], [3, 2, "k"]]);
+  assert.equal(b.text, text.replace("@1\nkkkk\n", "@0\nrkk.\nkkkk\n.kkk\n"));
+  assert.deepEqual(rows(b.text, "idle"), rows(text, "idle"));
+  const c = paintSprite(text, pal, "blink", [[3, 2, "k"]]);
+  assert.equal(c.text, text.replace("@1\nkkkk\n", "@1\nkkkk\n.kkk\n"));
+  const far = paintSprite(text.replace("@1\nkkkk\n", "@0\nrkk.\n"), pal, "blink", [[3, 2, "k"]]);
+  assert.ok(far.text.includes("frame blink from idle\n@0\nrkk.\n@2\n.kkk\n\nanim"), far.text);
+  // Painted back: the file as it was, and a frame with nothing of its own left is its `frame` line alone.
+  assert.equal(paintSprite(b.text, pal, "blink", [[0, 0, "."], [3, 2, "."]]).text, text);
+  const bare = paintSprite(text, pal, "blink", [[0, 1, "k"], [1, 1, "r"], [2, 1, "r"], [3, 1, "k"]]);
+  assert.equal(bare.text, text.replace("@1\nkkkk\n", ""));
+  assert.deepEqual(rows(bare.text, "blink"), rows(text, "idle"));
+  assert.equal(bare.changed.length, 2);
+  // The same pixel twice: the last one, and what it was at first. Nothing changed: the same text.
+  assert.deepEqual(paintSprite(text, pal, "idle", [[1, 1, "k"], [1, 1, "."]]).changed, [[1, 1, "r", "."]]);
+  assert.deepEqual(paintSprite(text, pal, "idle", [[1, 1, "k"], [1, 1, "r"]]), { text, changed: [] });
+  // The line ends and a last line without one stay as they were.
+  const crlf = paintSprite(text.replaceAll("\n", "\r\n"), pal, "blink", [[0, 0, "r"]]);
+  assert.equal(crlf.text, b.text.replace(".kkk\n", "").replaceAll("\n", "\r\n"));
+  const open = "size 2 1\nframe a\n..";
+  assert.equal(paintSprite(open, pal, "a", [[1, 0, "k"]]).text, "size 2 1\nframe a\n.k");
+  assert.equal(paintSprite("size 2 1\nframe a\n..\nframe b from a", pal, "b", [[0, 0, "r"]]).text, "size 2 1\nframe a\n..\nframe b from a\n@0\nr.");
+  // What it does not write, and says why.
+  for (const [frame, pixels, why] of [
+    ["idle", [[4, 0, "k"]], /outside/],
+    ["idle", [[0, -1, "k"]], /outside/],
+    ["idle", [[0.5, 0, "k"]], /outside/],
+    ["idle", [[0, 0, "x"]], /not a colour/],
+    ["idle", [[0, 0, "kk"]], /not a colour/],
+    ["idle", [[0, 0, 7]], /not a colour/],
+    ["idle", [[0, 0]], /not a colour/],
+    ["idle", "kk", /pixels/],
+    ["nobody", [[0, 0, "k"]], /no frame/],
+    ["constructor", [[0, 0, "k"]], /no frame/],
+  ])
+    assert.throws(() => paintSprite(text, pal, frame, pixels), why, JSON.stringify([frame, pixels]));
+  assert.throws(() => paintSprite(text.replace(".kk.\nkrrk", ".kk\nkrrk"), pal, "idle", [[0, 0, "k"]]), /has problems \(line 4/);
+  assert.throws(() => paintSprite(text, null, "idle", [[0, 0, "k"]]), /palette/);
+});
+
+test("a brush on a sheet's board writes that sheet's pixels, and nothing else of the game", async () => {
+  const root = game("Painted");
+  const ctx = { port: 4830, play: 4831 };
+  const d = new Games().add(root);
+  const g = json(await handle(ctx, req("GET", `/api/game?id=${d.id}`)));
+  const file = "art/hero.sprite";
+  const real = path.join(root, file);
+  const pal = parsePalette(fs.readFileSync(path.join(root, "art/palette.txt"), "utf8"));
+  const text = fs.readFileSync(real, "utf8");
+  const sheet = parseSprite(text, pal);
+  const name = sheet.order[0];
+  const was = [...sheet.frames[name].rows[0]][0];
+  const ink = pal.order.find((ch) => ch !== was && pal.colors[ch].hex);
+  fs.chmodSync(real, 0o640);
+  const others = () => JSON.stringify(fs.readdirSync(root, { recursive: true }).filter((f) => f !== file && fs.statSync(path.join(root, f)).isFile()).map((f) => [f, fs.readFileSync(path.join(root, f), "hex")]));
+  const rest = others();
+
+  const r = await handle(ctx, req("POST", `/api/paint?id=${d.id}`, { file, frame: name, pixels: [[0, 0, ink]] }));
+  assert.equal(r.status, 200, r.body.toString());
+  const done = json(r);
+  assert.deepEqual(done.changed, [[0, 0, was, ink]]);
+  assert.equal(fs.readFileSync(real, "utf8"), done.text);
+  assert.equal([...parseSprite(done.text, pal).frames[name].rows[0]][0], ink);
+  assert.equal(fs.statSync(real).mode & 0o777, 0o640);
+  assert.equal(others(), rest);
+  assert.deepEqual(fs.readdirSync(path.join(root, "art")).filter((f) => f.startsWith(".")), []);
+  // The game as it is now comes back with it: the sheet's board and the scenes are drawn again, the numbers and the notes are not.
+  const rev = (x, id) => x.boards.find((b) => b.id === id).rev;
+  assert.equal(done.game.rev, json(await handle(ctx, req("GET", `/api/game?id=${d.id}`))).rev);
+  for (const id of [`art:${file}`, "play:1-1", "level:1-1"]) assert.notEqual(rev(done.game, id), rev(g, id), id);
+  for (const id of ["palette", "tuning", "doc:GAME.md"]) assert.equal(rev(done.game, id), rev(g, id), id);
+  assert.equal(done.game.tune, g.tune);
+  // Painted back: the file as it was.
+  assert.equal(json(await handle(ctx, req("POST", `/api/paint?id=${d.id}`, { file, frame: name, pixels: [[0, 0, was]] }))).text, text);
+  assert.equal(fs.readFileSync(real, "utf8"), text);
+
+  // Only a sheet that game.json lists as art, only its pixels, only colours of the palette.
+  for (const body of [
+    { file: "art/palette.txt", frame: name, pixels: [[0, 0, ink]] },
+    { file: "levels/1-1.txt", frame: name, pixels: [[0, 0, ink]] },
+    { file: "src/rules.js", frame: name, pixels: [[0, 0, ink]] },
+    { file: "art/other.sprite", frame: name, pixels: [[0, 0, ink]] },
+    { file: "../hero.sprite", frame: name, pixels: [[0, 0, ink]] },
+    { file, frame: "nobody", pixels: [[0, 0, ink]] },
+    { file, frame: name, pixels: [[999, 0, ink]] },
+    { file, frame: name, pixels: [[0, 0, "frame x"]] },
+    { file, frame: name, pixels: "x" },
+    { file, frame: name },
+    { frame: name, pixels: [[0, 0, ink]] },
+  ])
+    assert.equal((await handle(ctx, req("POST", `/api/paint?id=${d.id}`, body))).status, 400, JSON.stringify(body));
+  assert.equal((await handle(ctx, req("POST", "/api/paint?id=0000000000000000", { file, frame: name, pixels: [[0, 0, ink]] }))).status, 404);
+  assert.equal((await handle(ctx, req("POST", `/api/paint?id=${d.id}`, { file, frame: name, pixels: [[0, 0, ink]] }, { origin: "http://127.0.0.1:4831" }))).status, 403);
+  assert.equal(fs.readFileSync(real, "utf8"), text);
+  assert.equal(others(), rest);
+  // A sheet with a problem is mended in its file first.
+  edit(real, (s) => s.replace(/\n(frame \S+)\n/, "\n$1\nnot a row\n"));
+  const broken = fs.readFileSync(real, "utf8");
+  const no = await handle(ctx, req("POST", `/api/paint?id=${d.id}`, { file, frame: name, pixels: [[0, 0, ink]] }));
+  assert.equal(no.status, 400);
+  assert.match(json(no).detail, /has problems/);
+  assert.equal(fs.readFileSync(real, "utf8"), broken);
+  // A sheet that is a link out of the folder is not the game's.
+  const outside = path.join(tmp("out"), "hero.sprite");
+  fs.writeFileSync(outside, text);
+  fs.rmSync(real);
+  fs.symlinkSync(outside, real);
+  assert.throws(() => paintArt(root, file, name, [[0, 0, ink]]), /no file/);
+  assert.equal(fs.readFileSync(outside, "utf8"), text);
 });
 
 test("the page's calls are the page's only; a game's code is served from a port that has none", async () => {

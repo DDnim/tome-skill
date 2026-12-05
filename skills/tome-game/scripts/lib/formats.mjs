@@ -134,10 +134,75 @@ export function swapped(sheet, palette, swap) {
   return out;
 }
 
+/** What a line of a sheet's file is, as `parseSprite` takes it (a sheet without problems). */
+const spriteLine = (line) =>
+  !line.trim() ? "blank" : /^size\s+\d+\s+\d+$/.test(line) ? "size" : /^frame\s+\S+(?:\s+from\s+\S+)?$/.test(line) ? "frame" : /^@\d+$/.test(line) ? "at" : /^anim\s+\S+\s+\d+(?:\.\d+)?\s+.+$/.test(line) ? "anim" : /^swap\s+\S+\s+.+$/.test(line) ? "swap" : "row";
+
+/**
+ * A sheet's text with pixels of one frame painted: `pixels` is [[x, y, character], …], each
+ * character a colour of the palette. Only that frame's rows are written again; the rest of
+ * the file stays as it is. A frame `from` another keeps the rows that differ from it and no
+ * others: a row painted back to what its base has is the base's again.
+ * → {text, changed: [[x, y, before, after], …]} (nothing changed: the same text).
+ * Throws an Error that says why it can not: the sheet has problems, there is no such frame,
+ * a pixel is outside it, a character is not a colour.
+ */
+export function paintSprite(text, palette, frame, pixels) {
+  if (!palette) throw new Error("a sheet is painted with the colours of a palette, and the game names none");
+  const sheet = parseSprite(text, palette);
+  if (sheet.problems.length) throw new Error(`the sheet has problems (line ${sheet.problems[0].line}: ${sheet.problems[0].problem}): mend its file first`);
+  const f = typeof frame === "string" && Object.hasOwn(sheet.frames, frame) ? sheet.frames[frame] : null;
+  if (!f) throw new Error(`the sheet has no frame ${JSON.stringify(frame)}`);
+  const { w, h } = sheet;
+  if (!Array.isArray(pixels) || pixels.length > w * h * 4) throw new Error("pixels: [[x, y, character], …]");
+  const rows = f.rows.map((r) => [...r]);
+  const was = new Map();
+  for (const p of pixels) {
+    const [x, y, ch] = Array.isArray(p) ? p : [];
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= w || y >= h) throw new Error(`a pixel is outside the frame (${w} × ${h})`);
+    if (typeof ch !== "string" || !Object.hasOwn(palette.colors, ch)) throw new Error(`${JSON.stringify(ch)} is not a colour of the palette`);
+    if (!was.has(y * w + x)) was.set(y * w + x, rows[y][x]);
+    rows[y][x] = ch;
+  }
+  const changed = [];
+  for (const [at, before] of was) {
+    const [x, y] = [at % w, Math.floor(at / w)];
+    if (rows[y][x] !== before) changed.push([x, y, before, rows[y][x]]);
+  }
+  if (changed.length === 0) return { text: String(text), changed };
+  const next = rows.map((r) => r.join(""));
+  const body = [];
+  if (!f.from) body.push(...next);
+  else {
+    const base = sheet.frames[f.from].rows;
+    next.forEach((row, y) => {
+      if (row === base[y]) return;
+      if (y === 0 || next[y - 1] === base[y - 1]) body.push(`@${y}`);
+      body.push(row);
+    });
+  }
+  // The frame's lines: from its `frame` line to the next one. Its rows and `@` lines go, and
+  // the new ones come right under `frame`; what else is there (a blank line, an `anim`) stays.
+  const lines = String(text).split("\n");
+  const eol = lines.length > 1 && lines[0].endsWith("\r") ? "\r" : "";
+  const start = f.line - 1;
+  let end = start + 1;
+  while (end < lines.length && spriteLine(lines[end].replace(/\s+$/, "")) !== "frame") end++;
+  const kept = lines.slice(start + 1, end).filter((l) => !["at", "row"].includes(spriteLine(l.replace(/\s+$/, ""))));
+  const out = [...lines.slice(0, start + 1), ...body.map((l) => l + eol), ...kept, ...lines.slice(end)];
+  // A file whose last line has no line end keeps none.
+  if (eol && !lines.at(-1).endsWith("\r")) out[out.length - 1] = out.at(-1).replace(/\r$/, "");
+  if (!lines[start].endsWith(eol)) out[start] += eol;
+  const done = out.join("\n");
+  const check = parseSprite(done, palette);
+  if (check.problems.length || !check.frames[frame] || check.frames[frame].rows.some((r, y) => r !== next[y])) throw new Error("the sheet could not be written again as it is laid out: change it in its file");
+  return { text: done, changed };
+}
+
 /**
  * `levels/<name>.txt`:
  *
- *   title 1-1 Night wood        any `<word> <value>` lines first (the game reads what it wants)
+ *   title 1-1 Night wood       any `<word> <value>` lines first (the game reads what it wants)
  *   legend
  *     # moss   solid   mossy ground        `<char> <sprite> <kind> <note…>`
  *     b beetle enemy   walks to and fro

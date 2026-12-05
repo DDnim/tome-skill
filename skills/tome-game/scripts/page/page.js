@@ -4,8 +4,9 @@
 // frame of the second port: the game's code runs there and can not reach this page or its
 // calls; the two talk by messages. The page follows the game's files (a board whose files an
 // agent rewrote is drawn again, marked, and a run goes on from the same keys), writes the
-// tuning file when a slider moves, and takes comments on what a board shows: a thing, a
-// tile, some pixels, a number, a line. An agent that waits for them answers in the thread.
+// tuning file when a slider moves and a sheet of art when the person paints on its board,
+// and takes comments on what a board shows: a thing, a tile, some pixels, a number, a line.
+// An agent that waits for them answers in the thread.
 
 // ---- words ----
 
@@ -188,6 +189,7 @@ const api = {
   comments: (id) => call("/api/comments?" + q({ id })),
   comment: (id, body) => call("/api/comments?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
   tuning: (id, values) => call("/api/tuning?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ values }) }),
+  paint: (id, body) => call("/api/paint?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
   replay: (id, thread) => call("/api/replay?" + q({ id, thread })),
 };
 
@@ -670,6 +672,27 @@ async function showGame(id) {
     tune.busy = false;
   }
 
+  // -- the art: a brush on a sheet's board writes that sheet's file --
+
+  /** The strokes on their way to the file, one after another: how many, and whose board. */
+  const brush = { chain: Promise.resolve(), busy: 0, board: null };
+  function paint(frame, bid, m) {
+    const file = boardOf(bid).file;
+    brush.busy++;
+    brush.board = bid;
+    brush.chain = brush.chain.then(async () => {
+      try {
+        const done = await api.paint(id, { file, frame: m.frame, pixels: m.pixels });
+        adopt(done.game, bid);
+        tell(frame, { type: "painted", seq: m.seq, text: done.text });
+      } catch (e) {
+        tell(frame, { type: "painted", seq: m.seq, failed: String(e?.message ?? e) });
+      } finally {
+        brush.busy--;
+      }
+    });
+  }
+
   addEventListener("message", (e) => {
     const m = e.data;
     if (!m || m.tome !== 1 || e.origin !== playOrigin()) return;
@@ -706,7 +729,8 @@ async function showGame(id) {
       tellAll({ type: "tuning", values: { ...state.game.tuning } }, e.source);
       tune.waiting = { ...(tune.waiting ?? {}), ...values };
       writeTuning();
-    } else if (m.type === "key" && typeof m.key === "string") key({ key: m.key, preventDefault() {}, target: document.body });
+    } else if (m.type === "paint" && alone && boardOf(bid).kind === "art" && typeof m.frame === "string" && Array.isArray(m.pixels)) paint(frame, bid, m);
+    else if (m.type === "key" && typeof m.key === "string") key({ key: m.key, preventDefault() {}, target: document.body });
   });
 
   // -- the panel --
@@ -1038,6 +1062,44 @@ async function showGame(id) {
     }
   }
 
+  /**
+   * Takes the game as its files are now. A board whose files changed is drawn again and marked;
+   * numbers something else wrote into the tuning file go to the boards as they are. What the
+   * person painted on a board here (`painted`: that board) is their own hand: nothing is
+   * marked, and that board keeps its frame, which shows the stroke already.
+   */
+  function adopt(r, painted = null) {
+    if (r.rev === state.game.rev) return;
+    const before = new Map(state.game.boards.map((b) => [b.id, b]));
+    const hadBoards = state.game.boards.length > 0;
+    const tuned = r.tune !== state.game.tune;
+    const mine = tune.own.has(r.tune) || tune.busy || tune.waiting !== null;
+    const held = state.game.tuning;
+    state.game = r;
+    if (tuned && mine) state.game.tuning = { ...r.tuning, ...held };
+    if (!painted) {
+      for (const b of r.boards) {
+        const old = before.get(b.id);
+        if (!old || old.rev !== b.rev) state.changed.add(b.id);
+      }
+    }
+    for (const bid of [...state.changed]) if (!boardOf(bid)) state.changed.delete(bid);
+    if (state.draft && !boardOf(state.draft.anchor.board)) dropDraft();
+    const alone = painted && state.focus === painted && boardOf(painted)?.exists ? page.querySelector(".focus-fill") : null;
+    if (alone) alone.dataset.src = frameSrc(boardOf(painted), "focus");
+    // While the person paints, the canvas under the board is not seen: its boards are drawn again when they go back to it.
+    if (!alone) renderWorld();
+    renderBar();
+    renderPanel();
+    if (!hadBoards && r.boards.length) fit();
+    if (state.focus) renderFocus();
+    // Numbers this page did not write (an agent's, an editor's): the boards take them, and they are no move of the person's.
+    if (tuned && !mine) {
+      state.moved = {};
+      tellAll({ type: "tuning", values: { ...r.tuning }, from: "file" });
+    }
+  }
+
   renderBar();
   renderWorld();
   renderPanel();
@@ -1059,30 +1121,7 @@ async function showGame(id) {
         root.innerHTML = `<div class="center"><div>${esc(t("This game was removed."))}</div><a href="/">${esc(t("All games"))}</a></div>`;
         return;
       }
-      if (r.rev === state.game.rev) continue;
-      const before = new Map(state.game.boards.map((b) => [b.id, b]));
-      const hadBoards = state.game.boards.length > 0;
-      const tuned = r.tune !== state.game.tune;
-      const mine = tune.own.has(r.tune) || tune.busy || tune.waiting !== null;
-      const held = state.game.tuning;
-      state.game = r;
-      if (tuned && mine) state.game.tuning = { ...r.tuning, ...held };
-      for (const b of r.boards) {
-        const old = before.get(b.id);
-        if (!old || old.rev !== b.rev) state.changed.add(b.id);
-      }
-      for (const bid of [...state.changed]) if (!boardOf(bid)) state.changed.delete(bid);
-      if (state.draft && !boardOf(state.draft.anchor.board)) dropDraft();
-      renderWorld();
-      renderBar();
-      renderPanel();
-      if (!hadBoards && r.boards.length) fit();
-      if (state.focus) renderFocus();
-      // Numbers this page did not write (an agent's, an editor's): the boards take them, and they are no move of the person's.
-      if (tuned && !mine) {
-        state.moved = {};
-        tellAll({ type: "tuning", values: { ...r.tuning }, from: "file" });
-      }
+      adopt(r, brush.busy ? brush.board : null);
     } catch {
       await sleep(2000);
     }
