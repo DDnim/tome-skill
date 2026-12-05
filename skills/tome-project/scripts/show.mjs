@@ -23,7 +23,12 @@ const REF = `number title state repository { nameWithOwner }`;
 const SAID = `author { login __typename } createdAt body url`;
 const PROJECTS = `projects: projectItems(first: 10) { nodes { id isArchived project { id title number url } ${VALUES} } }`;
 
-export const DETAIL_QUERY = `query ItemDetail($owner: String!, $name: String!, $number: Int!) {
+/**
+ * One item whole. The Projects it is in only when a GitHub Project is open:
+ * GitHub turns down the whole query, for a login without the project scope
+ * (gh's default), when it names a Project's object.
+ */
+export const detailQuery = (withProjects) => `query ItemDetail($owner: String!, $name: String!, $number: Int!) {
   rateLimit { cost remaining limit resetAt }
   repository(owner: $owner, name: $name) {
     item: issueOrPullRequest(number: $number) { __typename
@@ -34,7 +39,7 @@ export const DETAIL_QUERY = `query ItemDetail($owner: String!, $name: String!, $
         blockers: blockedBy(first: 20) { nodes { ${REF} } }
         blocks: blocking(first: 20) { nodes { ${REF} } }
         prs: closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { ${REF} url } }
-        ${PROJECTS}
+        ${withProjects ? PROJECTS : ""}
       }
       ... on PullRequest { ...PrFacts body mergeStateStatus
         thread: comments(last: 20) { totalCount nodes { ${SAID} } }
@@ -45,13 +50,14 @@ export const DETAIL_QUERY = `query ItemDetail($owner: String!, $name: String!, $
           ... on CheckRun { name status conclusion detailsUrl databaseId title summary startedAt completedAt checkSuite { app { slug } workflowRun { databaseId workflow { name } } } }
           ... on StatusContext { context state description targetUrl } } } } } } }
         issues: closingIssuesReferences(first: 10) { nodes { ${REF} } }
-        ${PROJECTS}
+        ${withProjects ? PROJECTS : ""}
       }
     }
   }
 }
 ${ISSUE_FACTS}
 ${PR_FACTS}`;
+const DETAIL = { plain: detailQuery(false), project: detailQuery(true) };
 
 export const DRAFT_QUERY = `query DraftDetail($id: ID!) {
   node(id: $id) { ... on ProjectV2Item { id isArchived project { id title number url } ${VALUES}
@@ -103,7 +109,8 @@ export function logTail(text, lines = LOG_LINES) {
 /**
  * One item as the page and `show` give it: the facts the lists have, and
  * (`detail`) the rest. `item`: the snapshot's (key, repo, number, kind).
- * `projectId`: the opened GitHub Project's, whose field values are shown.
+ * `projectId`: the opened GitHub Project's, whose field values are shown,
+ * with the Projects the item is in; none (repos): no Project is asked about.
  */
 export async function detail(item, { projectId = null } = {}) {
   if (item.kind === "draft") {
@@ -114,7 +121,7 @@ export async function detail(item, { projectId = null } = {}) {
   }
   if (!item.repo || !item.number) throw new Fail("Invalid", "not an item");
   const [owner, name] = item.repo.split("/");
-  const d = await graphql(DETAIL_QUERY, { owner, name, number: item.number });
+  const d = await graphql(projectId ? DETAIL.project : DETAIL.plain, { owner, name, number: item.number });
   const n = d.repository?.item;
   if (!n) throw new GhError("notfound", `${item.key} is not on GitHub (any more), or gh's login may not see it`);
   const isPr = n.__typename === "PullRequest";
@@ -124,7 +131,7 @@ export async function detail(item, { projectId = null } = {}) {
     ...facts,
     ...(item.inProject !== undefined ? { inProject: item.inProject } : {}),
     ...(pi ? { fields: fieldsOf(pi.fieldValues), archived: pi.isArchived === true, projectItem: pi.id } : item.fields ? { fields: item.fields } : {}),
-    projects: (n.projects?.nodes ?? []).map((p) => ({ title: p.project?.title, number: p.project?.number, url: p.project?.url })),
+    ...(projectId ? { projects: (n.projects?.nodes ?? []).map((p) => ({ title: p.project?.title, number: p.project?.number, url: p.project?.url })) } : {}),
   };
   const det = { note: DATA_NOTE, body: n.body ?? "", comments: (n.thread?.nodes ?? []).map(said), commentsTotal: n.thread?.totalCount ?? 0 };
   if (!isPr) {

@@ -50,15 +50,23 @@ const VALUES = `fieldValues(first: 30) { nodes { __typename
   ... on ProjectV2ItemFieldNumberValue { number ${FIELD} }
   ... on ProjectV2ItemFieldDateValue { date ${FIELD} } } }`;
 const PROJECT_ITEMS = `projectItems(first: 20, includeArchived: true) { nodes { id isArchived project { id } ${VALUES} } }`;
-const COMMON = `id number title state labels(first: 100) { nodes { id name } } assignees(first: 30) { nodes { id login } } milestone { id title } ${PROJECT_ITEMS}`;
-export const ITEM_NOW = `query ItemNow($owner: String!, $name: String!, $number: Int!) {
+/**
+ * An item as it is now. Its Project items only when a GitHub Project is
+ * open: GitHub turns down the whole query, for a login without the project
+ * scope (gh's default), when it names a Project's object.
+ */
+export function itemNowQuery(withProject) {
+  const common = `id number title state labels(first: 100) { nodes { id name } } assignees(first: 30) { nodes { id login } } milestone { id title }${withProject ? ` ${PROJECT_ITEMS}` : ""}`;
+  return `query ItemNow($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     item: issueOrPullRequest(number: $number) { __typename
-      ... on Issue { ${COMMON} stateReason(enableDuplicate: true) issueType { id name } parent { id number repository { nameWithOwner } } blockedBy(first: 50) { nodes { id number repository { nameWithOwner } } } }
-      ... on PullRequest { ${COMMON} }
+      ... on Issue { ${common} stateReason(enableDuplicate: true) issueType { id name } parent { id number repository { nameWithOwner } } blockedBy(first: 50) { nodes { id number repository { nameWithOwner } } } }
+      ... on PullRequest { ${common} }
     }
   }
 }`;
+}
+const ITEM_NOW = { plain: itemNowQuery(false), project: itemNowQuery(true) };
 export const DRAFT_NOW = `query DraftNow($id: ID!) { node(id: $id) { ... on ProjectV2Item { id isArchived project { id } ${VALUES} content { ... on DraftIssue { id title } } } } }`;
 export const REPO_IDS = `query RepoIds($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id labels(first: 100) { nodes { id name } } milestones(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { id title number state } } issueTypes(first: 30) { nodes { id name isEnabled } } } }`;
 export const USER_ID = `query UserId($login: String!) { user(login: $login) { id login } }`;
@@ -117,7 +125,7 @@ async function readNow(c, item) {
     return { kind: "draft", id: d.node.content?.id ?? null, state: "open", projectItem: { id: d.node.id, archived: d.node.isArchived === true, values: valuesOf(d.node) } };
   }
   const [owner, name] = item.repo.split("/");
-  const d = await graphql(ITEM_NOW, { owner, name, number: item.number });
+  const d = await graphql(c.snap.project ? ITEM_NOW.project : ITEM_NOW.plain, { owner, name, number: item.number });
   const n = d.repository?.item;
   if (!n) throw new GhError("notfound", `${item.key} is not on GitHub (any more), or gh's login may not see it`);
   const pi = c.snap.project ? (n.projectItems?.nodes ?? []).find((p) => p.project?.id === c.snap.project.id) : null;
@@ -163,7 +171,7 @@ async function idOf(c, key) {
   if (item?.id) return item.id;
   const [repo, number] = key.split("#");
   const [owner, name] = repo.split("/");
-  const d = await graphql(ITEM_NOW, { owner, name, number: Number(number) });
+  const d = await graphql(ITEM_NOW.plain, { owner, name, number: Number(number) });
   if (!d.repository?.item) throw new GhError("notfound", `${key} is not on GitHub`);
   return d.repository.item.id;
 }
@@ -453,42 +461,92 @@ function sorted(v) {
 // A new GitHub Project has two workflows on: "Item closed" moves a closed
 // issue's card to Done (a few seconds later), and "Auto-close issue" closes
 // an issue whose Status is set to Done (within a second). Neither runs the
-// other way, so an undo puts their step back too: what the Status was when
-// an issue was closed or reopened, and whether the issue was open when its
-// Status was set.
+// other way, and either may be off. So a change of one half (the issue's
+// being open, or its Status) keeps what the other half should be when no
+// workflow acts (`watch`). When the Project is read again a few seconds
+// later (the settle read after apply and undo), a different value there is
+// what a workflow did, and noteWorkflows keeps it on the change
+// (`workflow`: from, to). Undo puts that step back too, only then, and only
+// while the value is still the one the Project set. No read again, no
+// record: then undo puts back only what was sent.
 
-/** What the Project's workflows may change after this change, as it was before it: kept with the change. */
-function workflowWitness(c, n, kind, op) {
+const HALVES = ["status", "state"];
+
+/** What the other half should be after this change when no workflow acts: the Status after a close or reopen, the issue's state after its Status is set. Null: nothing to watch. */
+function watchOf(c, n, kind, op) {
   const status = c.snap.project?.status;
-  if (!status || !n.projectItem || n.kind === "draft") return {};
-  if (kind === "close" || kind === "reopen") return { status: n.projectItem.values?.[status]?.value ?? null };
-  if (kind === "field" && op.field === status) return { itemState: n.state };
-  return {};
+  if (!status || !n.projectItem || n.kind === "draft") return null;
+  if (kind === "close" || kind === "reopen") return { half: "status", field: status, value: n.projectItem.values?.[status]?.value ?? null };
+  if (kind === "field" && op.field === status) return { half: "state", value: n.state };
+  return null;
 }
 
-/** After an undo: the Status, or the issue's being open, put back when the Project's workflows moved it. Says what it did. */
+/** Whether a change itself sets this half of its item (then a workflow's step on that half is not looked for before it). */
+const sets = (change, half, status) => (half === "status" ? change.do === "field" && change.op?.field === status : ["close", "reopen"].includes(change.do));
+const sentValue = (change, half) => (half === "status" ? change.to : change.to?.state);
+
+/**
+ * After the Project was read again a few seconds after these changes (one
+ * apply's batch, or one undo, in order): what its workflows did after each,
+ * kept on the change in the log. A change's other half is compared with
+ * what it should be: what it was, or what a later change of the batch on
+ * the same item sent to it. When two changes of the batch watch the same
+ * half of one item, only the last one can be given the step. Answers
+ * [{change, item, did}].
+ */
+export function noteWorkflows(entry, snap, ids) {
+  const status = snap.project?.status;
+  if (!status || !ids?.length) return [];
+  const log = new Changes(entry.id);
+  const v = log.load();
+  const batch = ids.map((id) => v.list.find((x) => x.id === id)).filter(Boolean);
+  const noted = [];
+  batch.forEach((change, i) => {
+    const w = change.watch;
+    if (!w || !HALVES.includes(w.half) || change.workflow || change.undone) return;
+    const item = snap.items[change.item];
+    if (!item || item.inProject !== true) return;
+    const later = batch.slice(i + 1).filter((x) => x.item === change.item);
+    if (later.some((x) => x.watch?.half === w.half)) return;
+    const setter = later.filter((x) => sets(x, w.half, status)).at(-1);
+    const expected = setter ? sentValue(setter, w.half) : w.value;
+    const cur = w.half === "status" ? item.fields?.[w.field] ?? null : item.state;
+    if (cur === (expected ?? null)) return;
+    change.workflow = { half: w.half, ...(w.field ? { field: w.field } : {}), from: expected ?? null, to: cur, at: snap.syncedAt };
+    noted.push({ change: change.id, item: change.item, did: w.half === "status" ? `${w.field} ${expected ?? "none"} → ${cur ?? "none"}` : cur === "closed" ? "closed it" : cur === "open" ? "reopened it" : cur });
+  });
+  if (noted.length) log.save(v);
+  return noted;
+}
+
+/**
+ * After an undo: the step a Project's workflow took after the change (its
+ * `workflow`), put back while the other half is still what the workflow
+ * made it. {also: what it did, in words; after: the half as it is left}.
+ */
 async function putWorkflowBack(c, item, change) {
-  const status = c.snap.project?.status;
-  if (!status || item.kind === "draft") return [];
-  const also = [];
-  if (["close", "reopen"].includes(change.do) && "status" in change) {
+  const w = change.workflow;
+  if (!w || !HALVES.includes(w.half) || item.kind === "draft") return { also: [] };
+  const words = w.half === "status" ? `${w.field} ${w.to ?? "none"} → ${w.from ?? "none"}` : w.from === "open" ? "reopened" : "closed";
+  try {
     const n = await readNow(c, item);
-    const was = n.projectItem?.values?.[status]?.value ?? null;
-    if (n.projectItem && was !== change.status) {
-      await KINDS.field.send(c, n, was, change.status, item, { field: status });
-      if (c.snap.items[item.key]) KINDS.field.patch(c.snap.items[item.key], change.status, { field: status });
-      also.push(`${status} ${was ?? "none"} → ${change.status ?? "none"}, as it was (the Project had moved it)`);
+    if (w.half === "status") {
+      const f = c.snap.project?.fields.find((x) => x.name === w.field);
+      const cur = n.projectItem?.values?.[w.field]?.value ?? null;
+      if (!f || !n.projectItem || cur !== w.to) return { also: [] };
+      if (w.from !== null && f.type === "single" && !f.options.some((o) => o.name === w.from)) return { also: [] };
+      await KINDS.field.send(c, n, cur, w.from, item, { field: w.field });
+      if (c.snap.items[item.key]) KINDS.field.patch(c.snap.items[item.key], w.from, { field: w.field });
+      return { also: [`${words}, as it was (the Project had moved it)`], after: { half: "status", value: w.from } };
     }
+    if (n.state !== w.to || !["open", "closed"].includes(w.from) || w.from === w.to || n.state === "merged") return { also: [] };
+    await toState(c, n, { state: w.from });
+    if (c.snap.items[item.key]) Object.assign(c.snap.items[item.key], { state: w.from, reason: null, closedAt: w.from === "open" ? null : now() });
+    return { also: [`${words}, as it was (the Project had ${w.from === "open" ? "closed" : "reopened"} it)`], after: { half: "state", value: w.from } };
+  } catch (e) {
+    if (!(e instanceof GhError || e instanceof Fail)) throw e;
+    return { also: [`${words} not put back: ${e.message}`] };
   }
-  if (change.do === "field" && change.itemState === "open") {
-    const n = await readNow(c, item);
-    if (n.state === "closed") {
-      await toState(c, n, { state: "open" });
-      if (c.snap.items[item.key]) Object.assign(c.snap.items[item.key], { state: "open", reason: null, closedAt: null });
-      also.push("reopened, as it was (the Project had closed it)");
-    }
-  }
-  return also;
 }
 
 // ---- the log ----
@@ -592,7 +650,9 @@ export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) 
         continue;
       }
       const v = log.load();
-      const change = { id: `c${v.next}`, at: null, by, for: scope.for, item: r.item.key, title: r.item.title, do: r.kind, op, from, to, what: K.what(from, to, op), undone: null, ...workflowWitness(c, n, r.kind, op) };
+      const change = { id: `c${v.next}`, at: null, by, for: scope.for, item: r.item.key, title: r.item.title, do: r.kind, op, from, to, what: K.what(from, to, op), undone: null };
+      const watch = watchOf(c, n, r.kind, op);
+      if (watch) change.watch = watch;
       await K.send(c, n, from, to, r.item, op, change);
       change.at = now();
       const v2 = log.load();
@@ -616,8 +676,9 @@ export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) 
 
 /**
  * Puts a change back: reads the item again, and when it still has what was
- * sent, sends what it had before (a new change, `undoOf` the first). When it
- * has changed since: {refused: why}, and nothing is sent.
+ * sent, sends what it had before (a new change, `undoOf` the first), and the
+ * step a Project's workflow was seen taking after it (`also`). When it has
+ * changed since: {refused: why}, and nothing is sent.
  */
 export async function undo(entry, snap, id, { by = "agent" } = {}) {
   const log = new Changes(entry.id);
@@ -635,9 +696,12 @@ export async function undo(entry, snap, id, { by = "agent" } = {}) {
   }
   if (change.do === "add-to-project" && !n.projectItem) return { refused: `${shortRef(item)} is no longer in the Project`, change: id };
   await K.send(c, n, current, change.from, item, change.op, null);
-  const also = await putWorkflowBack(c, item, change);
+  const { also, after } = await putWorkflowBack(c, item, change);
+  // An undo is a change too, which a workflow may answer: what the other half should be after it (after the step put back, if any).
+  const watch = watchOf(c, n, change.do, change.op);
+  if (watch && after?.half === watch.half) watch.value = after.value;
   const v = log.load();
-  const back = { id: `c${v.next}`, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, op: change.op, from: current, to: change.from, what: `undo ${id}: ${K.what(current, change.from, change.op)}${also.length ? ` (also: ${also.join("; ")})` : ""}`, undone: null, undoOf: id, ...(also.length ? { also } : {}) };
+  const back = { id: `c${v.next}`, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, op: change.op, from: current, to: change.from, what: `undo ${id}: ${K.what(current, change.from, change.op)}${also.length ? ` (also: ${also.join("; ")})` : ""}`, undone: null, undoOf: id, ...(also.length ? { also } : {}), ...(watch ? { watch } : {}) };
   v.next += 1;
   v.list.push(back);
   const first = v.list.find((x) => x.id === id);

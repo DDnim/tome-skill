@@ -138,10 +138,12 @@ Report the findings grouped, the worst first (failing, conflicts, due), with the
   is recorded with its old value (`changes`), shows on the page's Changes panel, and `undo <id>` (or Undo on
   the page) puts it back, unless the item changed since: then it is left as it is and the answer says how it
   is now.
-- A GitHub Project's own workflows act on a change a few seconds later: closing an issue moves its card to
-  Done, setting Status to Done closes the issue, and neither goes back by itself. `undo` puts their step back
-  too (the Status when the issue was closed, the issue's being open when its Status was set) and says so in
-  `also`. In a Project, `apply` and `undo` read it again a few seconds after (`readAgain`).
+- A GitHub Project's own workflows, when they are on, act on a change a few seconds later: closing an issue
+  moves its card to Done, setting Status to Done closes the issue, and neither goes back by itself. In a
+  Project, `apply` and `undo` read it again a few seconds after (`readAgain`); what a workflow did then is kept
+  with that change and listed in `workflows`. `undo` of that change puts the workflow's step back too, while
+  it is still so, and says so in `also`. What the Project was not seen doing right after (a card moved by hand
+  later, an issue closed on purpose) is left as it is.
 - An archived repo's issues and pull requests are refused before GitHub is asked (a Project's fields of them
   still change); the page marks them read-only. A Project's archived items are kept, out of the views.
 - The answer: `done` (each with its `change` id), `refused` (with `why`), `failed` (GitHub said no), `undo`.
@@ -196,7 +198,8 @@ read again, / filter, Esc back. In English, Chinese and Japanese, by the browser
 Repos need only gh's usual login. A GitHub Project needs the `project` scope, which gh does not ask for by
 default; without it `open` and the page say so in one sentence with the command, `gh auth refresh -s
 project`. Give the person that command to run in their terminal (it opens a browser to approve); never run it
-yourself, and never change gh's login. Repos open as usual meanwhile.
+yourself, and never change gh's login. Repos open and work as usual meanwhile: with only repos open, nothing
+asks GitHub about a Project.
 
 ## What is not here
 

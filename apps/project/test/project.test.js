@@ -22,6 +22,8 @@ const LOG = path.join(tmp, "gh.log");
 process.env.TOME_PROJECT_GH = path.join(dir, "fake-gh.mjs");
 process.env.FAKE_GH_LOG = LOG;
 process.env.TOME_PROJECT_HOME = path.join(tmp, "home-0");
+// A Project is read again at once after a change (not 5 seconds later).
+process.env.TOME_PROJECT_SETTLE_MS = "0";
 
 const { parseSpec, Projects, loadSnapshot, findItem, Fail } = await import(path.join(scripts, "store.mjs"));
 const { sync, MIN_RATE, syncEvery } = await import(path.join(scripts, "sync.mjs"));
@@ -29,7 +31,7 @@ const { nowGroups, review, pick, expandGroup, lineOf, ALL_RULES } = await import
 const { apply, undo, Changes, CHAT_MAX, DIRECT } = await import(path.join(scripts, "apply.mjs"));
 const { Comments, cleanAnchor, describeThread } = await import(path.join(scripts, "comments.mjs"));
 const { detail, logTail, DATA_NOTE } = await import(path.join(scripts, "show.mjs"));
-const { handle, summary, tick } = await import(path.join(scripts, "project.mjs"));
+const { handle, settle, summary, tick } = await import(path.join(scripts, "project.mjs"));
 const { SCOPE_FIX } = await import(path.join(scripts, "gh.mjs"));
 
 const REPOS = ["octo-org/app", "octo-org/web"];
@@ -583,36 +585,145 @@ test("a Project's field values, archiving and adding are sent, recorded and undo
   assert.match(bad.refused[3].why, /does not apply to a draft/);
 });
 
-test("undo in a Project puts back what its own workflows moved: the Status of a closed issue, an issue closed by Done", async () => {
+const PROJECT = "org:octo-org:7";
+const cardOf = (w, n) => w.projects[PROJECT].items.find((x) => x.content?.number === n);
+const changeOf = (entry, id) => new Changes(entry.id).load().list.find((c) => c.id === id);
+
+test("undo in a Project puts back what its own workflows did after the change, seen when it was read again: the Status of a closed issue, an issue closed by Done", async () => {
   const gh = setup((w) => (w.scopes = ["repo", "project"]));
-  const { entry, snap } = await openProject();
+  const { entry, projects, snap } = await openProject();
   const r = await apply(entry, snap(), new Comments(), {
     for: "chat",
     ops: [
+      { do: "label", item: "#52", add: ["docs"] },
       { do: "close", item: "#62", reason: "not-planned" },
       { do: "field", item: "#61", field: "Status", to: "Done" },
     ],
   });
-  assert.equal(r.undo.length, 2);
+  assert.equal(r.undo.length, 3);
   let w = gh.get();
-  const card = (n) => w.projects["org:octo-org:7"].items.find((x) => x.content?.number === n);
-  assert.equal(card(62).values.Status, "Done", "the workflow moved the closed issue's card");
+  assert.equal(cardOf(w, 62).values.Status, "Done", "the workflow moved the closed issue's card");
   assert.equal(issueOf(w, 61).state, "CLOSED", "the workflow closed the issue set to Done");
-  const log = new Changes(entry.id).load().list;
-  assert.equal(log[0].status, "Todo", "the Status when it was closed is kept");
-  assert.equal(log[1].itemState, "open", "whether it was open when its Status was set is kept");
-  const u1 = await undo(entry, snap(), r.undo[0]);
-  assert.match(u1.also[0], /^Status Done → Todo, as it was/);
-  const u2 = await undo(entry, snap(), r.undo[1]);
-  assert.match(u2.also[0], /^reopened, as it was/);
+  const [c1, c2, c3] = r.undo;
+  assert.deepEqual(changeOf(entry, c2).watch, { half: "status", field: "Status", value: "Todo" }, "what the Status should stay when no workflow acts");
+  assert.deepEqual(changeOf(entry, c3).watch, { half: "state", value: "open" });
+  assert.equal(changeOf(entry, c2).workflow, undefined, "nothing is said of a workflow before the Project is read again");
+  // The read a few seconds later: what each workflow did is kept on the change that it answered.
+  const s = await settle(entry, projects, r.undo);
+  assert.equal(s.readAgain, "after the Project's own workflows");
+  assert.deepEqual(s.workflows, [
+    { change: c2, item: K(62), did: "Status Todo → Done" },
+    { change: c3, item: K(61), did: "closed it" },
+  ]);
+  assert.equal(changeOf(entry, c1).workflow, undefined);
+  assert.deepEqual([changeOf(entry, c2).workflow.from, changeOf(entry, c2).workflow.to], ["Todo", "Done"]);
+  assert.deepEqual([changeOf(entry, c3).workflow.half, changeOf(entry, c3).workflow.from, changeOf(entry, c3).workflow.to], ["state", "open", "closed"]);
+  const u2 = await undo(entry, snap(), c2);
+  assert.deepEqual(u2.also, ["Status Done → Todo, as it was (the Project had moved it)"]);
+  const u3 = await undo(entry, snap(), c3);
+  assert.deepEqual(u3.also, ["reopened, as it was (the Project had closed it)"]);
   w = gh.get();
   assert.equal(issueOf(w, 62).state, "OPEN");
   assert.equal(issueOf(w, 62).stateReason, "REOPENED");
-  assert.equal(card(62).values.Status, "Todo");
-  assert.equal(card(61).values.Status, "Ready");
+  assert.equal(cardOf(w, 62).values.Status, "Todo");
+  assert.equal(cardOf(w, 61).values.Status, "Ready");
   assert.equal(issueOf(w, 61).state, "OPEN");
   assert.equal(snap().items[K(62)].fields.Status, "Todo");
-  assert.match(new Changes(entry.id).load().list.at(-1).what, /also: reopened/);
+  assert.match(changeOf(entry, u3.change).what, /also: reopened/);
+  // An undo is a change too: it watches what it left (the Status it put back), and the read after it finds nothing more.
+  assert.deepEqual(changeOf(entry, u2.change).watch, { half: "status", field: "Status", value: "Todo" });
+  assert.deepEqual(changeOf(entry, u3.change).watch, { half: "state", value: "open" });
+  for (const u of [u2, u3]) assert.equal((await settle(entry, projects, [u.change])).workflows, undefined);
+});
+
+test("undo leaves the other half alone when no workflow was seen: workflows off and changed by hand later, or never read again", async () => {
+  // (a) Workflows off: closing leaves the card; the person moves it to Done by hand later; undo reopens and leaves the card.
+  // (b) Workflows off: Status set, the issue stays open; someone closes it on purpose later; undo puts the Status back and leaves it closed.
+  const gh = setup((w) => {
+    w.scopes = ["repo", "project"];
+    w.projects[PROJECT].workflows = { itemClosed: false, autoClose: false };
+  });
+  const { entry, projects, snap } = await openProject();
+  const r = await apply(entry, snap(), new Comments(), {
+    for: "chat",
+    ops: [
+      { do: "close", item: "#62" },
+      { do: "field", item: "#61", field: "Status", to: "Done" },
+    ],
+  });
+  let w = gh.get();
+  assert.equal(cardOf(w, 62).values.Status, "Todo", "no workflow: the card stays");
+  assert.equal(issueOf(w, 61).state, "OPEN", "no workflow: the issue stays open");
+  const s = await settle(entry, projects, r.undo);
+  assert.equal(s.workflows, undefined, "nothing was done by the Project");
+  for (const id of r.undo) assert.equal(changeOf(entry, id).workflow, undefined);
+  gh.change((x) => {
+    cardOf(x, 62).values.Status = "Done";
+    Object.assign(issueOf(x, 61), { state: "CLOSED", stateReason: "COMPLETED", closedAt: new Date().toISOString() });
+  });
+  await sync(entry, { projects });
+  const since = recorder();
+  const a = await undo(entry, snap(), r.undo[0]);
+  assert.ok(a.undone);
+  assert.equal(a.also, undefined);
+  const b = await undo(entry, snap(), r.undo[1]);
+  assert.ok(b.undone);
+  assert.equal(b.also, undefined);
+  assert.deepEqual(mutations(since()).map((c) => c.field), ["reopenIssue", "updateProjectV2ItemFieldValue"], "only what was sent is put back");
+  w = gh.get();
+  assert.equal(issueOf(w, 62).state, "OPEN");
+  assert.equal(cardOf(w, 62).values.Status, "Done", "the card the person moved stays where they put it");
+  assert.equal(cardOf(w, 61).values.Status, "Ready");
+  assert.equal(issueOf(w, 61).state, "CLOSED", "the issue closed on purpose stays closed");
+  // Workflows on, but the Project was never read again after the change (the process ended): no record, nothing extra.
+  const gh2 = setup((x) => (x.scopes = ["repo", "project"]));
+  const two = await openProject();
+  const r2 = await apply(two.entry, two.snap(), new Comments(), { for: "chat", ops: [{ do: "close", item: "#62" }] });
+  assert.equal(cardOf(gh2.get(), 62).values.Status, "Done");
+  const u = await undo(two.entry, two.snap(), r2.undo[0]);
+  assert.equal(u.also, undefined);
+  assert.equal(cardOf(gh2.get(), 62).values.Status, "Done");
+  assert.equal(issueOf(gh2.get(), 62).state, "OPEN");
+});
+
+test("in one batch the Project's step goes to the change that it answered, not to one whose own later change covers it", async () => {
+  const gh = setup((w) => (w.scopes = ["repo", "project"]));
+  const { entry, projects, snap } = await openProject();
+  // Closed, then given a Status of the person's choosing: the Status is theirs, nothing to put back on undo of the close.
+  const r = await apply(entry, snap(), new Comments(), {
+    for: "chat",
+    ops: [
+      { do: "close", item: "#62", reason: "not-planned" },
+      { do: "field", item: "#62", field: "Status", to: "Ready" },
+      { do: "field", item: "#61", field: "Status", to: "Done" },
+      { do: "close", item: "#61" },
+    ],
+  });
+  assert.deepEqual(r.done.map((d) => Boolean(d.unchanged)), [false, false, false, true], "#61 was closed by its Status already");
+  const s = await settle(entry, projects, r.undo);
+  assert.deepEqual(s.workflows, [{ change: r.undo[2], item: K(61), did: "closed it" }]);
+  assert.equal(cardOf(gh.get(), 62).values.Status, "Ready");
+  const u = await undo(entry, snap(), r.undo[0]);
+  assert.equal(u.also, undefined);
+  assert.equal(cardOf(gh.get(), 62).values.Status, "Ready", "the Status set after the close stays");
+});
+
+test("the command's apply reads the Project again before it ends, and keeps what its workflows did; its undo puts that back", async () => {
+  const gh = setup((w) => (w.scopes = ["repo", "project"]));
+  const { entry } = await openProject();
+  const env = { ...process.env, TOME_PROJECT_SETTLE_MS: "0" };
+  const cli = (args, input) => spawnSync(process.execPath, [path.join(scripts, "project.mjs"), ...args], { env, input, encoding: "utf8" });
+  const a = cli(["apply", entry.id, "-"], JSON.stringify({ for: "chat", ops: [{ do: "close", item: "#62" }] }));
+  assert.equal(a.status, 0, a.stderr);
+  const out = JSON.parse(a.stdout);
+  assert.equal(out.readAgain, "after the Project's own workflows");
+  assert.deepEqual(out.workflows, [{ change: out.undo[0], item: K(62), did: "Status Todo → Done" }]);
+  assert.equal(changeOf(entry, out.undo[0]).workflow.to, "Done", "kept in the change log by the command's own process");
+  const u = cli(["undo", entry.id, out.undo[0]]);
+  assert.equal(u.status, 0, u.stderr);
+  assert.deepEqual(JSON.parse(u.stdout).also, ["Status Done → Todo, as it was (the Project had moved it)"]);
+  assert.equal(cardOf(gh.get(), 62).values.Status, "Todo");
+  assert.equal(issueOf(gh.get(), 62).state, "OPEN");
 });
 
 test("an archived repo's issues and pull requests are not changed from here, and say so", async () => {
@@ -710,6 +821,56 @@ test("the server answers for opened projects only, serves only its page, and tak
   const u = json(await handle(ctx, req("POST", `/api/undo?id=${entry.id}`, { change: r.undo[0] })));
   assert.ok(u.undone);
   assert.equal(new Changes(entry.id).load().list.at(-1).by, "page");
+});
+
+test("without the project scope (gh's default login), repos work fully: show, the page's item, apply and undo never ask about a Project", async () => {
+  const gh = setup();
+  assert.deepEqual(gh.get().scopes, ["repo"]);
+  const { entry, snap } = await openRepos();
+  const since = recorder();
+  const pr = await detail(snap().items[K(65)]);
+  assert.equal(pr.detail.checks[0].state, "failure");
+  assert.equal(pr.projects, undefined, "no Project is asked about");
+  const cli = (args, input) => spawnSync(process.execPath, [path.join(scripts, "project.mjs"), ...args], { env: process.env, input, encoding: "utf8" });
+  const shown = cli(["show", entry.id, "#62"]);
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.equal(JSON.parse(shown.stdout).key, K(62));
+  const ctx = {};
+  const item = await handle(ctx, req("GET", `/api/item?id=${entry.id}&key=${encodeURIComponent(K(71))}`));
+  assert.equal(item.status, 200, item.body.toString());
+  assert.equal(json(item).detail.body, "Footnotes like [^1] show as text.");
+  const r = await apply(entry, snap(), new Comments(), { for: "chat", ops: [{ do: "label", item: "#71", add: ["bug"] }, { do: "close", item: "#70" }] });
+  assert.deepEqual([r.done.length, r.failed, r.refused], [2, [], []], JSON.stringify(r));
+  assert.deepEqual(issueOf(gh.get(), 71).labels, ["bug"]);
+  const u = json(await handle(ctx, req("POST", `/api/undo?id=${entry.id}`, { change: r.undo[0] })));
+  assert.ok(u.undone, JSON.stringify(u));
+  assert.ok((await undo(entry, snap(), r.undo[1])).undone);
+  assert.deepEqual(issueOf(gh.get(), 71).labels, []);
+  assert.equal(issueOf(gh.get(), 70).state, "OPEN");
+  const a = cli(["apply", entry.id, "-"], JSON.stringify({ for: "chat", ops: [{ do: "label", item: "#71", add: ["docs"] }] }));
+  assert.equal(a.status, 0, a.stderr);
+  const done = JSON.parse(a.stdout);
+  assert.equal(done.done[0].what, "label + docs");
+  const back = cli(["undo", entry.id, done.undo[0]]);
+  assert.equal(back.status, 0, back.stderr);
+  assert.deepEqual(issueOf(gh.get(), 71).labels, []);
+  const asked = since().filter((c) => c.graphql);
+  assert.ok(asked.length > 8);
+  assert.deepEqual(asked.filter((c) => c.project), [], "no query named a Project's object");
+});
+
+test("the page's Undo in a Project reads it again after, as the command does", async () => {
+  setup((w) => (w.scopes = ["repo", "project"]));
+  const { entry, projects, snap } = await openProject();
+  const r = await apply(entry, snap(), new Comments(), { for: "chat", ops: [{ do: "close", item: "#62" }] });
+  await settle(entry, projects, r.undo);
+  const ctx = { projects };
+  const u = json(await handle(ctx, req("POST", `/api/undo?id=${entry.id}`, { change: r.undo[0] })));
+  assert.deepEqual(u.also, ["Status Done → Todo, as it was (the Project had moved it)"]);
+  assert.equal(ctx.settling.size, 1, "the read again runs on after the answer");
+  await Promise.all([...ctx.settling]);
+  assert.equal(snap().items[K(62)].fields.Status, "Todo");
+  assert.equal(snap().items[K(62)].state, "open");
 });
 
 test("nothing but the changes that can be undone was ever sent to the fake GitHub", () => {

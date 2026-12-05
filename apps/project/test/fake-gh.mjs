@@ -9,7 +9,12 @@
 // cwdRepo, users: [login], jobLogs: {jobId: text},
 // repos: {"owner/name": {labels, milestones, issueTypes, defaultBranch,
 //   mainChecks, release, issues: [...], pulls: [...]}},
-// projects: {"user:owner:3": {id, number, title, closed, repos, fields, items}}}.
+// projects: {"org:owner:7": {id, number, title, closed, repos, fields, items,
+//   workflows: {itemClosed, autoClose}}}}.
+//
+// As GitHub does: without "project" in `scopes`, a query that names a
+// Project's object is turned down whole (errors only, no data, exit 1).
+// A Project's workflows play only when its `workflows` turn them on.
 
 import fs from "node:fs";
 
@@ -71,7 +76,6 @@ const ref = (repo, n) => {
 const said = (c) => ({ author: author(c.by), createdAt: c.at, body: c.body, url: null });
 
 function projectItemsOf(repo, number) {
-  if (!(world.scopes ?? []).includes("project")) return { nodes: [] };
   const nodes = [];
   for (const p of Object.values(world.projects ?? {})) {
     for (const it of p.items) {
@@ -253,10 +257,12 @@ const projectById = (id) => Object.values(world.projects ?? {}).find((p) => p.id
 
 const scopeError = () =>
   out(
-    { errors: [{ type: "INSUFFICIENT_SCOPES", message: "Your token has not been granted the required scopes to execute this query. The 'id' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['repo'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens." }] },
+    { errors: [{ type: "INSUFFICIENT_SCOPES", message: "Your token has not been granted the required scopes to execute this query. The 'id' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['gist', 'read:org', 'repo', 'workflow'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens." }] },
     { code: 1, err: "gh: Your token has not been granted the required scopes to execute this query." },
   );
 const needScope = () => !(world.scopes ?? []).includes("project") && scopeError();
+/** As GitHub does: without the project scope, a query that names a Project's object is turned down whole (errors only, no data). */
+const PROJECT_OBJECT = /projectItems|projectsV2|projectV2|ProjectV2/;
 function rate() {
   const r = world.rate ?? { remaining: 4900, limit: 5000, resetAt: new Date(Date.now() + 3600e3).toISOString() };
   r.remaining = Math.max(0, r.remaining - 1);
@@ -487,12 +493,16 @@ if (args[0] === "api" && args[1] === "graphql") {
   const { query: text, variables } = JSON.parse(stdin);
   const m = /^\s*(query|mutation)\s+(\w+)/.exec(text);
   const op = m?.[2] ?? "";
+  // `project`: the query names a Project's object (what needs the project scope).
+  const project = PROJECT_OBJECT.test(text);
   if (m?.[1] === "mutation") {
     const field = /\{\s*(\w+)\(input:/.exec(text)?.[1];
-    log({ graphql: "mutation", op, field, input: variables.input });
+    log({ graphql: "mutation", op, field, input: variables.input, project });
+    if (project) needScope();
     mutation(field, variables.input);
   } else {
-    log({ graphql: "query", op, variables });
+    log({ graphql: "query", op, variables, project });
+    if (project) needScope();
     query(op, variables, text);
   }
 } else if (args[0] === "api") {

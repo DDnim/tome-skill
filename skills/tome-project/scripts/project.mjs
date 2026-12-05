@@ -19,7 +19,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply, Changes, undo } from "./apply.mjs";
+import { apply, Changes, noteWorkflows, undo } from "./apply.mjs";
 import { byQueue, Comments, describeThread, threadState } from "./comments.mjs";
 import { GhError, repoOf, SCOPE_FIX, SCOPE_TEXT } from "./gh.mjs";
 import { PageServer, refuse } from "./page-server.mjs";
@@ -38,13 +38,43 @@ const MAX_BODY = 256 * 1024;
 const WRITE_HEADER = "x-tome-project";
 /** A Project's own workflows act a few seconds after a change (a closed issue's card goes to Done): read again after that. */
 const SETTLE_MS = Number(process.env.TOME_PROJECT_SETTLE_MS ?? 5000);
+/** When another sync of the Project runs at that moment (the page's own): how long to wait for it to end, to read again after it. */
+const SETTLE_BUSY_MS = 30 * 1000;
+const SETTLE_STEP_MS = 1000;
 
-/** After changes in a GitHub Project: wait for its workflows, then read it again, so the page shows what they did. */
-async function settle(entry, projects) {
+/**
+ * After changes in a GitHub Project (`ids`: one apply's batch, or one
+ * undo): wait for its workflows, read it again, so the page shows what they
+ * did, and keep on each change what a workflow did after it (noteWorkflows),
+ * for undo to put back too. It runs in the process that sent the changes:
+ * the command waits for it before it prints and ends; the page's server
+ * after an Undo. No read again (the process ended, GitHub could not be read):
+ * nothing is kept, and undo puts back only what was sent.
+ */
+export async function settle(entry, projects, ids = []) {
   if (entry.kind !== "project") return {};
   await sleep(SETTLE_MS);
-  const r = await sync(entry, { projects }).catch((e) => ({ error: { message: e.message } }));
-  return { readAgain: r.busy ? "a sync was running" : r.error ? `could not: ${r.error.message}` : r.skipped ? r.note : "after the Project's own workflows" };
+  let r;
+  for (let waited = 0; ; waited += SETTLE_STEP_MS) {
+    r = await sync(entry, { projects }).catch((e) => ({ error: { message: e.message } }));
+    if (!r.busy || waited >= SETTLE_BUSY_MS) break;
+    await sleep(SETTLE_STEP_MS);
+  }
+  const noted = r.syncedAt ? noteWorkflows(entry, loadSnapshot(entry.id), ids) : [];
+  return {
+    readAgain: r.busy ? "not: another sync kept running" : r.error ? `could not: ${r.error.message}` : r.skipped ? r.note : "after the Project's own workflows",
+    ...(noted.length ? { workflows: noted } : {}),
+  };
+}
+
+/** The page's server: a settle that runs on after the answer, kept in ctx until it ends. */
+function settleLater(ctx, entry, ids) {
+  const running = (ctx.settling ??= new Set());
+  const p = settle(entry, ctx.projects, ids)
+    .catch((e) => console.error(`tome-project: settle ${entry.id}: ${e?.message ?? e}`))
+    .finally(() => running.delete(p));
+  running.add(p);
+  return p;
 }
 const WAIT_MS = 25000;
 const TAKE_STEP_MS = 400;
@@ -214,7 +244,7 @@ export async function handle(ctx, req) {
       const b = body();
       if (!b || typeof b.change !== "string") return bad("change");
       const r = await undo(entry, loadSnapshot(entry.id), b.change, { by: "page" });
-      if (r.undone && entry.kind === "project") setTimeout(() => startSync(ctx, entry), SETTLE_MS).unref?.();
+      if (r.undone && entry.kind === "project") settleLater(ctx, entry, [r.change]);
       return json(200, r);
     }
     if (route === "GET /api/comments") {
@@ -510,7 +540,7 @@ async function main(argv) {
         e = thread ? projects.get(thread.project) : projects.find();
       }
       const r = await apply(e, loadSnapshot(e.id), comments, plan);
-      print({ project: titleOf(e), ...r, ...(r.done.some((d) => !d.unchanged) ? await settle(e, projects) : {}) });
+      print({ project: titleOf(e), ...r, ...(r.undo.length ? await settle(e, projects, r.undo) : {}) });
       process.exit(r.failed.length ? 1 : 0);
     }
     if (command === "changes") {
@@ -522,7 +552,7 @@ async function main(argv) {
       const e = chosen(1);
       if (!words.length) fail("undo needs a change's id (changes lists them)");
       const r = await undo(e, loadSnapshot(e.id), words[0]);
-      print({ project: titleOf(e), ...r, ...(r.undone ? await settle(e, projects) : {}) });
+      print({ project: titleOf(e), ...r, ...(r.undone ? await settle(e, projects, [r.change]) : {}) });
       process.exit(r.refused ? 1 : 0);
     }
     if (command === "comments") {
