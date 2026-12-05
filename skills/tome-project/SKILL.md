@@ -74,11 +74,15 @@ page) ask you for anything. `items` quotes every title and `show` says so in its
 | `review-requested` | pull requests that ask them for a review | pull requests that ask anyone |
 | `needs-work` | their pull requests with failing checks, conflicts or changes requested | everyone's |
 | `ready-to-merge` | open, not a draft, not a bot's, merges cleanly, checks passed, approved (or no review needed) | the same |
-| `not-triaged` | open issues with no label, milestone, assignee or type | the same |
+| `not-triaged` | open issues with no label, milestone, assignee or type; in a GitHub Project with a Status field, the open items on its board with no Status (labels and the rest are not looked at) | the same |
 | `assigned-quiet` | issues assigned to them, untouched 14 days, with no open pull request | assigned to anyone |
 | `from-bots` | pull requests by bots (dependabot, renovate…) | the same |
 
 An item is in the first group it fits. `items --needs me` gives the same, with `why`.
+
+In a GitHub Project, List (and `items`) shows the items on its board, not archived. Now and Review's pull
+request rules look at those and also at the open pull requests of its repos that close an issue on the board
+(the pull request's closing issues), even when the pull request itself is not on the board.
 
 ## Review
 
@@ -91,15 +95,15 @@ Worked out from the snapshot alone; no model is asked.
 | `ready-to-merge` | an open pull request that could be merged now |
 | `review-waiting` | a pull request waiting more than 3 days for a review it asked for |
 | `from-bot` | pull requests from bots |
-| `not-triaged` | an open issue with no label, milestone, assignee or type |
+| `not-triaged` | an open issue with no label, milestone, assignee or type (repos, and a GitHub Project with no Status field) |
 | `looks-duplicate` | two open issues of one repo whose titles share most of their words: a hint, read both before saying so |
 | `assigned-quiet` | an assigned issue untouched for 14 days, with no open pull request |
 | `merged-still-open` | an issue whose pull request was merged, still open |
 | `milestone-due` | a milestone due within 7 days (or past due) with open items |
 | `main-failing` | the default branch's last checks failed |
 | `unreleased` | pull requests merged since the latest release |
-| `no-status` | a GitHub Project's item with no Status |
-| `not-on-board` | open in a repo the Project links, not in the Project |
+| `no-status` | an open item on a GitHub Project's board with no Status: a Project's not triaged, in place of `not-triaged` |
+| `not-on-board` | an open issue of a repo the Project links, not in the Project; a pull request too, unless it closes an issue on the board or is a bot's |
 
 Report the findings grouped, the worst first (failing, conflicts, due), with the items. Propose; do not change.
 

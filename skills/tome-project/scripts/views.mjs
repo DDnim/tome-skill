@@ -22,12 +22,36 @@ export const ALL_RULES = Object.values(RULES).flat();
 const older = (iso, days, at) => Boolean(iso) && at - Date.parse(iso) > days * DAY;
 const open = (i) => i.state === "open";
 
-/** The items the views count: open, and in a GitHub Project only those on it (not archived). */
+/** The items List shows: in a GitHub Project only those on its board (in it, not archived); repos: all. */
 export function inView(snap, item) {
-  if (snap.project) return item.inProject === true && !item.archived;
+  if (snap.project) return onBoard(item);
   return true;
 }
 export const viewItems = (snap) => Object.values(snap.items ?? {}).filter((i) => inView(snap, i));
+const onBoard = (i) => i?.inProject === true && !i.archived;
+
+/**
+ * An open pull request of a repo the GitHub Project links, not in the
+ * Project, that closes an issue on its board: the work on that issue, so
+ * Now and Review's pull request rules look at it too.
+ */
+export function closesBoardIssue(snap, pr) {
+  if (!snap.project || pr.kind !== "pr" || !open(pr) || pr.inProject === true) return false;
+  return (snap.project.repos ?? []).includes(pr.repo) && (pr.closes ?? []).some((k) => onBoard(snap.items[k]));
+}
+/** What Now and Review's pull request rules look at: List's items, and in a Project the pull requests that close an issue on its board. */
+export const nowItems = (snap) => Object.values(snap.items ?? {}).filter((i) => inView(snap, i) || closesBoardIssue(snap, i));
+
+/**
+ * Not triaged. In a GitHub Project with a Status field: an open item on its
+ * board with no Status (what `no-status` names; labels and the rest are not
+ * looked at). Elsewhere: an open issue with no label, milestone, assignee or
+ * type.
+ */
+export function untriagedIn(snap) {
+  const status = snap.project?.status;
+  return status ? (i) => onBoard(i) && open(i) && (i.fields?.[status] ?? null) === null : untriaged;
+}
 
 export const failing = (pr) => ["failure", "error"].includes(pr.checks);
 export const conflicting = (pr) => pr.mergeable === "CONFLICTING";
@@ -43,7 +67,8 @@ export const waitingReview = (pr, at) =>
 /**
  * Now: what waits, by why. `who` "me" (the gh login: reviews asked of them,
  * their pull requests, what is assigned to them) or "everyone". An item is in
- * the first group it fits.
+ * the first group it fits. In a GitHub Project: the items on its board, and
+ * the pull requests that close an issue on it (nowItems).
  */
 export function nowGroups(snap, who = "me", at = Date.now()) {
   const me = snap.viewer;
@@ -52,12 +77,12 @@ export function nowGroups(snap, who = "me", at = Date.now()) {
     "review-requested": (i) => i.kind === "pr" && !i.draft && (mine ? i.reviewRequests?.includes(me) : i.reviewRequests?.length > 0 || i.review === "REVIEW_REQUIRED"),
     "needs-work": (i) => i.kind === "pr" && !i.bot && (!mine || i.author === me) && needsWork(i),
     "ready-to-merge": (i) => readyToMerge(i),
-    "not-triaged": (i) => untriaged(i),
+    "not-triaged": untriagedIn(snap),
     "assigned-quiet": (i) => quiet(i, at) && (!mine || i.assignees.includes(me)),
     "from-bots": (i) => i.kind === "pr" && i.bot,
   };
   const groups = NOW_GROUPS.map((id) => ({ id, items: [] }));
-  const items = viewItems(snap)
+  const items = nowItems(snap)
     .filter(open)
     .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
   for (const item of items) {
@@ -97,13 +122,14 @@ const dueIn = (iso, at) => (iso ? Math.ceil((Date.parse(iso) - at) / DAY) : null
  * milestone?, detail}]. Worked out from the snapshot alone. A pull request
  * or issue rule is one finding with every item it names; `looks-duplicate`
  * is one per pair (a hint: read both before saying so); a repo's rule is one
- * per repo.
+ * per repo. In a GitHub Project the pull request rules look at what Now
+ * does (nowItems), the issue rules at the board's issues; with a Status
+ * field `no-status` stands for `not-triaged`.
  */
 export function review(snap, at = Date.now()) {
   const out = [];
-  const items = viewItems(snap).filter(open);
-  const prs = items.filter((i) => i.kind === "pr");
-  const issues = items.filter((i) => i.kind === "issue");
+  const prs = nowItems(snap).filter((i) => open(i) && i.kind === "pr");
+  const issues = viewItems(snap).filter((i) => open(i) && i.kind === "issue");
   const add = (rule, group, list, detail = null, extra = {}) => {
     if (list.length || group === "repo") out.push({ rule, group, items: list.map((i) => (typeof i === "string" ? i : i.key)), detail, ...extra });
   };
@@ -112,7 +138,7 @@ export function review(snap, at = Date.now()) {
   add("ready-to-merge", "pr", prs.filter(readyToMerge));
   add("review-waiting", "pr", prs.filter((p) => waitingReview(p, at)));
   add("from-bot", "pr", prs.filter((p) => p.bot));
-  add("not-triaged", "issue", issues.filter(untriaged));
+  if (!snap.project?.status) add("not-triaged", "issue", issues.filter(untriaged));
   const pairs = [];
   for (let i = 0; i < issues.length; i++) {
     for (let j = i + 1; j < issues.length; j++) {
@@ -143,8 +169,9 @@ export function review(snap, at = Date.now()) {
   }
   if (snap.project) {
     const status = snap.project.status;
-    if (status) add("no-status", "project", Object.values(snap.items).filter((i) => i.inProject && !i.archived && open(i) && (i.fields?.[status] ?? null) === null), null, { field: status });
-    const off = Object.values(snap.items).filter((i) => i.inProject === false && open(i) && i.kind !== "draft" && snap.project.repos.includes(i.repo));
+    if (status) add("no-status", "project", Object.values(snap.items).filter(untriagedIn(snap)), null, { field: status });
+    // Open in a linked repo and not on the board: issues; pull requests only when they close no issue on it and are not a bot's.
+    const off = Object.values(snap.items).filter((i) => i.inProject === false && open(i) && snap.project.repos.includes(i.repo) && (i.kind === "issue" || (i.kind === "pr" && !i.bot && !closesBoardIssue(snap, i))));
     add("not-on-board", "project", off);
   }
   return out;
@@ -184,7 +211,8 @@ export function pick(snap, f = {}, at = Date.now()) {
   const field = f.field ? /^([^=]+)=(.*)$/.exec(f.field) : null;
   const text = f.text ? String(f.text).toLowerCase() : null;
   const out = [];
-  for (const item of viewItems(snap)) {
+  // What waits (Now) may hold a Project's pull requests that are not on its board; the rest is List's.
+  for (const item of why ? nowItems(snap) : viewItems(snap)) {
     if (why && !why.has(item.key)) continue;
     if (state !== "all" && (state === "open" ? item.state !== "open" : item.state === "open")) continue;
     if (f.kind && item.kind !== f.kind) continue;

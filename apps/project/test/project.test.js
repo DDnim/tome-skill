@@ -507,7 +507,7 @@ test("a Project opens from its address: its fields, its items with their values,
   const found = review(s);
   assert.deepEqual(found.find((f) => f.rule === "no-status").items, [K(49)]);
   const off = found.find((f) => f.rule === "not-on-board").items;
-  assert.ok(off.includes(K(71)) && off.includes(K(65)) && !off.includes(K(52)));
+  assert.ok(off.includes(K(71)) && !off.includes(K(52)));
   assert.ok(!off.includes(K(44)), "an archived item is on the Project, not off it");
   assert.ok(!pick(s, {}).some((x) => x.item.key === K(44)), "and out of the views");
   assert.deepEqual(expandGroup(s, { view: "list", by: "field:Status", value: "Ready", show: "all", filter: {} }), [K(61)]);
@@ -515,6 +515,41 @@ test("a Project opens from its address: its fields, its items with their values,
   assert.equal(d.detail.body, "brew install … for every skill at once.");
   const i52 = await detail(s.items[K(52)], { projectId: s.project.id });
   assert.equal(i52.fields.Priority, "P1");
+  assert.deepEqual(i52.projects, [{ title: "Tome skills roadmap", number: 7, url: PROJECT_URL }], "with a Project open, the Projects it is in");
+});
+
+test("a Project's views: Now and the pull request rules take the board and the pull requests closing an issue on it; new means no Status; List is the board", async () => {
+  setup((w) => (w.scopes = ["repo", "project"]));
+  const { snap } = await openProject();
+  const s = snap();
+  assert.equal(s.items[K(65)].inProject, false, "#65 is not on the board; it closes #61, which is");
+  const groups = (who) => Object.fromEntries(nowGroups(s, who).map((g) => [g.id, g.items]));
+  assert.deepEqual(groups("me"), { "needs-work": [K(65)], "not-triaged": [K(49)] }, "a pull request off the board that closes no board issue (#72, #67, the bot's #68) waits nowhere");
+  assert.deepEqual(groups("everyone"), { "needs-work": [K(65), K(64)], "not-triaged": [K(49)] });
+  assert.deepEqual(pick(s, { needs: "me" }).map((x) => [x.item.key, x.why]), [[K(65), "needs-work"], [K(49), "not-triaged"]], "items --needs gives the same");
+  assert.ok(!pick(s, {}).some((x) => x.item.key === K(65)), "List is the board only");
+  assert.deepEqual(expandGroup(s, { view: "now", who: "me", id: "not-triaged" }), [K(49)]);
+  const found = review(s);
+  const items = (rule) => found.filter((f) => f.rule === rule).flatMap((f) => f.items).sort();
+  assert.deepEqual(items("checks-failing"), [K(65)]);
+  assert.deepEqual(items("conflicts"), [K(64)]);
+  assert.deepEqual(items("ready-to-merge"), [], "#67 is not on the board and closes nothing on it");
+  assert.deepEqual(items("from-bot"), []);
+  assert.deepEqual(items("no-status"), [K(49)]);
+  assert.equal(found.filter((f) => f.rule === "not-triaged").length, 0, "with a Status field, no-status stands for not-triaged");
+  assert.deepEqual(items("not-on-board"), [K(54), K(58), K(60), K(66), K(67), K(69), K(70), K(71), K(72)].sort(), "issues; pull requests that close nothing on the board and are not a bot's");
+  // A Project without a Status field, and repos, keep the rule of labels, milestone, assignee and type.
+  setup((w) => {
+    w.scopes = ["repo", "project"];
+    const p = w.projects["org:octo-org:7"];
+    p.fields = p.fields.filter((f) => f.name !== "Status");
+    p.items.push({ id: "PVTI_71", content: { repo: "octo-org/app", number: 71 }, values: { Priority: "P2" } });
+  });
+  const plain = (await openProject()).snap();
+  assert.equal(plain.project.status, null);
+  assert.deepEqual(Object.fromEntries(nowGroups(plain, "me").map((g) => [g.id, g.items]))["not-triaged"], [K(71)]);
+  assert.deepEqual(review(plain).filter((f) => f.rule === "not-triaged").flatMap((f) => f.items), [K(71)]);
+  assert.equal(review(plain).filter((f) => f.rule === "no-status").length, 0);
 });
 
 test("a Project's field values, archiving and adding are sent, recorded and undone", async () => {

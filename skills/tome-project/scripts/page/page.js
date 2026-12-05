@@ -126,12 +126,14 @@ function checksText(i) {
   return "";
 }
 
+/** Now's group of new items: in a GitHub Project with a Status field, those on its board with no Status. */
+const notTriaged = (p) => (p?.project?.status ? t("New, no {field}", { field: p.project.status }) : t("New, not triaged"));
 const NOW_LABEL = {
   me: {
     "review-requested": () => t("Review requested from you"),
     "needs-work": () => t("Your pull requests need work"),
     "ready-to-merge": () => t("Ready to merge"),
-    "not-triaged": () => t("New, not triaged"),
+    "not-triaged": (p) => notTriaged(p),
     "assigned-quiet": () => t("Assigned to you, quiet for 14 days"),
     "from-bots": () => t("From bots"),
   },
@@ -139,7 +141,7 @@ const NOW_LABEL = {
     "review-requested": () => t("Review requested"),
     "needs-work": () => t("Pull requests that need work"),
     "ready-to-merge": () => t("Ready to merge"),
-    "not-triaged": () => t("New, not triaged"),
+    "not-triaged": (p) => notTriaged(p),
     "assigned-quiet": () => t("Assigned, quiet for 14 days"),
     "from-bots": () => t("From bots"),
   },
@@ -232,6 +234,8 @@ async function showProject(id) {
   const readOnly = (i) => Boolean(i.repo && p.repoFacts?.[i.repo]?.archived);
   const roTag = (i) => (readOnly(i) ? `<span class="ro" title="${esc(t("The repo is archived: GitHub lets nothing change its issues and pull requests."))}">${esc(t("read-only"))}</span>` : "");
   const fieldDefs = () => (p.project?.fields ?? []).filter((f) => ["single", "iteration"].includes(f.type));
+  /** A GitHub Project's Status field, or null (repos, or a Project without one). */
+  const statusField = () => (p.kind === "project" ? p.project?.status ?? null : null);
   state.groupBy = p.kind === "project" ? (p.project?.status ? `field:${p.project.status}` : "repo") : "milestone";
   if (asked && items.has(asked)) {
     state.sel = asked;
@@ -453,7 +457,8 @@ async function showProject(id) {
       parts.push(`<span class="add">+${i.additions ?? 0}</span> <span class="del">−${i.deletions ?? 0}</span>`);
       if (i.closes?.length) parts.push(esc(t("closes {refs}", { refs: i.closes.map(refOfKey).join(" ") })));
     } else if (i.kind === "issue") {
-      if (!i.labels?.length && !i.milestone && !i.assignees?.length && !i.type) parts.push(esc(t("no label, milestone or assignee")));
+      // In a Project with a Status field, the Status says whether it was triaged (below), not the labels.
+      if (!statusField() && !i.labels?.length && !i.milestone && !i.assignees?.length && !i.type) parts.push(esc(t("no label, milestone or assignee")));
       else {
         if (i.labels?.length) parts.push(esc(i.labels.join(", ")));
         if (i.type) parts.push(esc(i.type));
@@ -465,6 +470,8 @@ async function showProject(id) {
     }
     if (i.milestone) parts.push(esc(i.milestone));
     for (const [k, v] of Object.entries(i.fields ?? {})) parts.push(`${esc(k)} ${esc(v)}`);
+    const status = statusField();
+    if (status && i.inProject === true && !i.archived && (i.fields?.[status] ?? null) === null) parts.push(esc(t("no {field}", { field: status })));
     return parts.join(" · ");
   }
 
@@ -484,7 +491,7 @@ async function showProject(id) {
       .map((g) => {
         const sel = state.group?.group.view === "now" && state.group.group.id === g.id;
         return (
-          `<h3 class="grp${sel ? " sel" : ""}" data-group="${esc(g.id)}">${esc(NOW_LABEL[state.who][g.id]())} <span class="n">${g.items.length}</span>${sel ? `<span class="sp"></span><span>${esc(t("C · comment on this group"))}</span>` : ""}</h3>` +
+          `<h3 class="grp${sel ? " sel" : ""}" data-group="${esc(g.id)}">${esc(NOW_LABEL[state.who][g.id](p))} <span class="n">${g.items.length}</span>${sel ? `<span class="sp"></span><span>${esc(t("C · comment on this group"))}</span>` : ""}</h3>` +
           g.items
             .map((k) => {
               const i = items.get(k);
@@ -646,7 +653,7 @@ async function showProject(id) {
     const grp = e.target.closest(".grp[data-group]");
     if (grp) {
       const g = nowGroups().find((x) => x.id === grp.dataset.group);
-      state.group = state.group?.group.id === g.id ? null : { group: { view: "now", who: state.who, id: g.id }, label: NOW_LABEL[state.who][g.id](), items: g.items };
+      state.group = state.group?.group.id === g.id ? null : { group: { view: "now", who: state.who, id: g.id }, label: NOW_LABEL[state.who][g.id](p), items: g.items };
       return void renderMain();
     }
     const gh = e.target.closest(".gh");
