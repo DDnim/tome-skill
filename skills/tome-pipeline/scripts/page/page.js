@@ -110,29 +110,57 @@ const zh = {
   "(empty)": "（空）",
   "default": "默认",
   "was {v}": "原来是 {v}",
-  "Made": "已做成",
-  "To be made again": "要重新生成",
-  "Not made yet": "还没生成",
   "Can not be copied": "没法复制",
-  "Another SKILL.md is there": "位置被占了",
-  "No place for it": "没地方放",
-  "File": "文件",
-  "Also at": "也指向它",
-  "How": "方式",
   "A copy, whole by itself: it runs on another machine as it is": "独立的一份：带着流水线和运行器的副本，换台机器也能跑",
   "Points at this folder: this machine only": "指向这个文件夹：只在这台机器上能用",
-  "Made at": "生成于",
   "Params": "参数",
   "must be given": "必须给",
   "default: the day it runs": "默认：运行那天",
   "Reports when done": "完成时报告",
-  "The pipeline changed after SKILL.md was made: the skill still tells the old one. Make it again (or comment, and the agent does it):": "SKILL.md 生成之后流水线改过，skill 说的还是旧的。重新生成（或者评论让 agent 去做）：",
-  "Not made yet. To make it:": "还没生成。生成：",
   "It can not be copied:": "没法复制成独立的 skill：",
-  "Make those paths the pipeline's own, or set link: true in skill (this machine only).": "把这些路径改成流水线自己的，或者在 skill 里写 link: true（只在这台机器上用）。",
-  "A SKILL.md not made from this pipeline is in its place: write skill.to or another skill.name.": "这个位置已经有一份不是从这条流水线生成的 SKILL.md：写 skill.to，或者换个 skill.name。",
-  "No .claude/ folder above the pipeline: write skill.to, the folder for SKILL.md.": "流水线上面没有 .claude/ 文件夹：在 skill.to 写 SKILL.md 放哪。",
-  "Not made yet.": "还没生成。",
+  "Make it a skill…": "做成 skill…",
+  "Ask the agent to make this pipeline a skill": "让 agent 把这条流水线做成 skill",
+  "{n} places": "装了 {n} 处",
+  "To be updated": "要更新",
+  "Not installed": "还没装",
+  "Up to date": "最新",
+  "Old name still there": "旧名字还在",
+  "Taken": "被占了",
+  "No place": "没地方",
+  "pipeline.json or the steps changed after it was made": "装上之后 pipeline.json 或步骤改过",
+  "One made from this pipeline under an older name is there: Update takes it away": "旁边还有一份用旧名字装的：点「更新」会把它卸掉",
+  "Installed as a copy, and the pipeline can not be copied now: update it as a link": "装的是副本，可流水线现在做不成副本：改成链接再更新",
+  "A SKILL.md not made from this pipeline is there: it is left as it is": "那里有一份不是这条流水线做的 SKILL.md：不写、不删",
+  "No .claude/ folder above the pipeline: install it for all your sessions": "流水线上面没有 .claude/ 文件夹：装到我的所有会话",
+  "Install as": "装成",
+  "Copy": "副本",
+  "Link": "链接",
+  "Make those paths the pipeline's own, or install it as a link.": "把这些路径改成流水线自己的，或者装成链接。",
+  "Export .zip": "导出 .zip",
+  "{name}.zip: a copy of the pipeline as it is now, to give to someone": "{name}.zip：现在这条流水线的副本，给别人用",
+  "Only a copy is given away, and this pipeline can not be copied.": "只能导出副本，而这条流水线做不成副本。",
+  "In a new session, say what it makes, or /{name}: the agent runs it.": "新开的会话里说要做什么，或者 /{name}，agent 就会跑它。",
+  "Where it is installed": "装到哪",
+  "as a copy, made now": "按副本、现在生成的样子",
+  "as a link, made now": "按链接、现在生成的样子",
+  "All my sessions": "我的所有会话",
+  "This project": "这个项目",
+  "Every session on this machine": "这台机器上的所有会话",
+  "Sessions in {folder}": "在 {folder} 里开的会话",
+  "skill.to in pipeline.json": "pipeline.json 的 skill.to",
+  "Installed as a copy: Update makes it a link": "装的是副本：点「更新」改成链接",
+  "Installed as a link: Update makes it a copy": "装的是链接：点「更新」改成副本",
+  "Made {when}": "{when} 装的",
+  "Working…": "正在处理…",
+  "Install": "装上",
+  "Update": "更新",
+  "Remove": "卸下",
+  "Also for other agents:": "也给其他 agent 链上：",
+  "Taken away from {place}": "已从「{place}」卸下",
+  "{place}: already up to date": "{place}：已经是最新",
+  "Installed: {place}": "装好了：{place}",
+  "linked for {n} other agents' folders": "链到 {n} 个其他 agent 的文件夹",
+  "Make this pipeline a skill: write skill in pipeline.json (a name, and a description in the words people say), then install it for all my sessions.": "把这条流水线做成 skill：在 pipeline.json 里写 skill（名字，和用人会说的话写的说明），再装到我的所有会话。",
 };
 const ja = {
   "Pipelines": "パイプライン",
@@ -235,29 +263,57 @@ const ja = {
   "(empty)": "（空）",
   "default": "既定",
   "was {v}": "前は {v}",
-  "Made": "作成済み",
-  "To be made again": "作り直しが必要",
-  "Not made yet": "まだ作っていない",
   "Can not be copied": "コピーできない",
-  "Another SKILL.md is there": "別の SKILL.md がある",
-  "No place for it": "置き場所がない",
-  "File": "ファイル",
-  "Also at": "ここからも",
-  "How": "方式",
   "A copy, whole by itself: it runs on another machine as it is": "単体で動くコピー：パイプラインとランナーの写し付きで、別のマシンでもそのまま動く",
   "Points at this folder: this machine only": "このフォルダを指す：このマシンだけで使える",
-  "Made at": "作成日時",
   "Params": "パラメータ",
   "must be given": "必須",
   "default: the day it runs": "既定：実行日",
   "Reports when done": "完了時に報告",
-  "The pipeline changed after SKILL.md was made: the skill still tells the old one. Make it again (or comment, and the agent does it):": "SKILL.md を作った後にパイプラインが変わり、skill は古い内容のままです。作り直す（またはコメントで agent に頼む）：",
-  "Not made yet. To make it:": "まだ作っていません。作るには：",
   "It can not be copied:": "単体のコピーにできません：",
-  "Make those paths the pipeline's own, or set link: true in skill (this machine only).": "これらのパスをパイプライン自身のものにするか、skill に link: true を書いてください（このマシンだけで使う）。",
-  "A SKILL.md not made from this pipeline is in its place: write skill.to or another skill.name.": "ここには、このパイプラインから作ったものではない SKILL.md があります。skill.to を書くか、skill.name を変えてください。",
-  "No .claude/ folder above the pipeline: write skill.to, the folder for SKILL.md.": "パイプラインの上に .claude/ フォルダがありません。skill.to に SKILL.md の置き場所を書いてください。",
-  "Not made yet.": "まだ作っていません。",
+  "Make it a skill…": "skill にする…",
+  "Ask the agent to make this pipeline a skill": "このパイプラインを skill にするよう agent に頼む",
+  "{n} places": "{n} か所にインストール済み",
+  "To be updated": "更新が必要",
+  "Not installed": "未インストール",
+  "Up to date": "最新",
+  "Old name still there": "旧い名前のものが残っている",
+  "Taken": "別のものがある",
+  "No place": "置き場所がない",
+  "pipeline.json or the steps changed after it was made": "インストール後に pipeline.json かステップが変わった",
+  "One made from this pipeline under an older name is there: Update takes it away": "旧い名前でインストールしたものが隣にある：「更新」で取り除く",
+  "Installed as a copy, and the pipeline can not be copied now: update it as a link": "コピーでインストールしたが、今はコピーできない：リンクにして更新する",
+  "A SKILL.md not made from this pipeline is there: it is left as it is": "このパイプラインから作ったのではない SKILL.md がある：そのままにする",
+  "No .claude/ folder above the pipeline: install it for all your sessions": "パイプラインの上に .claude/ フォルダがない：すべてのセッション向けにインストールする",
+  "Install as": "インストール方法",
+  "Copy": "コピー",
+  "Link": "リンク",
+  "Make those paths the pipeline's own, or install it as a link.": "それらのパスをパイプライン自身のものにするか、リンクでインストールする。",
+  "Export .zip": ".zip で書き出す",
+  "{name}.zip: a copy of the pipeline as it is now, to give to someone": "{name}.zip：今のパイプラインのコピー。人に渡す用",
+  "Only a copy is given away, and this pipeline can not be copied.": "渡せるのはコピーだけで、このパイプラインはコピーできない。",
+  "In a new session, say what it makes, or /{name}: the agent runs it.": "新しいセッションで作りたいものを言うか /{name} と打てば、agent が実行する。",
+  "Where it is installed": "インストール先",
+  "as a copy, made now": "コピーとして、今作るとこうなる",
+  "as a link, made now": "リンクとして、今作るとこうなる",
+  "All my sessions": "すべてのセッション",
+  "This project": "このプロジェクト",
+  "Every session on this machine": "このマシンのすべてのセッション",
+  "Sessions in {folder}": "{folder} で開いたセッション",
+  "skill.to in pipeline.json": "pipeline.json の skill.to",
+  "Installed as a copy: Update makes it a link": "コピーでインストール済み：「更新」でリンクにする",
+  "Installed as a link: Update makes it a copy": "リンクでインストール済み：「更新」でコピーにする",
+  "Made {when}": "{when} にインストール",
+  "Working…": "処理中…",
+  "Install": "インストール",
+  "Update": "更新",
+  "Remove": "削除",
+  "Also for other agents:": "ほかの agent にもリンク：",
+  "Taken away from {place}": "「{place}」から削除した",
+  "{place}: already up to date": "{place}：もう最新",
+  "Installed: {place}": "インストールした：{place}",
+  "linked for {n} other agents' folders": "ほかの agent のフォルダ {n} か所にリンク",
+  "Make this pipeline a skill: write skill in pipeline.json (a name, and a description in the words people say), then install it for all my sessions.": "このパイプラインを skill にして：pipeline.json に skill（名前と、人が言う言葉で書いた説明）を書いて、すべてのセッション向けにインストールして。",
 };
 export const tables = { zh, ja };
 const language = navigator.language || "en";
@@ -294,7 +350,8 @@ const api = {
   answer: (id, body) => call("/api/answer?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
   comments: (id) => call("/api/comments?" + q({ id })),
   comment: (id, body) => call("/api/comments?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
-  skill: (id) => call("/api/skill?" + q({ id })),
+  skill: (id, mode) => call("/api/skill?" + q({ id, mode })),
+  install: (id, body) => call("/api/skill?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
 };
 const fileUrl = (id, run, step, file, params = {}) => `/o/${id}/${encodeURIComponent(run)}/${encodeURIComponent(step)}/${file.split("/").map(encodeURIComponent).join("/")}${Object.keys(params).length ? "?" + q(params) : ""}`;
 
@@ -364,7 +421,15 @@ async function showList() {
 
 /** The skill made from the pipeline, chosen like a step (its chip in the bar). */
 const SKILL = "@skill";
-const SKILL_STATE = { ok: "Made", stale: "To be made again", missing: "Not made yet", blocked: "Can not be copied", foreign: "Another SKILL.md is there", nowhere: "No place for it" };
+/** A place's state, where the skill is (or is not) installed. */
+const PLACE_STATE = { ok: "Up to date", stale: "To be updated", missing: "Not installed", renamed: "Old name still there", blocked: "Can not be copied", foreign: "Taken", nowhere: "No place" };
+const PLACE_WHY = {
+  stale: "pipeline.json or the steps changed after it was made",
+  renamed: "One made from this pipeline under an older name is there: Update takes it away",
+  blocked: "Installed as a copy, and the pipeline can not be copied now: update it as a link",
+  foreign: "A SKILL.md not made from this pipeline is there: it is left as it is",
+  nowhere: "No .claude/ folder above the pipeline: install it for all your sessions",
+};
 const SKILL_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const COL = 236;
 const ROW = 92;
@@ -565,11 +630,18 @@ async function showPipeline(id) {
     $(".warn").title = v.problems.join("\n");
     $(".busy").textContent = v.busy ? t("Running now (pid {pid})", { pid: v.busy.pid }) : "";
     const chip = $(".skill-chip");
-    chip.hidden = !v.skill;
-    if (v.skill) {
-      chip.className = `skill-chip ${v.skill.state === "ok" ? "" : v.skill.state === "missing" ? "missing" : "stale"}${sel === SKILL ? " on" : ""}`;
-      chip.innerHTML = `${SKILL_ICON}skill <b>/${esc(v.skill.name)}</b>${v.skill.state === "ok" ? "" : ` · ${esc(t(SKILL_STATE[v.skill.state]))}`}`;
-      chip.title = t(SKILL_STATE[v.skill.state]);
+    chip.hidden = Boolean(v.problems.length);
+    if (!v.skill) {
+      // No skill in pipeline.json yet: the agent writes it (a name, a description in people's words) when asked.
+      chip.className = "skill-chip missing";
+      chip.textContent = t("Make it a skill…");
+      chip.title = t("Ask the agent to make this pipeline a skill");
+    } else {
+      const sk = v.skill;
+      chip.className = `skill-chip ${sk.state === "ok" ? "" : sk.state === "stale" ? "stale" : "missing"}${sel === SKILL ? " on" : ""}`;
+      const said = sk.state === "ok" ? t("{n} places", { n: sk.count }) : sk.state === "stale" ? t("To be updated") : t("Not installed");
+      chip.innerHTML = `${SKILL_ICON}skill <b>/${esc(sk.name)}</b> · ${esc(said)}`;
+      chip.title = said;
     }
     const params = $(".params");
     const values = v.run?.params;
@@ -643,38 +715,87 @@ async function showPipeline(id) {
     for (const box of right.querySelectorAll(".preview")) previewInto(box, fileUrl(id, runName, s.id, box.dataset.file), box.dataset.file, Number(box.dataset.size));
   };
 
-  /** The skill made from the pipeline: where it is, how it runs, whether it is up to date, and its SKILL.md. */
+  /** The skill made from the pipeline: where it is installed (the project's, the user's), as a copy or a link, given away as a zip, and its SKILL.md. */
   const renderSkill = async (force) => {
     const left = $(".left");
     const right = $(".right");
     const sk = v.skill;
-    const key = JSON.stringify(["skill", sk, v.params, v.steps.map((s) => s.outside)]);
+    const mode = skillMode(sk);
+    const key = JSON.stringify(["skill", sk, v.params, v.steps.map((s) => s.outside), mode, sk.places.map(picked), skillBusy, skillMsg]);
     if (key === lowerKey && !force) return;
     lowerKey = key;
     const code = (x) => `<code>${esc(x)}</code>`;
     const param = (x) => `${code(x.name)}${x.default === null ? ` (${esc(t("must be given"))})` : x.default === "{today}" ? ` (${esc(t("default: the day it runs"))})` : x.default === "" ? "" : ` (${esc(t("default"))} ${code(x.default)})`}`;
     const outside = v.steps.filter((s) => s.outside);
     const rows = [
-      [t("File"), sk.file ? code(sk.file) : esc(t("(none)"))],
-      ...(sk.link ? [[t("Also at"), code(sk.link)]] : []),
-      [t("How"), esc(t(sk.mode === "copy" ? "A copy, whole by itself: it runs on another machine as it is" : "Points at this folder: this machine only"))],
-      ...(sk.madeAt ? [[t("Made at"), esc(new Date(sk.madeAt).toLocaleString())]] : []),
       [t("Params"), v.params.length ? v.params.map(param).join(" · ") : esc(t("(none)"))],
       [t("Writes outside"), outside.length ? outside.map((s) => code(s.id)).join(" · ") : esc(t("(none)"))],
       [t("Reports when done"), sk.results.length ? sk.results.map(code).join(" · ") : esc(t("(none)"))],
     ];
-    const fix = `<code>${esc(sk.fix)}</code>`;
-    const hint = {
-      ok: "",
-      stale: `<div class="hint warn">${esc(t("The pipeline changed after SKILL.md was made: the skill still tells the old one. Make it again (or comment, and the agent does it):"))}<br>${fix}</div>`,
-      missing: `<div class="hint">${esc(t("Not made yet. To make it:"))}<br>${fix}</div>`,
-      blocked: `<div class="hint warn">${esc(t("It can not be copied:"))}<ul>${sk.stops.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>${esc(t("Make those paths the pipeline's own, or set link: true in skill (this machine only)."))}</div>`,
-      foreign: `<div class="hint warn">${esc(t("A SKILL.md not made from this pipeline is in its place: write skill.to or another skill.name."))}</div>`,
-      nowhere: `<div class="hint warn">${esc(t("No .claude/ folder above the pipeline: write skill.to, the folder for SKILL.md."))}</div>`,
-    }[sk.state];
-    left.innerHTML = `<div class="headline"><h2>skill <span class="mono">/${esc(sk.name)}</span></h2><span class="st ${sk.state === "ok" ? "done" : "waiting"}">${esc(t(SKILL_STATE[sk.state]))}</span><span class="grow"></span><button class="comment-here">${esc(t("Comment"))}</button></div><p class="note">${esc(sk.description)}</p><dl class="kv">${rows.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${x}</dd>`).join("")}</dl>${hint}`;
-    const got = sk.madeAt ? await api.skill(id).catch(() => null) : null;
-    right.innerHTML = `<h3 style="margin-top:0">SKILL.md</h3>${got?.text ? `<pre class="skill-md">${esc(got.text)}</pre>` : `<p class="empty">${esc(t("Not made yet."))}</p>`}`;
+    const seg = `<span class="seg" role="group" aria-label="${esc(t("Install as"))}"><button data-mode="copy" class="${mode === "copy" ? "on" : ""}"${sk.copy.ok ? "" : ` disabled title="${esc(t("It can not be copied:"))}"`}>${esc(t("Copy"))}</button><button data-mode="link" class="${mode === "link" ? "on" : ""}">${esc(t("Link"))}</button></span>`;
+    const how = t(mode === "copy" ? "A copy, whole by itself: it runs on another machine as it is" : "Points at this folder: this machine only");
+    const stops = sk.copy.ok ? "" : `<div class="stops">${esc(t("It can not be copied:"))}<ul>${sk.copy.stops.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>${esc(t("Make those paths the pipeline's own, or install it as a link."))}</div>`;
+    const give = sk.copy.ok
+      ? `<a class="btn" href="/api/skill.zip?${q({ id })}" download="${esc(sk.name)}.zip">${esc(t("Export .zip"))}</a><span>${esc(t("{name}.zip: a copy of the pipeline as it is now, to give to someone", { name: sk.name }))}</span>`
+      : `<button disabled>${esc(t("Export .zip"))}</button><span>${esc(t("Only a copy is given away, and this pipeline can not be copied."))}</span>`;
+    const warns = sk.copy.ok && sk.warn.length ? `<ul class="warns">${sk.warn.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+    const msg = skillMsg ? `<div class="hint${skillMsg.ok ? " ok" : " warn"}">${esc(skillMsg.text)}</div>` : "";
+    const use = sk.count ? `<div class="hint ok">${esc(t("In a new session, say what it makes, or /{name}: the agent runs it.", { name: sk.name }))}</div>` : "";
+    left.innerHTML = `<div class="headline"><h2>skill <span class="mono">/${esc(sk.name)}</span></h2><span class="st ${sk.state === "ok" ? "done" : "waiting"}">${esc(sk.state === "ok" ? t("{n} places", { n: sk.count }) : sk.state === "stale" ? t("To be updated") : t("Not installed"))}</span><span class="grow"></span><button class="comment-here">${esc(t("Comment"))}</button></div><p class="note">${esc(sk.description)}</p><dl class="kv">${rows.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${x}</dd>`).join("")}</dl>
+      <div class="install"><div class="install-top"><h3>${esc(t("Where it is installed"))}</h3><span class="dim">${esc(t("Install as"))}</span>${seg}<span class="dim how">${esc(how)}</span></div>${stops}${sk.places.map((x) => placeRow(x, mode)).join("")}<div class="give">${give}</div>${warns}</div>${msg}${use}`;
+    const got = await api.skill(id, mode).catch(() => null);
+    right.innerHTML = `<h3 style="margin-top:0">SKILL.md <span class="dim">· ${esc(t(mode === "copy" ? "as a copy, made now" : "as a link, made now"))}</span></h3>${got?.text ? `<pre class="skill-md">${esc(got.text)}</pre>` : `<p class="empty">${esc(t("(none)"))}</p>`}`;
+  };
+
+  // -- installing the skill --
+
+  /** How the page installs the skill: chosen with the buttons, else as it is installed, else as pipeline.json says (a copy only when it can be). */
+  let chosenMode = null;
+  let skillBusy = null; // the place being installed or taken away
+  let skillMsg = null; // {ok, text} of the last of those
+  const agentPick = {}; // place → the agents' folders chosen while it is not installed
+  const skillMode = (sk) => {
+    const m = chosenMode ?? sk.places.find((x) => x.mode)?.mode ?? sk.mode;
+    return m === "copy" && !sk.copy.ok ? "link" : m;
+  };
+  /** The agents' folders a place links from: as they are when it is installed, else the chosen ones (all at first). */
+  const picked = (x) => (x.mode ? x.agents.filter((a) => a.linked).map((a) => a.dir) : agentPick[x.at] ?? x.agents.map((a) => a.dir));
+  const placeName = (at) => t(at === "user" ? "All my sessions" : "This project");
+  const shortDir = (d) => (d.lastIndexOf("/.") >= 0 ? d.slice(d.lastIndexOf("/.") + 1) : d);
+  const placeRow = (x, mode) => {
+    const project = x.dir?.match(/([^/]+)\/\.claude\/skills\/[^/]+$/)?.[1];
+    const sub = x.at === "user" ? t("Every session on this machine") : project ? t("Sessions in {folder}", { folder: project }) : t("skill.to in pipeline.json");
+    // Installed the other way than the buttons say: up to date as it is; Update makes it the way chosen.
+    const differs = x.mode && x.mode !== mode && (x.state === "ok" || x.state === "stale");
+    const st = x.state;
+    const why = differs ? t(x.mode === "copy" ? "Installed as a copy: Update makes it a link" : "Installed as a link: Update makes it a copy") : PLACE_WHY[x.state] ? t(PLACE_WHY[x.state]) : x.madeAt ? t("Made {when}", { when: new Date(x.madeAt).toLocaleString() }) : "";
+    const busy = skillBusy === x.at;
+    const btn = (act, cls, label) => `<button class="${cls}" data-act="${act}" data-at="${esc(x.at)}"${skillBusy ? " disabled" : ""}>${esc(t(label))}</button>`;
+    const acts = busy ? `<span class="dim">${esc(t("Working…"))}</span>` : x.state === "missing" ? btn("install", "primary", "Install") : ["stale", "renamed", "blocked"].includes(st) ? btn("install", "primary", "Update") + btn("remove", "danger", "Remove") : x.state === "ok" ? (differs ? btn("install", "", "Update") : "") + btn("remove", "danger", "Remove") : "";
+    const chosen = picked(x);
+    const off = Boolean(skillBusy) || x.state === "nowhere" || x.state === "foreign";
+    const agents = x.agents.length ? `<div class="agents">${esc(t("Also for other agents:"))}${x.agents.map((a) => `<label class="cb"><input type="checkbox" data-agent="${esc(a.dir)}" data-at="${esc(x.at)}"${chosen.includes(a.dir) ? " checked" : ""}${off ? " disabled" : ""}><code>${esc(shortDir(a.dir))}</code></label>`).join("")}</div>` : "";
+    const cls = { ok: "done", stale: "waiting", renamed: "waiting", blocked: "failed", foreign: "failed" }[st] ?? "dim";
+    return `<div class="place"><div class="w">${esc(placeName(x.at))}<small>${esc(sub)}</small></div><div class="p">${x.dir ? `<code>${esc(x.dir)}</code>` : ""}${agents}${why ? `<div class="why">${esc(why)}</div>` : ""}</div><div class="s st ${cls}">${esc(t(PLACE_STATE[st]))}</div><div class="act">${acts}</div></div>`;
+  };
+  /** Installs (or makes again) or takes away the skill at a place, then shows what happened. */
+  const install = async (at, act, agents = null) => {
+    const sk = v.skill;
+    const x = sk.places.find((p) => p.at === at);
+    const body = act === "remove" ? { at, remove: true } : { at, mode: act === "agents" ? x.mode : skillMode(sk), agents: agents ?? picked(x) };
+    skillBusy = at;
+    skillMsg = null;
+    await renderSkill(true);
+    try {
+      const r = await api.install(id, body);
+      const where = placeName(at);
+      skillMsg = { ok: true, text: act === "remove" ? t("Taken away from {place}", { place: where }) : r.state === "unchanged" && act !== "agents" ? t("{place}: already up to date", { place: where }) : t("Installed: {place}", { place: where }) + (r.links?.length ? ` · ${t("linked for {n} other agents' folders", { n: r.links.length })}` : "") };
+      delete agentPick[at];
+    } catch (err) {
+      skillMsg = { ok: false, text: err.message };
+    }
+    skillBusy = null;
+    await refresh(true);
   };
 
   const answerHtml = (s) => {
@@ -704,6 +825,17 @@ async function showPipeline(id) {
     });
   };
 
+  root.addEventListener("change", (e) => {
+    const box = sel === SKILL && v.skill && e.target.closest(".install input[data-agent]");
+    if (!box) return;
+    const x = v.skill.places.find((p) => p.at === box.dataset.at);
+    const chosen = new Set(picked(x));
+    if (box.checked) chosen.add(box.dataset.agent);
+    else chosen.delete(box.dataset.agent);
+    // Installed there: the links change now. Not yet: what Install will do.
+    if (x.mode) return void install(x.at, "agents", [...chosen]);
+    agentPick[x.at] = [...chosen];
+  });
   const select = (step) => {
     sel = step;
     history.replaceState(null, "", `?step=${encodeURIComponent(sel)}`);
@@ -713,7 +845,23 @@ async function showPipeline(id) {
   root.addEventListener("click", (e) => {
     const node = e.target.closest(".node");
     if (node) return void select(node.dataset.step);
-    if (e.target.closest(".skill-chip")) return void select(SKILL);
+    if (e.target.closest(".skill-chip")) {
+      if (v.skill) return void select(SKILL);
+      // Not a skill yet: ask the agent, in a comment on the whole pipeline, which the person can change before sending.
+      cm.draft = null;
+      if (!cm.texts.new) cm.texts.new = t("Make this pipeline a skill: write skill in pipeline.json (a name, and a description in the words people say), then install it for all my sessions.");
+      page.classList.add("panel-open");
+      renderPanel();
+      return void panel.querySelector('.composer[data-key="new"] textarea')?.focus();
+    }
+    const modeButton = sel === SKILL && e.target.closest(".install .seg button");
+    if (modeButton) {
+      chosenMode = modeButton.dataset.mode;
+      skillMsg = null;
+      return void renderSkill(true);
+    }
+    const act = sel === SKILL && e.target.closest(".install button[data-act]");
+    if (act) return void install(act.dataset.at, act.dataset.act);
     const r = e.target.closest(".runs button");
     if (r) {
       chosenRun = r.dataset.run === v.runs[0]?.run ? null : r.dataset.run;

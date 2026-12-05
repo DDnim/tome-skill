@@ -207,3 +207,33 @@ button.small { font-size: 12px; padding: 1px 8px; min-height: 24px; }
 .hint.warn { background: var(--wait-wash); }
 .hint ul { margin: 4px 0; padding-left: 18px; }
 pre.skill-md { margin: 0; padding: 10px 12px; background: var(--wash); border-radius: 8px; font: 11.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 520px; overflow: auto; }
+
+/* where the skill is installed: the project's, the user's; as a copy or a link; given away as a zip */
+.install { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font-size: 13px; }
+.install-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.install-top h3 { margin: 0; font-size: 13px; color: var(--text); }
+.install-top .how { font-size: 12px; flex: 1 1 200px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; min-height: 28px; padding: 0 12px; font-size: 12.5px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--text); color: var(--bg); font-weight: 600; }
+.seg button:disabled { color: var(--dim); background: var(--wash); text-decoration: line-through; cursor: not-allowed; }
+.install .stops { padding: 8px 14px; background: var(--wait-wash); border-bottom: 1px solid var(--line); font-size: 12.5px; overflow-wrap: anywhere; }
+.install .stops ul { margin: 4px 0; padding-left: 18px; }
+.place { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 14px; border-bottom: 1px solid var(--wash); }
+.place .w { flex: 0 0 120px; font-weight: 600; }
+.place .w small { display: block; font-weight: 400; color: var(--dim); font-size: 11.5px; line-height: 1.4; }
+.place .p { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.place .p > code { font-size: 11.5px; color: var(--dim); }
+.place .why { font-size: 12px; color: var(--dim); margin-top: 2px; }
+.place .s { flex: 0 0 auto; font-size: 12.5px; font-weight: 600; }
+.place .s.dim { font-weight: 500; }
+.place .act { flex: 0 0 auto; display: flex; gap: 6px; margin-left: auto; }
+.place .agents { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; font-size: 12px; color: var(--dim); }
+.place .cb { display: inline-flex; align-items: center; gap: 4px; color: var(--text); cursor: pointer; }
+.place .cb code { font-size: 11.5px; }
+button.danger { color: var(--fail); }
+.install .give { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 10px 14px; color: var(--dim); font-size: 12.5px; }
+a.btn { font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; min-height: 30px; display: inline-flex; align-items: center; text-decoration: none; box-sizing: border-box; }
+.install .warns { margin: 0; padding: 0 14px 10px 32px; font-size: 12px; color: var(--wait); overflow-wrap: anywhere; }
+.hint.ok { background: var(--ok-wash); }
