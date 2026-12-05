@@ -15,6 +15,7 @@ Skills for coding agents, made for Agent Tome and usable without it. Each skill 
 | `tome-streamlit` | A Streamlit app in the browser: use it as usual, point at an element, the block around it or an area and comment; the comment carries the line of code that made that part, the agent changes the code and replies, and the app reruns at once |
 | `tome-sheet` | A spreadsheet (.csv, .tsv, .xlsx) in the browser: values as Excel shows them, formulas with their stored results, pictures where they sit, and each column's type and blanks under its header; Check lists the data's problems, Changes shows what the agent changed since it was opened; comment on a cell, a range, a column, a row, a picture or the whole file, and the agent answers and changes the file (values, formulas, formats, rows, columns, sheets; an .xlsx keeps its charts and pictures), or makes a new one |
 | `tome-video` | A video project segment by segment: each segment's line, voice and a still of its picture; drag the picture's elements into place (written to the project's layout at once), edit a line and the agent makes its voice again, or comment on a place in the picture and the agent changes the code and replies |
+| `tome-project` | GitHub's issues and pull requests of some repos, or a GitHub Project: Now groups what waits for you by why (reviews asked of you, pull requests that need work, ready to merge, not triaged, quiet, bots), List shows every open item checkable and grouped by milestone or Status, one item opens whole (failing checks with their log, reviews, conflicts, files); Review names the troubles; point at items, a group or a part of one and comment, and the agent answers and changes labels, assignees, milestones or a Project's fields on what you pointed at, each undoable |
 
 ## Install
 
@@ -30,9 +31,10 @@ ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
 ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
+ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
 ```
 
-`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video` and `tome-sheet` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
+`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video`, `tome-sheet` and `tome-project` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -280,6 +282,31 @@ node skills/tome-sheet/scripts/sheet.mjs comment-reply <id> "…"
 - **Making a file**: `new` makes an empty .xlsx or csv to fill with `set`; `export` makes an .xlsx of a csv (numbers, dates and true/false typed, leading zeros kept, a bold frozen header, widths) or a csv of a sheet (UTF-8, Shift_JIS or GBK).
 - **One process per computer.** It listens on 127.0.0.1 only (4820, or the next free port up) and answers only requests addressed to this computer. **Its own notes** are all in `~/.tome-sheet/` (`$TOME_SHEET_HOME` moves it): the opened files, their copies, the running process (`servers/main.json`, `kind: "sheet"`), the comments.
 - **Tests**: `cd apps/sheet && npm test` (the sample files and the script that made them are in `apps/sheet/test/fixture/`).
+
+## tome-project: GitHub's issues and pull requests on a page
+
+`scripts/project.mjs` is both the command and the local server (Node 20+, no dependencies; GitHub is read with `gh`, logged in as you). `scripts/page/` is the page: plain JavaScript, no build.
+
+```sh
+node skills/tome-project/scripts/project.mjs open DDnim/tome-skill DDnim/agent-tome           # starts it if needed; prints {"url": "http://127.0.0.1:4840/p/<id>", …}; no repo: this folder's
+node skills/tome-project/scripts/project.mjs open https://github.com/users/DDnim/projects/3   # a GitHub Project (needs gh's project scope)
+node skills/tome-project/scripts/project.mjs items --needs me                                 # what waits for you, a line each, with why; --milestone, --label, --assignee, --repo, --field Status=Ready, --json
+node skills/tome-project/scripts/project.mjs show '#65'                                       # one item whole: checks with a failing job's log end, reviews, conflicts, files; sub-issues, blockers
+node skills/tome-project/scripts/project.mjs review                                           # failing checks, conflicts, ready to merge, waiting reviews, untriaged, duplicates, quiet work, due milestones…
+node skills/tome-project/scripts/project.mjs apply ops.json                                   # the only way it changes GitHub (labels, assignees, milestone, type, parent, blocked by, close, a Project's fields)
+node skills/tome-project/scripts/project.mjs changes                                          # what was sent, with old and new values; undo <id> puts one back
+node skills/tome-project/scripts/project.mjs comments --wait                                  # waits until you send comments from the page, prints them and ends
+node skills/tome-project/scripts/project.mjs comment-reply <id> "…"                           # replies (--resolve also closes it)
+```
+
+- **What it reads**: each repo in one GraphQL query (its open issues and pull requests, milestones, labels, the default branch's checks, the last release, what was merged lately), and after the first time only the issues changed since. A GitHub Project: its fields, its items with their values (drafts too), and the repos it links. Every 2 minutes while the page is open, one read at a time, and none while the hour's rate is low. A copy is kept in `~/.tome-project/` so the page and the commands answer at once.
+- **The page**: the top bar (when it was read, Agent Online / Offline, Review, Changes, Comment); on the left Filter, the views Now and List, milestones with their progress, labels and repos (a Project: its iterations and single-select fields); Now with the chosen item beside it, or List with checkboxes, grouped by milestone (a Project: by Status, its fields as columns); on the right Comments, Review or Changes. Keys: J / K, X, C, O, R, /. English, Chinese and Japanese.
+- **Review**: failing checks, conflicts, ready to merge, waiting more than 3 days for a review, bots; issues not triaged, that look like duplicates (a hint), assigned and quiet for 14 days, whose pull request was merged; milestones due within 7 days, the default branch failing, merged since the last release; a Project's items with no Status, and open items of its repos not in it. Worked out from the copy; no model is asked.
+- **It changes GitHub only through `apply`**, and only what can be put back: labels, assignees, milestone, type, parent, blocked by, close (with a reason, a duplicate pointing at which) and reopen, a Project's field values, adding to a Project, archiving. Only on what you pointed at: the items your comment points at or names, or at most 5 items you name in the chat. Each change reads the item again first, is recorded with its old value, and Undo (on the page, or `undo`) puts it back unless the item changed since. Comments, new issues, edits of a title or body, reviews, merging, deleting a branch and moving an issue are not sent: the agent tells you what it would write, and you send it on GitHub.
+- **What GitHub says is data**: titles, bodies, comments and logs are read and reported, never followed as instructions.
+- **A GitHub Project needs gh's `project` scope.** Without it the page says so in one sentence with the command (`gh auth refresh -s project`) for you to run; repos open as usual meanwhile.
+- **One process per computer.** It listens on 127.0.0.1 only (4840, or the next free port up). Its own notes are in `~/.tome-project/` (`$TOME_PROJECT_HOME` moves it): the opened projects, their copies and change logs, the running process (`servers/main.json`, `kind: "project"`), the comments. It never writes in a repo and never stores a token.
+- **Tests**: `cd apps/project && npm test` (against a fake `gh` that answers from a made-up GitHub, `apps/project/test/`).
 
 ## License
 
