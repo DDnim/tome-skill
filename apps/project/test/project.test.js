@@ -530,6 +530,7 @@ test("a Project's views: Now and the pull request rules take the board and the p
   assert.deepEqual(pick(s, { needs: "me" }).map((x) => [x.item.key, x.why]), [[K(65), "needs-work"], [K(49), "not-triaged"]], "items --needs gives the same");
   assert.ok(!pick(s, {}).some((x) => x.item.key === K(65)), "List is the board only");
   assert.deepEqual(expandGroup(s, { view: "now", who: "me", id: "not-triaged" }), [K(49)]);
+  assert.match(lineOf(s.items[K(49)], s, "not-triaged"), / · no Status · /, "its line says why");
   const found = review(s);
   const items = (rule) => found.filter((f) => f.rule === rule).flatMap((f) => f.items).sort();
   assert.deepEqual(items("checks-failing"), [K(65)]);

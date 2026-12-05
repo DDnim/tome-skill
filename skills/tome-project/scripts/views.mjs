@@ -294,6 +294,8 @@ export function factsOf(item, snap, at = Date.now()) {
   if (item.milestone) f.push(`milestone ${item.milestone}`);
   if (item.assignees?.length) f.push(`assigned ${item.assignees.join(", ")}`);
   for (const [k, v] of Object.entries(item.fields ?? {})) f.push(`${k} ${v}`);
+  const status = snap.project?.status;
+  if (status && item.inProject === true && !item.archived && (item.fields?.[status] ?? null) === null) f.push(`no ${status}`);
   if (snap.project && item.inProject === false) f.push("not in the Project");
   f.push(`by ${item.author}`);
   f.push(`updated ${ago(item.updatedAt, at)} ago`);
