@@ -1,0 +1,280 @@
+// What the snapshot says, worked out without asking GitHub or a model: Now
+// (what waits for the person, grouped by why), Review (the project's
+// troubles, rule by rule), the items a filter picks, a group of the List,
+// and an item as one line for an agent.
+
+import { shortRef } from "./store.mjs";
+
+const DAY = 24 * 3600 * 1000;
+export const QUIET_DAYS = 14;
+export const REVIEW_WAIT_DAYS = 3;
+export const DUE_DAYS = 7;
+
+export const NOW_GROUPS = ["review-requested", "needs-work", "ready-to-merge", "not-triaged", "assigned-quiet", "from-bots"];
+export const RULES = {
+  pr: ["checks-failing", "conflicts", "ready-to-merge", "review-waiting", "from-bot"],
+  issue: ["not-triaged", "looks-duplicate", "assigned-quiet", "merged-still-open"],
+  repo: ["milestone-due", "main-failing", "unreleased"],
+  project: ["no-status", "not-on-board"],
+};
+export const ALL_RULES = Object.values(RULES).flat();
+
+const older = (iso, days, at) => Boolean(iso) && at - Date.parse(iso) > days * DAY;
+const open = (i) => i.state === "open";
+
+/** The items the views count: open, and in a GitHub Project only those on it (not archived). */
+export function inView(snap, item) {
+  if (snap.project) return item.inProject === true && !item.archived;
+  return true;
+}
+export const viewItems = (snap) => Object.values(snap.items ?? {}).filter((i) => inView(snap, i));
+
+export const failing = (pr) => ["failure", "error"].includes(pr.checks);
+export const conflicting = (pr) => pr.mergeable === "CONFLICTING";
+export const readyToMerge = (pr) => pr.kind === "pr" && open(pr) && !pr.draft && !pr.bot && pr.mergeable === "MERGEABLE" && (pr.checks === "success" || pr.checks === null) && (pr.review === "APPROVED" || pr.review === null);
+export const needsWork = (pr) => failing(pr) || conflicting(pr) || pr.review === "CHANGES_REQUESTED";
+export const untriaged = (i) => i.kind === "issue" && open(i) && !i.labels?.length && !i.milestone && !i.assignees?.length && !i.type;
+const openPr = (i) => (i.linkedPrs ?? []).some((p) => p.state === "open");
+export const quiet = (i, at) => i.kind === "issue" && open(i) && i.assignees?.length > 0 && older(i.updatedAt, QUIET_DAYS, at) && !openPr(i);
+const lastReview = (pr) => (pr.reviews ?? []).map((r) => r.at).sort().pop() ?? null;
+export const waitingReview = (pr, at) =>
+  pr.kind === "pr" && open(pr) && !pr.draft && !pr.bot && !["APPROVED", "CHANGES_REQUESTED"].includes(pr.review) && (pr.reviewRequests?.length > 0 || pr.review === "REVIEW_REQUIRED") && older(lastReview(pr) ?? pr.createdAt, REVIEW_WAIT_DAYS, at);
+
+/**
+ * Now: what waits, by why. `who` "me" (the gh login: reviews asked of them,
+ * their pull requests, what is assigned to them) or "everyone". An item is in
+ * the first group it fits.
+ */
+export function nowGroups(snap, who = "me", at = Date.now()) {
+  const me = snap.viewer;
+  const mine = who === "me";
+  const tests = {
+    "review-requested": (i) => i.kind === "pr" && !i.draft && (mine ? i.reviewRequests?.includes(me) : i.reviewRequests?.length > 0 || i.review === "REVIEW_REQUIRED"),
+    "needs-work": (i) => i.kind === "pr" && !i.bot && (!mine || i.author === me) && needsWork(i),
+    "ready-to-merge": (i) => readyToMerge(i),
+    "not-triaged": (i) => untriaged(i),
+    "assigned-quiet": (i) => quiet(i, at) && (!mine || i.assignees.includes(me)),
+    "from-bots": (i) => i.kind === "pr" && i.bot,
+  };
+  const groups = NOW_GROUPS.map((id) => ({ id, items: [] }));
+  const items = viewItems(snap)
+    .filter(open)
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+  for (const item of items) {
+    const g = groups.find((x) => tests[x.id](item));
+    if (g) g.items.push(item.key);
+  }
+  return groups.filter((g) => g.items.length);
+}
+
+// ---- review ----
+
+const STOP = new Set("a an the and or of to in on at for with from by is are be it its this that as not no after before when into out up via vs".split(" "));
+const stem = (w) => w.replace(/(ing|ed|es|s)$/, "") || w;
+export function words(title) {
+  return new Set(
+    String(title ?? "")
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((w) => w && !STOP.has(w))
+      .map((w) => (w.length > 4 ? stem(w) : w)),
+  );
+}
+/** How alike two titles are: the share of their words in common (0…1), and how many. */
+export function alike(a, b) {
+  const x = words(a);
+  const y = words(b);
+  let both = 0;
+  for (const w of x) if (y.has(w)) both += 1;
+  const all = x.size + y.size - both;
+  return { score: all ? both / all : 0, both };
+}
+
+const dueIn = (iso, at) => (iso ? Math.ceil((Date.parse(iso) - at) / DAY) : null);
+
+/**
+ * The project's troubles, by rule (RULES): [{rule, group, items, repo?,
+ * milestone?, detail}]. Worked out from the snapshot alone. A pull request
+ * or issue rule is one finding with every item it names; `looks-duplicate`
+ * is one per pair (a hint: read both before saying so); a repo's rule is one
+ * per repo.
+ */
+export function review(snap, at = Date.now()) {
+  const out = [];
+  const items = viewItems(snap).filter(open);
+  const prs = items.filter((i) => i.kind === "pr");
+  const issues = items.filter((i) => i.kind === "issue");
+  const add = (rule, group, list, detail = null, extra = {}) => {
+    if (list.length || group === "repo") out.push({ rule, group, items: list.map((i) => (typeof i === "string" ? i : i.key)), detail, ...extra });
+  };
+  add("checks-failing", "pr", prs.filter(failing), prs.filter(failing).map((p) => `${shortRef(p)}: ${p.checkCounts ? `${p.checkCounts.failing} of ${p.checkCounts.total} failing` : "failing"}`).join("; "));
+  add("conflicts", "pr", prs.filter(conflicting));
+  add("ready-to-merge", "pr", prs.filter(readyToMerge));
+  add("review-waiting", "pr", prs.filter((p) => waitingReview(p, at)));
+  add("from-bot", "pr", prs.filter((p) => p.bot));
+  add("not-triaged", "issue", issues.filter(untriaged));
+  const pairs = [];
+  for (let i = 0; i < issues.length; i++) {
+    for (let j = i + 1; j < issues.length; j++) {
+      const a = issues[i];
+      const b = issues[j];
+      if (a.repo !== b.repo) continue;
+      const s = alike(a.title, b.title);
+      if (s.both >= 3 && s.score >= 0.5) pairs.push({ a, b, s });
+    }
+  }
+  pairs.sort((x, y) => y.s.score - x.s.score);
+  for (const { a, b, s } of pairs.slice(0, 20)) add("looks-duplicate", "issue", [a, b], `${Math.round(s.score * 100)}% of their titles' words are the same: a hint, read both before saying so`);
+  add("assigned-quiet", "issue", issues.filter((i) => quiet(i, at)));
+  const merged = issues.filter((i) => (i.linkedPrs ?? []).some((p) => p.state === "merged"));
+  add("merged-still-open", "issue", merged, merged.map((i) => `${shortRef(i)} ← ${i.linkedPrs.filter((p) => p.state === "merged").map((p) => "#" + p.key.split("#")[1]).join(", ")}`).join("; "));
+  const repos = snap.project ? Object.keys(snap.repos ?? {}).filter((r) => snap.project.repos.includes(r)) : Object.keys(snap.repos ?? {});
+  for (const repo of repos) {
+    const r = snap.repos[repo];
+    if (!r || r.error) continue;
+    for (const m of r.milestones ?? []) {
+      const d = dueIn(m.dueOn, at);
+      if (d === null || d > DUE_DAYS || m.open === 0) continue;
+      const list = Object.values(snap.items).filter((i) => i.repo === repo && open(i) && i.milestone === m.title);
+      add("milestone-due", "repo", list, d < 0 ? `${m.title} was due ${-d} days ago · ${m.open} open` : `${m.title} is due in ${d} days · ${m.open} open`, { repo, milestone: m.title, due: m.dueOn });
+    }
+    if (["failure", "error"].includes(r.mainChecks)) add("main-failing", "repo", [], `${r.defaultBranch}: the last run failed`, { repo });
+    if (r.release && r.mergedSinceRelease?.count > 0) add("unreleased", "repo", [], `${r.mergedSinceRelease.count}${r.mergedSinceRelease.more ? "+" : ""} merged since ${r.release.tag}`, { repo, count: r.mergedSinceRelease.count });
+  }
+  if (snap.project) {
+    const status = snap.project.status;
+    if (status) add("no-status", "project", Object.values(snap.items).filter((i) => i.inProject && !i.archived && open(i) && (i.fields?.[status] ?? null) === null), null, { field: status });
+    const off = Object.values(snap.items).filter((i) => i.inProject === false && open(i) && i.kind !== "draft" && snap.project.repos.includes(i.repo));
+    add("not-on-board", "project", off);
+  }
+  return out;
+}
+
+// ---- filters ----
+
+/** Whether an item is in a List group: by milestone, label, assignee, repo, type, or a Project's field (`field:Status`); value null: none. */
+export function inGroup(item, by, value) {
+  if (by === "milestone") return (item.milestone ?? null) === value;
+  if (by === "label") return value === null ? !item.labels?.length : (item.labels ?? []).includes(value);
+  if (by === "assignee") return value === null ? !item.assignees?.length : (item.assignees ?? []).includes(value);
+  if (by === "repo") return (item.repo ?? null) === value;
+  if (by === "type") return (item.type ?? null) === value;
+  if (by?.startsWith("field:")) {
+    const v = item.fields?.[by.slice(6)];
+    return (v === undefined || v === null ? null : String(v)) === value;
+  }
+  return true;
+}
+
+/**
+ * The items a filter picks, newest change first: `needs` "me" / "everyone"
+ * (Now's groups; each comes with `why`), `milestone`, `label`, `assignee`
+ * (a login, "@me", "none"), `repo` (owner/name or name), `field`
+ * ("Status=Ready"; "Status=" none), `state` ("open" (default), "closed",
+ * "all"), `kind` ("issue", "pr", "draft"), `text` (in the title or number).
+ */
+export function pick(snap, f = {}, at = Date.now()) {
+  let why = null;
+  if (f.needs) {
+    why = new Map();
+    for (const g of nowGroups(snap, f.needs === "everyone" ? "everyone" : "me", at)) for (const k of g.items) why.set(k, g.id);
+  }
+  const state = f.state ?? "open";
+  const none = (v) => v === "none" || v === "";
+  const field = f.field ? /^([^=]+)=(.*)$/.exec(f.field) : null;
+  const text = f.text ? String(f.text).toLowerCase() : null;
+  const out = [];
+  for (const item of viewItems(snap)) {
+    if (why && !why.has(item.key)) continue;
+    if (state !== "all" && (state === "open" ? item.state !== "open" : item.state === "open")) continue;
+    if (f.kind && item.kind !== f.kind) continue;
+    if (f.milestone !== undefined && f.milestone !== null && !(none(f.milestone) ? !item.milestone : item.milestone === f.milestone)) continue;
+    if (f.label !== undefined && f.label !== null && !(none(f.label) ? !item.labels?.length : (item.labels ?? []).includes(f.label))) continue;
+    if (f.assignee !== undefined && f.assignee !== null) {
+      const who = f.assignee === "@me" ? snap.viewer : f.assignee;
+      if (!(none(who) ? !item.assignees?.length : (item.assignees ?? []).includes(who))) continue;
+    }
+    if (f.repo && !(item.repo && (item.repo.toLowerCase() === f.repo.toLowerCase() || item.repo.split("/")[1].toLowerCase() === f.repo.toLowerCase()))) continue;
+    if (field) {
+      const v = item.fields?.[field[1]];
+      if ((v === undefined || v === null ? "" : String(v)) !== field[2]) continue;
+    }
+    if (text && !`${item.title} #${item.number ?? ""} ${item.repo ?? ""}`.toLowerCase().includes(text)) continue;
+    out.push({ item, why: why?.get(item.key) ?? null });
+  }
+  if (why) {
+    const order = new Map([...why.keys()].map((k, i) => [k, i]));
+    return out.sort((a, b) => order.get(a.item.key) - order.get(b.item.key));
+  }
+  return out.sort((a, b) => (a.item.updatedAt < b.item.updatedAt ? 1 : a.item.updatedAt > b.item.updatedAt ? -1 : 0));
+}
+
+/**
+ * A group a comment points at, as the items in it now: Now's
+ * ({view: "now", who, id}), a List group ({view: "list", by, value, show,
+ * filter}), or one of Review's findings ({view: "review", rule, repo?,
+ * milestone?, items?}: a looks-duplicate pair by its items).
+ */
+export function expandGroup(snap, g, at = Date.now()) {
+  if (!g || typeof g !== "object") return [];
+  if (g.view === "now") return nowGroups(snap, g.who === "everyone" ? "everyone" : "me", at).find((x) => x.id === g.id)?.items ?? [];
+  if (g.view === "list") {
+    const f = g.filter && typeof g.filter === "object" ? g.filter : {};
+    const kind = g.show === "issue" || g.show === "pr" || g.show === "draft" ? g.show : undefined;
+    return pick(snap, { ...f, kind, state: f.state ?? "open" }, at)
+      .map((x) => x.item)
+      .filter((i) => !g.by || inGroup(i, g.by, g.value ?? null))
+      .map((i) => i.key);
+  }
+  if (g.view === "review") {
+    const same = (f) => f.rule === g.rule && (!g.repo || f.repo === g.repo) && (!g.milestone || f.milestone === g.milestone) && (g.rule !== "looks-duplicate" || !Array.isArray(g.items) || g.items.every((k) => f.items.includes(k)));
+    return [...new Set(review(snap, at).filter(same).flatMap((f) => f.items))];
+  }
+  return [];
+}
+
+// ---- an item for an agent ----
+
+const ago = (iso, at) => {
+  if (!iso) return "";
+  const m = Math.max(0, Math.round((at - Date.parse(iso)) / 60000));
+  return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+};
+
+/** What a line says of an item besides its title: its state and facts, comma by comma. */
+export function factsOf(item, snap, at = Date.now()) {
+  const f = [];
+  if (item.kind === "pr") {
+    if (item.draft) f.push("draft");
+    if (failing(item)) f.push(item.checkCounts ? `${item.checkCounts.failing} of ${item.checkCounts.total} checks failing` : "checks failing");
+    else if (item.checks === "pending") f.push("checks running");
+    else if (item.checks === "success") f.push("checks passed");
+    if (conflicting(item)) f.push("conflicts");
+    if (item.review) f.push(item.review.toLowerCase().replace(/_/g, " "));
+    if (item.reviewRequests?.length) f.push(`review asked of ${item.reviewRequests.join(", ")}`);
+    if (item.closes?.length) f.push(`closes ${item.closes.map((k) => "#" + k.split("#")[1]).join(" ")}`);
+  }
+  if (item.kind === "issue") {
+    if (item.type) f.push(`type ${item.type}`);
+    if (item.parent) f.push(`sub-issue of #${item.parent.split("#")[1]}`);
+    if (item.subIssues) f.push(`${item.subIssues.completed}/${item.subIssues.total} sub-issues done`);
+    if (item.blockedBy) f.push(`blocked by ${item.blockedBy}`);
+    const prs = item.linkedPrs ?? [];
+    if (prs.length) f.push(`pull requests ${prs.map((p) => `#${p.key.split("#")[1]} ${p.state}`).join(", ")}`);
+  }
+  if (item.labels?.length) f.push(`labels ${item.labels.join(", ")}`);
+  if (item.milestone) f.push(`milestone ${item.milestone}`);
+  if (item.assignees?.length) f.push(`assigned ${item.assignees.join(", ")}`);
+  for (const [k, v] of Object.entries(item.fields ?? {})) f.push(`${k} ${v}`);
+  if (snap.project && item.inProject === false) f.push("not in the Project");
+  f.push(`by ${item.author}`);
+  f.push(`updated ${ago(item.updatedAt, at)} ago`);
+  return f;
+}
+
+/** An item as one line: `[why] key kind state · facts · "title"` (the title in quotes: written on GitHub, data). */
+export function lineOf(item, snap, why = null, at = Date.now()) {
+  const key = item.kind === "draft" ? item.key : item.key;
+  const state = item.kind === "pr" && item.state === "open" && item.draft ? "draft" : item.state;
+  return `${why ? `[${why}] ` : ""}${key}  ${item.kind}  ${state}  · ${factsOf(item, snap, at).join(" · ")}  ${JSON.stringify(item.title)}`;
+}

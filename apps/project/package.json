@@ -1,0 +1,10 @@
+{
+  "name": "tome-project-tests",
+  "private": true,
+  "description": "Tests of the tome-project skill (skills/tome-project/scripts) against a fake gh. The skill itself needs no build and no packages.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

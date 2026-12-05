@@ -1,0 +1,662 @@
+// The tome-project skill against a fake gh (fake-gh.mjs) that answers from a
+// made-up GitHub (world.mjs): reading repos and a Project into the snapshot
+// and reading again only what changed; Now and every Review rule; the
+// filters; `apply` sending only the changes that can be undone, only on what
+// the person pointed at, recording each and putting it back; comments whose
+// group becomes its items when sent; a Project's fields and drafts; the one
+// sentence when gh's login lacks the project scope; the server answering for
+// opened projects only; and the page's words in three languages.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { makeWorld } from "./world.mjs";
+
+const dir = path.dirname(fileURLToPath(import.meta.url));
+const scripts = path.join(dir, "../../../skills/tome-project/scripts");
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-project-")));
+const LOG = path.join(tmp, "gh.log");
+process.env.TOME_PROJECT_GH = path.join(dir, "fake-gh.mjs");
+process.env.FAKE_GH_LOG = LOG;
+process.env.TOME_PROJECT_HOME = path.join(tmp, "home-0");
+
+const { parseSpec, Projects, loadSnapshot, findItem, Fail } = await import(path.join(scripts, "store.mjs"));
+const { sync, MIN_RATE } = await import(path.join(scripts, "sync.mjs"));
+const { nowGroups, review, pick, expandGroup, lineOf, ALL_RULES } = await import(path.join(scripts, "views.mjs"));
+const { apply, undo, Changes, CHAT_MAX, DIRECT } = await import(path.join(scripts, "apply.mjs"));
+const { Comments, cleanAnchor, describeThread } = await import(path.join(scripts, "comments.mjs"));
+const { detail, logTail, DATA_NOTE } = await import(path.join(scripts, "show.mjs"));
+const { handle, summary } = await import(path.join(scripts, "project.mjs"));
+const { SCOPE_FIX } = await import(path.join(scripts, "gh.mjs"));
+
+const REPOS = ["DDnim/tome-skill", "DDnim/agent-tome"];
+const PROJECT_URL = "https://github.com/users/DDnim/projects/3";
+const K = (n, repo = "DDnim/tome-skill") => `${repo}#${n}`;
+const DIRECT_MUTATIONS = new Set(["addLabelsToLabelable", "removeLabelsFromLabelable", "addAssigneesToAssignable", "removeAssigneesFromAssignable", "updateIssue", "updatePullRequest", "updateIssueIssueType", "addSubIssue", "removeSubIssue", "addBlockedBy", "removeBlockedBy", "closeIssue", "reopenIssue", "closePullRequest", "reopenPullRequest", "updateProjectV2ItemFieldValue", "clearProjectV2ItemFieldValue", "addProjectV2ItemById", "deleteProjectV2Item", "archiveProjectV2Item", "unarchiveProjectV2Item"]);
+
+let homes = 0;
+let worlds = 0;
+/** A new made-up GitHub (edited by `edit`) and a new home for the skill's own files. */
+function setup(edit) {
+  process.env.TOME_PROJECT_HOME = path.join(tmp, `home-${++homes}`);
+  const w = makeWorld();
+  edit?.(w);
+  const file = path.join(tmp, `world-${++worlds}.json`);
+  fs.writeFileSync(file, JSON.stringify(w));
+  process.env.FAKE_GH_WORLD = file;
+  return {
+    get: () => JSON.parse(fs.readFileSync(file, "utf8")),
+    change(f) {
+      const v = JSON.parse(fs.readFileSync(file, "utf8"));
+      f(v);
+      fs.writeFileSync(file, JSON.stringify(v));
+    },
+  };
+}
+const calls = () => (fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+/** What gh was asked from now on: `mark()` then `since()`. */
+function recorder() {
+  const start = calls().length;
+  return () => calls().slice(start);
+}
+const mutations = (list) => list.filter((c) => c.graphql === "mutation");
+
+async function openRepos(words = REPOS) {
+  const projects = new Projects();
+  const entry = projects.add(parseSpec(words));
+  const r = await sync(entry, { projects });
+  return { projects, entry, r, snap: () => loadSnapshot(entry.id) };
+}
+async function openProject() {
+  const projects = new Projects();
+  const entry = projects.add(parseSpec([PROJECT_URL]));
+  const r = await sync(entry, { projects });
+  return { projects, entry: projects.get(entry.id), r, snap: () => loadSnapshot(entry.id) };
+}
+const issueOf = (w, n, repo = "DDnim/tome-skill") => w.repos[repo].issues.find((i) => i.number === n) ?? w.repos[repo].pulls.find((i) => i.number === n);
+
+// ---- reading ----
+
+test("open: words become a project (repos, or a Project's address); a Project is opened alone", () => {
+  const a = parseSpec(["DDnim/tome-skill", "https://github.com/DDnim/agent-tome", "ddnim/TOME-SKILL"]);
+  assert.equal(a.kind, "repos");
+  assert.deepEqual(a.repos, ["DDnim/tome-skill", "DDnim/agent-tome"]);
+  assert.equal(a.key, "repos:ddnim/agent-tome,ddnim/tome-skill");
+  const p = parseSpec([PROJECT_URL + "/views/2"]);
+  assert.equal(p.kind, "project");
+  assert.deepEqual(p.project, { ownerType: "user", owner: "DDnim", number: 3, url: PROJECT_URL });
+  assert.equal(parseSpec(["https://github.com/orgs/some-org/projects/12"]).project.ownerType, "org");
+  assert.throws(() => parseSpec([PROJECT_URL, "DDnim/tome-skill"]), /opened alone/);
+  assert.throws(() => parseSpec(["not a repo"]), /not a repo/);
+});
+
+test("sync reads each repo in one query: open issues and pull requests, milestones, labels, release, default branch", async () => {
+  setup();
+  const since = recorder();
+  const { r, snap } = await openRepos();
+  assert.ok(r.syncedAt, JSON.stringify(r));
+  const queries = since().filter((c) => c.graphql === "query");
+  assert.deepEqual(queries.map((c) => c.op), ["RepoItems", "RepoItems"], "one query a repo");
+  assert.deepEqual(queries[0].variables.states, ["OPEN"], "the first time: the open issues");
+  assert.equal(queries[0].variables.since, null);
+  const s = snap();
+  assert.equal(s.viewer, "DDnim");
+  assert.equal(s.items[K(53)], undefined, "a closed issue is not read the first time");
+  const pr = s.items[K(65)];
+  assert.equal(pr.kind, "pr");
+  assert.equal(pr.checks, "failure");
+  assert.deepEqual(pr.checkCounts, { failing: 2, pending: 0, passing: 3, total: 5 });
+  assert.deepEqual(pr.closes, [K(61)]);
+  assert.equal(s.items[K(68)].bot, true);
+  assert.equal(s.items[K(68)].author, "dependabot[bot]");
+  assert.equal(s.items[K(64)].mergeable, "CONFLICTING");
+  const i61 = s.items[K(61)];
+  assert.deepEqual(i61.linkedPrs.map((p) => `${p.key} ${p.state}`).sort(), [`${K(63)} merged`, `${K(65)} open`]);
+  assert.deepEqual(s.items[K(52)].subIssues, { total: 2, completed: 1 });
+  assert.equal(s.items[K(54)].parent, K(52));
+  assert.equal(s.items[K(54)].blockedBy, 1);
+  const repo = s.repos["DDnim/tome-skill"];
+  assert.equal(repo.release.tag, "v0.8.0");
+  assert.equal(repo.mergedSinceRelease.count, 1);
+  assert.deepEqual(repo.milestones.map((m) => [m.title, m.open]), [["v0.9", 3], ["v1.0", 3]]);
+  assert.equal(s.repos["DDnim/agent-tome"].mainChecks, "failure");
+  assert.ok(s.rate.remaining < 5000 && s.rate.used >= 2);
+});
+
+test("the next sync asks only for issues changed since (filterBy.since) and keeps the rest; a pull request no longer open is merged or closed", async () => {
+  const gh = setup();
+  const { entry, snap } = await openRepos();
+  const before = snap();
+  gh.change((w) => {
+    const i = issueOf(w, 70);
+    i.title = "tome-md: wide tables scroll sideways";
+    i.updatedAt = new Date().toISOString();
+    Object.assign(issueOf(w, 67), { state: "MERGED", mergedAt: new Date().toISOString() });
+    Object.assign(issueOf(w, 72), { state: "CLOSED", closedAt: new Date().toISOString() });
+    Object.assign(issueOf(w, 69), { state: "CLOSED", stateReason: "NOT_PLANNED", updatedAt: new Date().toISOString() });
+  });
+  const since = recorder();
+  await sync(entry);
+  const q = since().filter((c) => c.op === "RepoItems");
+  assert.equal(q.length, 2);
+  assert.equal(q[0].variables.states, null, "after the first time: every state");
+  assert.ok(q[0].variables.since && q[0].variables.since < before.syncedAt, "since the last sync, a little before");
+  const s = snap();
+  assert.equal(s.items[K(70)].title, "tome-md: wide tables scroll sideways");
+  assert.equal(s.items[K(71)].title, before.items[K(71)].title, "what did not change is kept");
+  assert.equal(s.items[K(67)].state, "merged");
+  assert.equal(s.items[K(72)].state, "closed");
+  assert.equal(s.items[K(69)].state, "closed");
+  assert.equal(s.items[K(69)].reason, "not_planned");
+});
+
+test("sync never runs twice at once, and does not read when the hour's rate is low", async () => {
+  setup((w) => (w.rate.remaining = MIN_RATE));
+  const { entry, snap } = await openRepos(["DDnim/tome-skill"]);
+  assert.ok(snap().rate.remaining < MIN_RATE);
+  const since = recorder();
+  const r = await sync(entry);
+  assert.equal(r.skipped, "rate");
+  assert.deepEqual(since(), [], "nothing was asked");
+  setup();
+  const two = await openRepos(["DDnim/tome-skill"]);
+  const [a, b] = await Promise.all([sync(two.entry), sync(two.entry)]);
+  assert.equal([a, b].filter((x) => x.busy).length, 1, "one of two at once is busy");
+});
+
+test("a repo that is not there, among others, is said and the rest is read", async () => {
+  setup();
+  const { snap } = await openRepos(["DDnim/tome-skill", "DDnim/no-such-repo"]);
+  const s = snap();
+  assert.match(s.repos["DDnim/no-such-repo"].error, /Could not resolve/);
+  assert.ok(s.items[K(71)]);
+  setup((w) => (w.loggedOut = true));
+  const out = await openRepos(["DDnim/tome-skill"]);
+  assert.equal(out.r.error.kind, "auth");
+  assert.equal(out.r.error.fix, "gh auth login");
+});
+
+// ---- Now, Review, filters ----
+
+test("Now: what waits for the person, by why; and for everyone", async () => {
+  setup();
+  const { snap } = await openRepos();
+  const s = snap();
+  const me = Object.fromEntries(nowGroups(s, "me").map((g) => [g.id, g.items]));
+  assert.deepEqual(me["review-requested"], [K(72)]);
+  assert.deepEqual(me["needs-work"], [K(65)]);
+  assert.deepEqual(me["ready-to-merge"], [K(67)]);
+  assert.deepEqual(me["not-triaged"].sort(), [K(71), K(40, "DDnim/agent-tome")].sort());
+  assert.deepEqual(me["assigned-quiet"], [K(69)]);
+  assert.deepEqual(me["from-bots"], [K(68)]);
+  const all = Object.fromEntries(nowGroups(s, "everyone").map((g) => [g.id, g.items]));
+  assert.deepEqual(all["needs-work"].sort(), [K(64), K(65)].sort());
+  assert.deepEqual(all["assigned-quiet"].sort(), [K(60), K(69)].sort());
+});
+
+test("review: every rule finds what it looks for", async () => {
+  setup();
+  const { snap } = await openRepos();
+  const found = review(snap());
+  const by = (rule) => found.filter((f) => f.rule === rule);
+  const items = (rule) => by(rule).flatMap((f) => f.items).sort();
+  assert.deepEqual(items("checks-failing"), [K(65)]);
+  assert.match(by("checks-failing")[0].detail, /2 of 5 failing/);
+  assert.deepEqual(items("conflicts"), [K(64)]);
+  assert.deepEqual(items("ready-to-merge"), [K(67)]);
+  assert.deepEqual(items("review-waiting"), [K(72)]);
+  assert.deepEqual(items("from-bot"), [K(68)]);
+  assert.deepEqual(items("not-triaged"), [K(40, "DDnim/agent-tome"), K(71)].sort());
+  assert.deepEqual(items("looks-duplicate"), [K(58), K(66)].sort());
+  assert.match(by("looks-duplicate")[0].detail, /a hint/);
+  assert.deepEqual(items("assigned-quiet"), [K(60), K(69)].sort());
+  assert.deepEqual(items("merged-still-open"), [K(61)]);
+  assert.equal(by("milestone-due").length, 1);
+  assert.equal(by("milestone-due")[0].milestone, "v0.9");
+  assert.deepEqual(items("milestone-due"), [K(61), K(62), K(66)].sort());
+  assert.deepEqual(by("main-failing").map((f) => f.repo), ["DDnim/agent-tome"]);
+  assert.deepEqual(by("unreleased").map((f) => [f.repo, f.count]), [["DDnim/tome-skill", 1]]);
+  for (const rule of ["no-status", "not-on-board"]) assert.equal(by(rule).length, 0, `${rule} is a Project's`);
+});
+
+test("items: the filters, and one line an item with the title quoted", async () => {
+  setup();
+  const { snap } = await openRepos();
+  const s = snap();
+  const keys = (f) => pick(s, f).map((x) => x.item.key).sort();
+  assert.deepEqual(keys({ milestone: "v0.9" }), [K(61), K(62), K(66)].sort());
+  assert.deepEqual(keys({ milestone: "none", kind: "issue", repo: "agent-tome" }), [K(40, "DDnim/agent-tome"), K(41, "DDnim/agent-tome")].sort());
+  assert.deepEqual(keys({ label: "dependencies" }), [K(68)]);
+  assert.deepEqual(keys({ assignee: "@me" }), [K(52), K(54), K(61), K(69)].sort());
+  assert.deepEqual(keys({ assignee: "mika-dev", kind: "issue" }), [K(58), K(62)].sort());
+  assert.deepEqual(keys({ repo: "DDnim/agent-tome", kind: "pr" }), [K(42, "DDnim/agent-tome")]);
+  assert.deepEqual(keys({ text: "safari" }), [K(58), K(66)].sort());
+  const needs = pick(s, { needs: "me" });
+  assert.equal(needs[0].why, "review-requested");
+  const line = lineOf(s.items[K(65)], s, "needs-work");
+  assert.match(line, /^\[needs-work\] DDnim\/tome-skill#65 {2}pr {2}open/);
+  assert.match(line, /2 of 5 checks failing/);
+  assert.ok(line.endsWith(JSON.stringify("tome-slides: speaker view keeps its window size")));
+});
+
+test("show: a pull request's checks with the failing job's log, reviews, open threads and files; an issue's sub-issues and parent; marked as data", async () => {
+  setup();
+  const { snap } = await openRepos();
+  const s = snap();
+  const pr = await detail(s.items[K(65)]);
+  assert.equal(pr.detail.note, DATA_NOTE);
+  const checks = pr.detail.checks;
+  assert.deepEqual(checks.slice(0, 2).map((c) => c.state), ["failure", "failure"], "the failing ones first");
+  assert.equal(checks[0].name, "CI / test (20)");
+  assert.deepEqual(checks[0].log, ["npm test", "✖ speaker view keeps its size (12ms)", "  AssertionError: 1280 !== 960", "Error: Process completed with exit code 1."].map((l) => l), "the log's end, no timestamps or colours");
+  assert.equal(checks[1].log, undefined, "a log GitHub no longer has is left out");
+  assert.ok(checks.some((c) => c.name === "preview/deploy" && c.state === "success"));
+  assert.deepEqual(pr.detail.files.map((f) => f.path), ["skills/tome-slides/scripts/page/present.js", "apps/slides/test/slides.test.js"]);
+  const conflict = await detail(s.items[K(64)]);
+  assert.equal(conflict.detail.reviews[0].state, "CHANGES_REQUESTED");
+  assert.equal(conflict.detail.threads[0].path, "skills/tome-design/scripts/page/canvas.js");
+  assert.equal(conflict.detail.threads[0].line, 88);
+  assert.equal(conflict.detail.mergeState, "DIRTY");
+  const parent = await detail(s.items[K(52)]);
+  assert.deepEqual(parent.detail.subIssues.map((x) => `${x.key} ${x.state}`), [`${K(53)} closed`, `${K(54)} open`]);
+  const child = await detail(s.items[K(54)]);
+  assert.equal(child.detail.parent.key, K(52));
+  assert.deepEqual(child.detail.blockedBy.map((x) => x.key), [K(49)]);
+  const i62 = await detail(s.items[K(62)]);
+  assert.deepEqual(i62.detail.pullRequests.map((x) => x.key), [K(64)]);
+  assert.equal(i62.detail.comments[0].text, "I have a fix in #64.");
+});
+
+test("logTail: the lines up to the last error, without timestamps and colours", () => {
+  const text = ["2026-01-01T00:00:00.1Z ##[group]Setup", "2026-01-01T00:00:00.2Z a", "2026-01-01T00:00:00.3Z ##[endgroup]", "2026-01-01T00:00:01Z \u001b[31mfail\u001b[0m", "2026-01-01T00:00:02Z ##[error]boom", "2026-01-01T00:00:03Z Post job cleanup."].join("\n");
+  assert.deepEqual(logTail(text), ["a", "fail", "Error: boom"]);
+  assert.deepEqual(logTail("x\ny\nPost job cleanup.\nz"), ["x", "y"]);
+  assert.equal(logTail(Array.from({ length: 50 }, (_, i) => `l${i}`).join("\n"), 3).length, 3);
+});
+
+// ---- apply and undo ----
+
+test("apply sends each change that can be undone, records it with its old value, and undo puts it back", async () => {
+  const gh = setup();
+  const { entry, snap } = await openRepos();
+  const comments = new Comments();
+  const since = recorder();
+  const r = await apply(entry, snap(), comments, {
+    for: "chat",
+    ops: [
+      { do: "label", item: "#71", add: ["bug"] },
+      { do: "assignee", item: "#71", add: ["@me", "okabe-k"] },
+      { do: "milestone", item: "#71", to: "v0.9" },
+      { do: "type", item: "#71", to: "bug" },
+      { do: "close", item: "#58", reason: "duplicate", duplicateOf: "#66" },
+      { do: "parent", item: "#70", to: "#52" },
+      { do: "blocked-by", item: "#70", add: ["#49"] },
+      { do: "close", item: "tome-skill#72" },
+      { do: "label", item: "#68", remove: ["dependencies"] },
+    ],
+  });
+  assert.deepEqual(r.refused, []);
+  assert.deepEqual(r.failed, []);
+  assert.equal(r.undo.length, 9);
+  const sent = mutations(since()).map((c) => c.field);
+  assert.deepEqual(sent, ["addLabelsToLabelable", "addAssigneesToAssignable", "updateIssue", "updateIssueIssueType", "closeIssue", "addSubIssue", "addBlockedBy", "closePullRequest", "removeLabelsFromLabelable"]);
+  const dup = mutations(since()).find((c) => c.field === "closeIssue").input;
+  assert.equal(dup.stateReason, "DUPLICATE");
+  assert.equal(dup.duplicateIssueId, "I_DDnim/tome-skill#66");
+  let w = gh.get();
+  assert.deepEqual(issueOf(w, 71).labels, ["bug"]);
+  assert.deepEqual(issueOf(w, 71).assignees, ["DDnim", "okabe-k"]);
+  assert.equal(issueOf(w, 71).milestone, "v0.9");
+  assert.equal(issueOf(w, 71).type, "Bug");
+  assert.equal(issueOf(w, 58).state, "CLOSED");
+  assert.equal(issueOf(w, 58).duplicateOf, 66);
+  assert.equal(issueOf(w, 70).parent, 52);
+  assert.deepEqual(issueOf(w, 70).blockedBy, [49]);
+  assert.equal(issueOf(w, 72).state, "CLOSED");
+  assert.deepEqual(issueOf(w, 68).labels, []);
+  const s = snap();
+  assert.deepEqual(s.items[K(71)].labels, ["bug"], "the snapshot follows");
+  assert.equal(s.items[K(58)].state, "closed");
+  const log = new Changes(entry.id).load().list;
+  assert.equal(log.length, 9);
+  const m = log.find((c) => c.do === "milestone");
+  assert.deepEqual([m.from, m.to, m.for, m.by, m.item], [null, "v0.9", "chat", "agent", K(71)]);
+  assert.equal(m.what, "milestone none → v0.9");
+  assert.ok(m.at);
+  // Again: nothing to send.
+  const again = await apply(entry, snap(), comments, { for: "chat", ops: [{ do: "label", item: "#71", add: ["bug"] }] });
+  assert.equal(again.done[0].unchanged, true);
+  // Undo each, newest first.
+  const undoSince = recorder();
+  for (const id of [...r.undo].reverse()) {
+    const u = await undo(entry, snap(), id);
+    assert.ok(u.undone, JSON.stringify(u));
+  }
+  assert.deepEqual(mutations(undoSince()).map((c) => c.field), ["addLabelsToLabelable", "reopenPullRequest", "removeBlockedBy", "removeSubIssue", "reopenIssue", "updateIssueIssueType", "updateIssue", "removeAssigneesFromAssignable", "removeLabelsFromLabelable"]);
+  w = gh.get();
+  const first = makeWorld();
+  for (const n of [71, 58, 70, 72, 68]) {
+    const a = issueOf(w, n);
+    const b = issueOf(first, n);
+    assert.deepEqual([a.state, a.labels, a.assignees, a.milestone, a.type ?? null, a.parent ?? null, a.blockedBy ?? []], [b.state, b.labels, b.assignees, b.milestone, b.type ?? null, b.parent ?? null, b.blockedBy ?? []], `#${n} is as it was`);
+  }
+  const after = new Changes(entry.id).load().list;
+  assert.equal(after.length, 18);
+  assert.ok(after.filter((c) => !c.undoOf).every((c) => c.undone));
+  const twice = await undo(entry, snap(), r.undo[0]);
+  assert.match(twice.refused, /put back already/);
+});
+
+test("undo leaves an item that changed since it was sent, and says what it is now", async () => {
+  const gh = setup();
+  const { entry, snap } = await openRepos();
+  const r = await apply(entry, snap(), new Comments(), { for: "chat", ops: [{ do: "milestone", item: "#71", to: "v0.9" }] });
+  gh.change((w) => (issueOf(w, 71).milestone = "v1.0"));
+  const since = recorder();
+  const u = await undo(entry, snap(), r.undo[0]);
+  assert.match(u.refused, /no longer what c1 made it/);
+  assert.equal(u.now, "v1.0");
+  assert.deepEqual(mutations(since()), []);
+  assert.equal(issueOf(gh.get(), 71).milestone, "v1.0");
+});
+
+test("apply refuses, with why, every change that is not one that can be undone, and sends none of them", async () => {
+  setup();
+  const { entry, snap } = await openRepos();
+  const since = recorder();
+  const kinds = ["comment", "new-issue", "sub-issue", "edit", "title", "body", "review", "merge", "delete-branch", "transfer", "delete", "lock", "draft", "convert-draft", "status-update", "rename-repo", ""];
+  const r = await apply(entry, snap(), new Comments(), { for: "chat", ops: kinds.map((k) => ({ do: k, item: "#71", text: "hello" })) });
+  assert.equal(r.done.length, 0);
+  assert.equal(r.refused.length, kinds.length);
+  for (const x of r.refused) assert.ok(x.why.length > 10, x.why);
+  assert.match(r.refused.find((x) => x.do === "comment").why, /in the person's name/);
+  assert.match(r.refused.find((x) => x.do === "merge").why, /cannot be taken back/);
+  assert.match(r.refused.find((x) => x.do === "rename-repo").why, /not a change made from here/);
+  assert.deepEqual(since(), [], "GitHub was not asked anything");
+  for (const d of DIRECT) assert.ok(!kinds.includes(d));
+  // What GitHub has no such thing for: refused, and nothing sent.
+  const bad = await apply(entry, snap(), new Comments(), {
+    for: "chat",
+    ops: [
+      { do: "label", item: "#71", add: ["no-such-label"] },
+      { do: "milestone", item: "#71", to: "v9" },
+      { do: "close", item: "#71", reason: "duplicate" },
+      { do: "type", item: "#65", to: "Bug" },
+      { do: "field", item: "#71", field: "Status", to: "Ready" },
+      { do: "label", item: "#999", add: ["bug"] },
+    ],
+  });
+  assert.equal(bad.done.length, 0);
+  assert.deepEqual(bad.refused.map((x) => x.op), [0, 1, 2, 3, 4, 5]);
+  assert.match(bad.refused[0].why, /making a label is not a change made from here/);
+  assert.match(bad.refused[3].why, /does not apply to a pull request/);
+  assert.match(bad.refused[4].why, /repos, not a GitHub Project/);
+  assert.match(bad.refused[5].why, /not an item of this project/);
+  assert.deepEqual(mutations(since()), []);
+});
+
+test("apply changes only what the person pointed at: a comment's items and those named in it; at most 5 items from the chat", async () => {
+  setup();
+  const { entry, snap } = await openRepos();
+  const comments = new Comments();
+  const since = recorder();
+  const none = await apply(entry, snap(), comments, { ops: [{ do: "label", item: "#71", add: ["bug"] }] });
+  assert.match(none.refused[0].why, /no "for"/);
+  const t = comments.add(entry, snap(), { anchor: { items: [K(62)] }, text: "close the duplicate of this, #66 too", send: true });
+  const r = await apply(entry, snap(), comments, {
+    for: t.id,
+    ops: [
+      { do: "label", item: "#62", add: ["docs"] },
+      { do: "milestone", item: "#66", to: "v1.0" },
+      { do: "label", item: "#64", add: ["docs"] },
+    ],
+  });
+  assert.deepEqual(r.done.map((d) => d.item), [K(62), K(66)], "the comment's item and the one named in it");
+  assert.equal(r.refused.length, 1);
+  assert.match(r.refused[0].why, /comment 1 does not point at tome-skill#64/);
+  assert.deepEqual(new Changes(entry.id).load().list.map((c) => c.for), [{ thread: t.id, n: 1 }, { thread: t.id, n: 1 }]);
+  const byNumber = await apply(entry, snap(), comments, { for: "comment 1", ops: [{ do: "label", item: "#62", remove: ["docs"] }] });
+  assert.equal(byNumber.done.length, 1);
+  const draft = comments.add(entry, snap(), { anchor: { items: [K(71)] }, text: "label this", send: false });
+  const notSent = await apply(entry, snap(), comments, { for: draft.id, ops: [{ do: "label", item: "#71", add: ["bug"] }] });
+  assert.match(notSent.refused[0].why, /has not been sent by the person/);
+  comments.resolve(t.id, true);
+  const resolved = await apply(entry, snap(), comments, { for: t.id, ops: [{ do: "label", item: "#62", add: ["docs"] }] });
+  assert.match(resolved.refused[0].why, /resolved/);
+  const six = [71, 70, 69, 66, 62, 61].map((n) => ({ do: "label", item: `#${n}`, add: ["docs"] }));
+  assert.equal(CHAT_MAX, 5);
+  const tooMany = await apply(entry, snap(), comments, { for: "chat", ops: six });
+  assert.equal(tooMany.done.length, 0);
+  assert.equal(tooMany.refused.length, 6);
+  assert.match(tooMany.refused[0].why, /at most 5 go from the chat/);
+  const five = await apply(entry, snap(), comments, { for: "chat", ops: six.slice(0, 5) });
+  assert.equal(five.done.length, 5);
+  assert.equal(mutations(since()).length, 2 + 1 + 5);
+});
+
+test("a group a comment points at becomes its items when it is sent, and stays so", async () => {
+  const gh = setup();
+  const { entry, snap } = await openRepos();
+  const comments = new Comments();
+  const kept = comments.add(entry, snap(), { anchor: { items: [], group: { view: "now", who: "me", id: "not-triaged" }, label: "New, not triaged" }, text: "label these", send: false });
+  assert.equal(kept.anchor.expandedAt, undefined, "a pending one is not expanded yet");
+  const sent = comments.send(kept.id, snap()).thread;
+  assert.deepEqual(sent.anchor.items.map((i) => i.key).sort(), [K(40, "DDnim/agent-tome"), K(71)].sort());
+  assert.ok(sent.anchor.expandedAt);
+  const review = comments.add(entry, snap(), { anchor: { items: [], group: { view: "review", rule: "looks-duplicate", items: [K(66), K(58)] } }, text: "close one", send: true });
+  assert.deepEqual(review.anchor.items.map((i) => i.key).sort(), [K(58), K(66)].sort());
+  const list = comments.add(entry, snap(), { anchor: { items: [], group: { view: "list", by: "milestone", value: "v0.9", show: "issue", filter: { repo: "tome-skill" } } }, text: "move these", send: true });
+  assert.deepEqual(list.anchor.items.map((i) => i.key).sort(), [K(61), K(62), K(66)].sort());
+  const part = comments.add(entry, snap(), { anchor: { items: [K(65)], part: { kind: "check", name: "CI / test (20)" } }, text: "why?", send: true });
+  assert.deepEqual(part.anchor.part, { kind: "check", name: "CI / test (20)" });
+  assert.throws(() => cleanAnchor(snap(), { items: [K(65), K(64)], part: { kind: "check", name: "x" } }), /a part is of one item/);
+  assert.throws(() => cleanAnchor(snap(), { items: ["DDnim/tome-skill#999"] }), /not an item/);
+  // The items change on GitHub: the comment keeps what it pointed at, and tells how they are now.
+  gh.change((w) => Object.assign(issueOf(w, 71), { labels: ["bug"], updatedAt: new Date().toISOString(), title: "tome-md: footnotes" }));
+  await sync(entry);
+  const again = comments.find(kept.id).thread;
+  assert.deepEqual(again.anchor.items.map((i) => i.key).sort(), [K(40, "DDnim/agent-tome"), K(71)].sort());
+  const told = describeThread(entry, snap(), again, "x");
+  assert.equal(told.about, "group");
+  assert.deepEqual(told.items.find((i) => i.key === K(71)).now, { title: "tome-md: footnotes", state: "open" });
+  assert.deepEqual(expandGroup(snap(), { view: "now", who: "me", id: "not-triaged" }), [K(40, "DDnim/agent-tome")]);
+});
+
+// ---- a GitHub Project ----
+
+test("a Project opens from its address: its fields, its items with their values, drafts, and the repos it links", async () => {
+  setup((w) => (w.scopes = ["repo", "project"]));
+  const { entry, r, snap } = await openProject();
+  assert.ok(r.syncedAt, JSON.stringify(r));
+  assert.equal(entry.title, "Tome skills roadmap");
+  assert.deepEqual(entry.linked, ["DDnim/tome-skill"]);
+  const s = snap();
+  assert.equal(s.project.status, "Status");
+  assert.deepEqual(s.project.fields.map((f) => `${f.name}:${f.type}`), ["Title:title", "Status:single", "Priority:single", "Iteration:iteration", "Estimate:number"]);
+  assert.deepEqual(s.project.fields.find((f) => f.name === "Iteration").iterations.map((i) => [i.title, i.done]), [["Iteration 7", true], ["Iteration 8", false], ["Iteration 9", false]]);
+  assert.deepEqual(s.items[K(52)].fields, { Status: "In progress", Priority: "P1", Iteration: "Iteration 8", Estimate: 5 });
+  assert.equal(s.items[K(52)].projectItem, "PVTI_52");
+  const draft = s.items["draft:PVTI_d1"];
+  assert.equal(draft.kind, "draft");
+  assert.equal(draft.repo, null);
+  assert.equal(draft.number, null);
+  assert.equal(draft.fields.Status, "Todo");
+  assert.equal(s.items[K(44)].archived, true);
+  assert.equal(s.items[K(71)].inProject, false, "open in a linked repo, not on the board");
+  assert.equal(findItem(s, "draft:PVTI_d1").title, "Homebrew formula: one command installs every skill");
+  const sum = summary(entry);
+  assert.equal(sum.kind, "project");
+  assert.equal(sum.project.url, PROJECT_URL);
+  assert.equal(sum.project.status, "Status");
+  assert.ok(sum.items.some((i) => i.key === "draft:PVTI_d1"));
+  assert.deepEqual(pick(s, { field: "Status=In progress" }).map((x) => x.item.key).sort(), [K(52), K(64)].sort());
+  assert.deepEqual(pick(s, { field: "Status=" }).map((x) => x.item.key), [K(49)]);
+  assert.ok(!pick(s, {}).some((x) => x.item.key === K(71)), "only what is on the board");
+  const found = review(s);
+  assert.deepEqual(found.find((f) => f.rule === "no-status").items, [K(49)]);
+  const off = found.find((f) => f.rule === "not-on-board").items;
+  assert.ok(off.includes(K(71)) && off.includes(K(65)) && !off.includes(K(52)));
+  assert.deepEqual(expandGroup(s, { view: "list", by: "field:Status", value: "Ready", show: "all", filter: {} }), [K(61)]);
+  const d = await detail(s.items["draft:PVTI_d1"]);
+  assert.equal(d.detail.body, "brew install … for every skill at once.");
+  const i52 = await detail(s.items[K(52)], { projectId: s.project.id });
+  assert.equal(i52.fields.Priority, "P1");
+});
+
+test("a Project's field values, archiving and adding are sent, recorded and undone", async () => {
+  const gh = setup((w) => (w.scopes = ["repo", "project"]));
+  const { entry, snap } = await openProject();
+  const since = recorder();
+  const r = await apply(entry, snap(), new Comments(), {
+    for: "chat",
+    ops: [
+      { do: "field", item: "#62", field: "status", to: "ready" },
+      { do: "field", item: "#62", field: "Iteration", to: "Iteration 9" },
+      { do: "field", item: "#52", field: "Estimate", to: 8 },
+      { do: "field", item: "draft:PVTI_d1", field: "Priority", to: null },
+      { do: "archive", item: "#64" },
+      { do: "add-to-project", item: "#71" },
+    ],
+  });
+  assert.deepEqual(r.refused, []);
+  assert.deepEqual(r.failed, []);
+  const sent = mutations(since());
+  assert.deepEqual(sent.map((c) => c.field), ["updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "clearProjectV2ItemFieldValue", "archiveProjectV2Item", "addProjectV2ItemById"]);
+  assert.deepEqual(sent[0].input, { projectId: "PVT_roadmap3", itemId: "PVTI_62", fieldId: "F_status", value: { singleSelectOptionId: "O_ready" } });
+  assert.deepEqual(sent[1].input.value, { iterationId: "IT_9" });
+  assert.deepEqual(sent[2].input.value, { number: 8 });
+  const p = gh.get().projects["user:DDnim:3"];
+  const item = (id) => p.items.find((x) => x.id === id);
+  assert.equal(item("PVTI_62").values.Status, "Ready");
+  assert.equal(item("PVTI_62").values.Iteration, "Iteration 9");
+  assert.equal(item("PVTI_52").values.Estimate, 8);
+  assert.equal(item("PVTI_d1").values.Priority, undefined);
+  assert.equal(item("PVTI_64").archived, true);
+  assert.ok(p.items.some((x) => x.content?.number === 71));
+  const s = snap();
+  assert.equal(s.items[K(62)].fields.Status, "Ready");
+  assert.equal(s.items[K(71)].inProject, true);
+  const log = new Changes(entry.id).load().list;
+  assert.equal(log[0].what, "Status Todo → Ready");
+  const undoSince = recorder();
+  for (const id of [...r.undo].reverse()) assert.ok((await undo(entry, snap(), id)).undone);
+  assert.deepEqual(mutations(undoSince()).map((c) => c.field), ["deleteProjectV2Item", "unarchiveProjectV2Item", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue"]);
+  const back = gh.get().projects["user:DDnim:3"];
+  const first = makeWorld().projects["user:DDnim:3"];
+  for (const x of first.items) assert.deepEqual(back.items.find((y) => y.id === x.id).values, x.values, x.id);
+  assert.ok(!back.items.some((x) => x.content?.number === 71));
+  const bad = await apply(entry, snap(), new Comments(), {
+    for: "chat",
+    ops: [
+      { do: "field", item: "#62", field: "Status", to: "Blocked" },
+      { do: "field", item: "#62", field: "Title", to: "x" },
+      { do: "field", item: "#71", field: "Status", to: "Ready" },
+      { do: "label", item: "draft:PVTI_d1", add: ["bug"] },
+    ],
+  });
+  assert.equal(bad.done.length, 0);
+  assert.match(bad.refused[0].why, /no option Blocked \(Todo, In progress, Ready, Done\)/);
+  assert.match(bad.refused[1].why, /not set from here/);
+  assert.match(bad.refused[2].why, /not in the Project/);
+  assert.match(bad.refused[3].why, /does not apply to a draft/);
+});
+
+test("without the project scope: one sentence and the command for the person; repos still open", async () => {
+  setup();
+  const { r, snap, entry } = await openProject();
+  assert.equal(r.error.kind, "scope");
+  assert.equal(r.error.fix, SCOPE_FIX);
+  assert.equal(SCOPE_FIX, "gh auth refresh -s project");
+  assert.match(r.error.message, /^Reading a GitHub Project needs the project scope/);
+  assert.equal(snap().error.kind, "scope");
+  assert.equal(summary(entry).error.fix, "gh auth refresh -s project");
+  const repos = await openRepos(["DDnim/tome-skill"]);
+  assert.ok(repos.r.syncedAt);
+  // The command says it too, and runs nothing for the person.
+  const since = recorder();
+  const cli = spawnSync(process.execPath, [path.join(scripts, "project.mjs"), "sync", entry.id], { env: process.env, encoding: "utf8" });
+  assert.equal(cli.status, 1);
+  assert.equal(JSON.parse(cli.stdout).run, "gh auth refresh -s project");
+  assert.ok(since().every((c) => c.graphql === "query"), "no auth command was run");
+});
+
+// ---- the server ----
+
+function req(method, target, body, headers = {}) {
+  const url = new URL(target, "http://x");
+  const h = { host: "127.0.0.1:4840", ...headers };
+  if (method !== "GET" && !("x-tome-project" in headers)) h["x-tome-project"] = "1";
+  for (const k of Object.keys(h)) if (h[k] === null) delete h[k];
+  return { method, path: decodeURIComponent(url.pathname), query: url.searchParams, headers: h, body: Buffer.from(body === undefined ? "" : JSON.stringify(body)) };
+}
+const json = (r) => JSON.parse(r.body.toString("utf8"));
+
+test("the server answers for opened projects only, serves only its page, and takes writes only with its header", async () => {
+  setup();
+  const { entry, snap } = await openRepos();
+  const ctx = {};
+  const list = json(await handle(ctx, req("GET", "/api/projects")));
+  assert.deepEqual(list.projects.map((p) => p.id), [entry.id]);
+  assert.equal(list.projects[0].now, 7);
+  const p = json(await handle(ctx, req("GET", `/api/project?id=${entry.id}`)));
+  assert.equal(p.id, entry.id);
+  assert.ok(p.items.length > 10);
+  assert.ok(p.review.length > 5);
+  assert.deepEqual(json(await handle(ctx, req("GET", `/api/project?id=${entry.id}&rev=${p.rev}`))), { rev: p.rev, same: true });
+  const other = await handle(ctx, req("GET", "/api/project?id=0123456789abcdef"));
+  assert.equal(other.status, 404);
+  assert.equal((await handle(ctx, req("GET", `/api/item?id=0123456789abcdef&key=${encodeURIComponent(K(65))}`))).status, 404);
+  const item = json(await handle(ctx, req("GET", `/api/item?id=${entry.id}&key=${encodeURIComponent(K(65))}`)));
+  assert.equal(item.detail.checks[0].state, "failure");
+  assert.equal((await handle(ctx, req("GET", `/api/item?id=${entry.id}&key=${encodeURIComponent("DDnim/elsewhere#1")}`))).status, 404);
+  const noHeader = await handle(ctx, req("POST", `/api/comments?id=${entry.id}`, { op: "new", anchor: null, text: "x" }, { "x-tome-project": null }));
+  assert.equal(noHeader.status, 403);
+  const foreign = await handle(ctx, req("GET", "/api/projects", undefined, { host: "evil.example" }));
+  assert.equal(foreign.status, 403);
+  const made = json(await handle(ctx, req("POST", `/api/comments?id=${entry.id}`, { op: "new", anchor: { items: [K(65)], part: { kind: "check", name: "CI / test (20)" } }, text: "why does this fail?", send: true })));
+  assert.equal(made.thread.anchor.items[0].key, K(65));
+  const took = json(await handle(ctx, req("POST", `/api/comments/take?id=${entry.id}&ms=0`)));
+  assert.equal(took.thread.id, made.thread.id);
+  assert.equal(took.thread.about, "part");
+  const page = await handle(ctx, req("GET", `/p/${entry.id}`));
+  assert.equal(page.status, 200);
+  assert.match(page.body.toString(), /page\.js/);
+  for (const f of ["/page.js", "/page.css", "/words.js"]) assert.equal((await handle(ctx, req("GET", f))).status, 200, f);
+  for (const bad of ["/../project.mjs", "/project.mjs", "/page/../store.mjs", "/.env", "/api/nothing"]) assert.equal((await handle(ctx, req("GET", bad))).status, 404, bad);
+  // The page's Undo is the person's, and goes through the same checks.
+  const r = await apply(entry, snap(), new Comments(), { for: "chat", ops: [{ do: "label", item: "#71", add: ["docs"] }] });
+  const u = json(await handle(ctx, req("POST", `/api/undo?id=${entry.id}`, { change: r.undo[0] })));
+  assert.ok(u.undone);
+  assert.equal(new Changes(entry.id).load().list.at(-1).by, "page");
+});
+
+test("nothing but the changes that can be undone was ever sent to the fake GitHub", () => {
+  const sent = mutations(calls());
+  assert.ok(sent.length > 20);
+  for (const c of sent) assert.ok(DIRECT_MUTATIONS.has(c.field), c.field);
+});
+
+// ---- the page's words ----
+
+test("the page has every word it shows in Chinese and Japanese", async () => {
+  const page = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  const keys = new Set([...page.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)));
+  assert.ok(keys.size > 150, `${keys.size} words`);
+  const { tables } = await import(path.join(scripts, "page/words.js"));
+  for (const lang of ["zh", "ja"]) {
+    const missing = [...keys].filter((k) => typeof tables[lang][k] !== "string" || !tables[lang][k].trim());
+    assert.deepEqual(missing, [], `${lang} lacks these`);
+    const unused = Object.keys(tables[lang]).filter((k) => !keys.has(k));
+    assert.deepEqual(unused, [], `${lang} has words the page no longer asks for`);
+    for (const k of keys) {
+      const holes = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+      assert.deepEqual(holes(tables[lang][k]), holes(k), `${lang}: ${k}`);
+    }
+  }
+  assert.ok(!/(?<!function )\bt\(\s*[`a-z]/.test(page), "no word is built from a template");
+  void ALL_RULES;
+  void Fail;
+});
