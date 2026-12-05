@@ -185,6 +185,11 @@ const plus = (to, names, yes) => {
   for (const x of names) to[x] = yes;
   return to;
 };
+/** An add / remove change in words, `+ a, − b`: what it changes, or all it names when it changes nothing (already so). */
+const signs = (from, to, name = (k) => k) => {
+  const changed = Object.keys(to).filter((k) => to[k] !== from[k]);
+  return (changed.length ? changed : Object.keys(to)).map((k) => `${to[k] ? "+" : "−"} ${name(k)}`).join(", ");
+};
 const diff = (from, to) => ({ on: Object.keys(to).filter((k) => to[k] && !from[k]), off: Object.keys(to).filter((k) => !to[k] && from[k]) });
 const needItemInProject = (c, n) => {
   if (!c.snap.project) throw new Fail("Invalid", "this project is repos, not a GitHub Project");
@@ -226,7 +231,7 @@ const KINDS = {
       if (off.length) await mutate("removeLabelsFromLabelable", { labelableId: n.id, labelIds: off.map((x) => n.labels.get(x)) });
     },
     patch: (item, to) => (item.labels = [...(item.labels ?? []).filter((x) => to[x] !== false), ...Object.keys(to).filter((x) => to[x] && !(item.labels ?? []).includes(x))]),
-    what: (from, to) => "label " + Object.keys(to).filter((k) => to[k] !== from[k]).map((k) => (to[k] ? `+ ${k}` : `− ${k}`)).join(", "),
+    what: (from, to) => `label ${signs(from, to)}`,
   },
   assignee: {
     kinds: REPO_ITEMS,
@@ -245,7 +250,7 @@ const KINDS = {
       if (off.length) await mutate("removeAssigneesFromAssignable", { assignableId: n.id, assigneeIds: off.map((x) => n.assignees.get(x)) });
     },
     patch: (item, to) => (item.assignees = [...(item.assignees ?? []).filter((x) => to[x] !== false), ...Object.keys(to).filter((x) => to[x] && !(item.assignees ?? []).includes(x))]),
-    what: (from, to) => "assignee " + Object.keys(to).filter((k) => to[k] !== from[k]).map((k) => (to[k] ? `+ ${k}` : `− ${k}`)).join(", "),
+    what: (from, to) => `assignee ${signs(from, to)}`,
   },
   milestone: {
     kinds: REPO_ITEMS,
@@ -331,7 +336,7 @@ const KINDS = {
       const { on, off } = diff(from ?? {}, to);
       item.blockedBy = Math.max(0, (item.blockedBy ?? 0) + on.length - off.length);
     },
-    what: (from, to) => "blocked by " + Object.keys(to).filter((k) => to[k] !== from[k]).map((k) => (to[k] ? `+ #${k.split("#")[1]}` : `− #${k.split("#")[1]}`)).join(", "),
+    what: (from, to) => `blocked by ${signs(from, to, (k) => `#${k.split("#")[1]}`)}`,
   },
   close: {
     kinds: REPO_ITEMS,

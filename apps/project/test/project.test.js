@@ -336,6 +336,7 @@ test("apply sends each change that can be undone, records it with its old value,
   // Again: nothing to send.
   const again = await apply(entry, snap(), comments, { for: "chat", ops: [{ do: "label", item: "#71", add: ["bug"] }] });
   assert.equal(again.done[0].unchanged, true);
+  assert.equal(again.done[0].what, "label + bug: already so", "what is so already is named");
   // Undo each, newest first.
   const undoSince = recorder();
   for (const id of [...r.undo].reverse()) {

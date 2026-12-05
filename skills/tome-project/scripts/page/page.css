@@ -87,6 +87,8 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .btn .n.pend { background: var(--pin-wash); color: var(--pin-text); }
 .btn.on .n { background: transparent; color: inherit; }
 .btn.on kbd { background: transparent; color: inherit; border-color: currentColor; }
+.top .btn { position: relative; }
+.top .btn .ic { display: none; color: inherit; }
 
 /* rail: views and filters */
 .rail { border-right: 1px solid var(--line); padding: 10px 8px 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
@@ -300,6 +302,9 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   .top .menu { display: inline-block; }
   .top .path, .top kbd, .top .sync .w, .agentpill .w { display: none; }
   .top .sync { margin-left: 0; }
+  /* the project's name gives way; the buttons keep their size */
+  .top .name { flex: 0 1 auto; }
+  .top > :not(.name):not(.sp) { flex: none; }
   .agentpill { padding: 0 8px; }
   .btn { height: 28px; padding: 0 8px; font-size: 12px; gap: 4px; }
   .main.split { grid-template-columns: minmax(0, 1fr); }
@@ -311,4 +316,9 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   .tr > .cs, .tr > .who, .tr > .prc { display: none; }
   .read { padding: 12px 14px 40px; }
   .gh .bar { display: none; }
+}
+@media (max-width: 560px) {
+  /* a phone: the top bar's buttons are their icons and counts (the word is still read out) */
+  .top .btn .ic { display: inline-block; }
+  .top .btn .w { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }

@@ -318,9 +318,10 @@ async function showProject(id) {
     top.innerHTML =
       `<button class="menu" aria-label="${esc(t("Views and filters"))}">☰</button><a class="back" href="/" aria-label="${esc(t("All projects"))}">‹</a><span class="name">${esc(p.title)}</span><span class="path">${esc(path)}</span>` +
       `<button class="sync${p.rateLow ? " low" : ""}" title="${esc([t("Read GitHub again (R)"), rate].filter(Boolean).join(" · "))}"><i class="ic refresh${p.syncing ? " spin" : ""}" aria-hidden="true"></i><span class="w">${esc(syncWord)}</span></button><span class="sp"></span>${pill}` +
-      `<button class="btn${shown("review") ? " on" : ""}" data-side="review">${esc(t("Review"))} <span class="n${findings ? " bad" : ""}">${findings}</span></button>` +
-      `<button class="btn${shown("changes") ? " on" : ""}" data-side="changes">${esc(t("Changes"))}${sent ? ` <span class="n">${sent}</span>` : ""}</button>` +
-      `<button class="btn${shown("comments") ? " on" : ""}" data-side="comments">${esc(t("Comment"))}${pending ? ` <span class="n pend">${pending}</span>` : ""} <kbd>C</kbd></button>`;
+      // Each button's word, and an icon that stands for it on a phone's width.
+      `<button class="btn${shown("review") ? " on" : ""}" data-side="review"><i class="ic warn" aria-hidden="true"></i><span class="w">${esc(t("Review"))}</span> <span class="n${findings ? " bad" : ""}">${findings}</span></button>` +
+      `<button class="btn${shown("changes") ? " on" : ""}" data-side="changes"><i class="ic undo" aria-hidden="true"></i><span class="w">${esc(t("Changes"))}</span>${sent ? ` <span class="n">${sent}</span>` : ""}</button>` +
+      `<button class="btn${shown("comments") ? " on" : ""}" data-side="comments"><i class="ic chat" aria-hidden="true"></i><span class="w">${esc(t("Comment"))}</span>${pending ? ` <span class="n pend">${pending}</span>` : ""} <kbd>C</kbd></button>`;
   }
   top.addEventListener("click", (e) => {
     if (e.target.closest(".sync")) return void syncNow();
@@ -812,6 +813,8 @@ async function showProject(id) {
     html += sec(t("Description"), long ? `<button class="link fold">${esc(folded ? t("Show all") : t("Show less"))}</button>` : "", det.body ? `<div class="text${folded ? " folded" : ""}">${esc(det.body)}</div>` : `<div class="ln dim">${esc(t("No description."))}</div>`);
     if (det.comments?.length) html += sec(t("Comments"), det.commentsTotal > det.comments.length ? esc(t("the last {n} of {m}", { n: det.comments.length, m: det.commentsTotal })) : "", det.comments.map((c) => `<div class="ln">${avatar(c.by)}<span>${esc(c.by)} · ${esc(ago(c.at))}<span class="said">${esc(c.text)}</span></span></div>`).join(""));
     el.innerHTML = html;
+    // A failing job's log says why at its end (its last error): each log box starts there.
+    for (const log of el.querySelectorAll(".log")) log.scrollTop = log.scrollHeight;
   }
 
   // -- the side panel --
