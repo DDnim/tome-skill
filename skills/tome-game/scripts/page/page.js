@@ -378,6 +378,8 @@ async function showGame(id) {
     const { x, y, s } = state.view;
     world.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
     world.style.setProperty("--inv", String(1 / s));
+    // The boards' names keep their size down to a quarter, then shrink with the canvas: rows of small boards stay apart.
+    world.style.setProperty("--lab", String(Math.min(1 / s, 4)));
     const g = 24 * s;
     stage.style.backgroundSize = `${g}px ${g}px`;
     stage.style.backgroundPosition = `${x}px ${y}px`;

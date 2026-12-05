@@ -147,7 +147,7 @@ button.small { font-size: 12px; padding: 1px 8px; }
 .focus-fill { flex: 1; min-height: 0; position: relative; background: var(--bg); }
 .focus-fill iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
 /* A board's name stays as wide as its board at any zoom. */
-.strip { max-width: calc(100% / var(--inv, 1)); }
+.strip { transform: scale(var(--lab, 1)); max-width: calc(100% / var(--lab, 1)); }
 .cnote.title { color: var(--dim); }
 .thread .moment { margin-top: 6px; }
 .panel .about .mono { font-size: 11.5px; }
