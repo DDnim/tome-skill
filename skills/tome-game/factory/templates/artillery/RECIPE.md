@@ -40,6 +40,7 @@ So when you add something that takes time to watch (a second blast, a crab that 
 
 - `won`: the share the first side (red) won. Who throws first is the seed's choice, so this is the level's lean alone.
 - `with` → `threw first`: points of winning that throwing first is worth. `second.hp` gives the side that throws second a little more health: move it until this is near 0.
+- `with` → `a stuck crab`, and the target `had.a stuck crab`: the share of matches in which some crab had a turn with nobody it could hurt, whatever it threw (`canHurt`; the play board's list of what happened says `stuck` on that tick).
 - `score.turns`: how long a match is. `score.hit`: the share of throws that hurt someone on the other side.
 - `score.<weapon>.throws` and `score.<weapon>.hurt a throw`: how often each weapon is thrown and what a throw of it did. The weapons' board shows these under each face. A weapon that is never thrown is worth less than the others in every place the bot stood in.
 - To watch the bot: `sim` keeps a replay of a match won and of one lost; `shot "<folder>" --replay <file> --tick …` draws moments of it, `--layer fan,blast,reach` with the design aids.
@@ -47,7 +48,7 @@ So when you add something that takes time to watch (a second blast, a crab that 
 
 ## What usually goes wrong
 
-- **A crab that can do nothing.** In a pit deeper than `walk.climb` with walls a throw cannot clear, or behind a hill no power carries over. `derive` shows it for the level as written; in a match, switch on the layer `reach`. Make holes shallower (`blast.size`, a weapon's `dig`), the climb higher, or give every side a weapon that goes straight up and over.
+- **A crab that can do nothing.** In a pit deeper than `walk.climb` with walls a throw cannot clear, or behind a hill no power carries over. `derive` shows it for the level as written; in a match, switch on the layer `reach`; over many matches, `had.a stuck crab` counts it. Make holes shallower (`blast.size`, a weapon's `dig`), the climb higher, or give every side a weapon that goes straight up and over.
 - **The level leans to one side.** Count how each crab ends, not only who wins: the usual cause is one crab that is hard to reach, or one that stands on thin sand over the sea. Move it in the level's text and count again.
 - **Throwing first decides the match.** It does when matches are short: fewer, stronger throws. More health, weaker blasts or a wilder hand make it matter less; `second.hp` pays for what is left.
 - **The wind does not matter, or is all that matters.** Read `derive`: the strongest wind should move a full throw by a few crabs, not by a tenth of one and not by half the level.

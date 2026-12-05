@@ -102,7 +102,7 @@ export function init(world, T, seed) {
     down: {},
     air: null,
     log: [],
-    stats: { shots: 0, hits: 0, by: {} },
+    stats: { shots: 0, hits: 0, stuck: 0, by: {} },
     winner: null,
     why: null,
     first: null,
@@ -218,12 +218,33 @@ export function airAt(air, age = air.age) {
 /** Whether the last throw is still in the air in the picture. */
 export const flying = (s) => Boolean(s.air && s.air.age < s.air.n);
 
+/**
+ * Whether a crab has any throw at all that would hurt someone on the other side, from where
+ * it stands, with the weapon it never runs out of. Stops at the first one found.
+ */
+export function canHurt(s, world, T, me) {
+  const weapon = Object.keys(world.weapons).find((name) => !Number.isFinite(world.weapons[name].ammo)) ?? Object.keys(world.weapons)[0];
+  const wp = world.weapons[weapon];
+  const sides = new Set(s.crabs.filter((c) => c.hp > 0 && c.team !== me.team).map((c) => (c.x < me.x ? -1 : 1)));
+  for (const face of sides)
+    for (let aim = 40; aim <= 85; aim += 5)
+      for (const up of aim === 40 ? [aim] : [aim, 80 - aim])
+        for (let power = 1; power >= 0.199; power -= 0.1) {
+          const f = flight(s, world, T, me, wp, { aim: up, power, face, trace: false });
+          if (f.hit && hurtAt(s, wp, T, f.hit).some((h) => h.team !== me.team)) return true;
+        }
+  return false;
+}
+
 function shoot(s, world, T, me, events) {
   const wp = world.weapons[me.weapon];
   const f = flight(s, world, T, me, wp);
   const blast = blastOf(wp, T);
   const lost = new Map();
   const before = s.holes.length;
+  // A throw that hurt nobody on the other side: could any have? If not, the crab was stuck:
+  // in a pit, behind a hill. Counted, because a turn with nothing to do is the level's fault.
+  const stuck = !world.solo && !(f.hit && hurtAt(s, wp, T, f.hit).some((h) => h.team !== me.team)) && !canHurt(s, world, T, me);
   if (f.hit) {
     for (const h of hurtAt(s, wp, T, f.hit)) {
       harm(crab(s, h.id), h.by, "blast");
@@ -245,6 +266,10 @@ function shoot(s, world, T, me, events) {
   s.stats.shots++;
   if (dealt > 0) s.stats.hits++;
   events.push({ what: "throw", id: me.id, weapon: me.weapon, aim: rec.aim, power: rec.power, wind: s.wind });
+  if (stuck) {
+    s.stats.stuck++;
+    events.push({ what: "stuck", id: me.id });
+  }
   for (const h of hurt) events.push({ what: h.out ? `lost (${h.out})` : "hurt", id: h.id, by: h.by });
   endTurn(s, world, T, events, me.team);
 }
@@ -379,8 +404,10 @@ export function status(s, world) {
     if (w) score[`${name}.hurt a throw`] = round(w.dealt / w.shots, 1);
   }
   // Over once the last throw has landed in the picture too, so a kept run ends on its end.
-  // `with`: what this match had that another may not: the first side threw first.
-  return { over: s.mode === "over" && !(s.air && s.air.age < s.air.n + AFTER), won: s.winner === world.teams[0], why: s.why ?? "", score, with: s.first === world.teams[0] ? ["threw first"] : [] };
+  // `with`: what this match had that another may not: the first side threw first; a crab had
+  // a turn with nobody it could hurt.
+  const had = [...(s.first === world.teams[0] ? ["threw first"] : []), ...(s.stats.stuck ? ["a stuck crab"] : [])];
+  return { over: s.mode === "over" && !(s.air && s.air.age < s.air.n + AFTER), won: s.winner === world.teams[0], why: s.why ?? "", score, with: had };
 }
 
 /**

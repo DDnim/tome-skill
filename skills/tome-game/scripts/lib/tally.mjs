@@ -95,7 +95,8 @@ export function tally(records, tick = 60) {
 /**
  * What a target's `of` names in a sum: a number, null when the sum has none, undefined when
  * `of` is no such thing. won · seconds · score.<name> · stage.<name> (the share that passed
- * it, of the runs that got there) · stage.<name>.<value> (its median) · with.<name> (the delta).
+ * it, of the runs that got there) · stage.<name>.<value> (its median) · with.<name> (the delta)
+ * · had.<name> (the share of runs that had it; 0 when none did).
  */
 export function measure(sum, of) {
   if (of === "won") return sum.share;
@@ -103,6 +104,7 @@ export function measure(sum, of) {
   if (typeof of !== "string") return undefined;
   if (of.startsWith("score.")) return sum.score[of.slice(6)]?.median ?? null;
   if (of.startsWith("with.")) return sum.with.find((w) => w.name === of.slice(5))?.delta ?? null;
+  if (of.startsWith("had.")) return sum.with.find((w) => w.name === of.slice(4))?.share ?? 0;
   if (of.startsWith("stage.")) {
     const rest = of.slice(6);
     const whole = sum.stages.find((s) => s.name === rest);

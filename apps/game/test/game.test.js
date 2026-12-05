@@ -268,6 +268,8 @@ test("runs added up: stages, what a run had, and a target held against the sum",
   assert.equal(measure(sum, "score.hp"), 8);
   assert.equal(measure(sum, "stage.nowhere"), null);
   assert.equal(measure(sum, "nonsense"), undefined);
+  assert.equal(measure(sum, `had.${sum.with[0].name}`), sum.with[0].share);
+  assert.equal(measure(sum, "had.nothing of the kind"), 0);
   assert.ok(holds({ min: 0.4, max: 0.6 }, 0.5) && !holds({ max: 0.4 }, 0.5) && !holds({ min: 0.1 }, null));
 });
 
@@ -508,7 +510,13 @@ test("a game of turns: a throw is settled on its tick, so the same keys throw th
   assert.equal(sum.runs, 12);
   assert.equal(sum.won + (sum.ends["blue wins"] ?? 0) + (sum.ends["blue wins on health"] ?? 0) + (sum.ends["out of turns, even"] ?? 0) + (sum.ends["nobody is left"] ?? 0), 12);
   assert.ok(sum.score.turns.median >= 6 && sum.score["coconut.throws"].median >= 1 && typeof sum.score["coconut.hurt a throw"].median === "number");
-  assert.equal(sum.with[0].name, "threw first");
+  assert.ok(sum.with.some((w) => w.name === "threw first"));
+  // A crab walled in on every side has no throw that hurts anyone; one in the open has.
+  const open = g.rules.init(s.world, g.tuning, 1);
+  const me = open.crabs.find((c) => c.id === open.who);
+  assert.equal(g.rules.canHurt(open, s.world, g.tuning, me), true);
+  const walled = openScene(await sim.load(root, { set: { "shot.speed": 0.5 } }), "sandbar");
+  assert.equal(g.rules.canHurt(g.rules.init(walled.world, { ...g.tuning, "shot.speed": 0.5 }, 1), walled.world, { ...g.tuning, "shot.speed": 0.5 }, me), false);
 
   // The picture's own design aids: asked for by name, drawn over the game.
   const dir = tmp("shots");

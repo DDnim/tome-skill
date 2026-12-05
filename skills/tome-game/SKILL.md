@@ -210,7 +210,8 @@ pushed. `targets` in `game.json` say what should hold, in numbers:
 
 `of`: `won` (the share of runs won), `seconds`, `score.<name>` (medians), `stage.<name>` (the share that
 passed that stage, of the runs that got there), `stage.<name>.<number>` (its median: the health left after
-it), `with.<name>` (points of win rate: the runs that had it, less those that did not). Write a target when
+it), `with.<name>` (points of win rate: the runs that had it, less those that did not), `had.<name>` (the
+share of runs that had it: a thing that should be rare, or common). Write a target when
 the user says what the game should be like ("a first run takes about a minute", "the third fight is the
 wall"), and run `sim --targets` after every change to a level or a number.
 

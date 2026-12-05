@@ -32,6 +32,7 @@
     { "name": "throwing first is worth less than 8 points of winning", "scene": "sandbar", "bot": "gunner", "seeds": 600, "limit": 60000, "of": "with.threw first", "min": -8, "max": 8 },
     { "name": "a match takes 12 to 20 turns", "scene": "sandbar", "bot": "gunner", "seeds": 600, "limit": 60000, "of": "score.turns", "min": 12, "max": 20 },
     { "name": "about half the throws of a steady hand hurt someone", "scene": "sandbar", "bot": "gunner", "seeds": 600, "limit": 60000, "of": "score.hit", "min": 0.4, "max": 0.65 },
+    { "name": "a crab with nobody it can hurt is rare", "scene": "sandbar", "bot": "gunner", "seeds": 600, "limit": 60000, "of": "had.a stuck crab", "max": 0.05 },
     { "name": "the water bomb gets thrown", "scene": "sandbar", "bot": "gunner", "seeds": 600, "limit": 60000, "of": "score.balloon.throws", "min": 2 },
     { "name": "a steadier hand wins three matches in four", "scene": "sandbar", "bot": "gunner", "opts": { "red": 3, "blue": 8 }, "seeds": 300, "limit": 60000, "of": "won", "min": 0.75 }
   ]

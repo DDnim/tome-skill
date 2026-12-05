@@ -134,7 +134,7 @@ export async function simTargets(root, { set = {}, out = null, keep: kept = fals
   for (const [i, t] of g.game.targets.entries()) {
     const name = typeof t.name === "string" ? t.name : `targets[${i}]`;
     if (typeof t.bot !== "string" || typeof t.of !== "string") {
-      targets.push({ name, ok: false, problem: "a target needs `bot` (bots/<name>.js) and `of` (won, seconds, score.<name>, stage.<name>, stage.<name>.<value> or with.<name>)" });
+      targets.push({ name, ok: false, problem: "a target needs `bot` (bots/<name>.js) and `of` (won, seconds, score.<name>, stage.<name>, stage.<name>.<value>, with.<name> or had.<name>)" });
       continue;
     }
     const args = { bot: t.bot, scene: t.scene ?? null, seeds: Number.isInteger(t.seeds) && t.seeds > 0 ? t.seeds : 100, opts: t.opts && typeof t.opts === "object" ? t.opts : {}, limit: Number.isInteger(t.limit) ? t.limit : null };
@@ -149,7 +149,7 @@ export async function simTargets(root, { set = {}, out = null, keep: kept = fals
     }
     const value = measure({ ...r, stages: r.stages ?? [], with: r.with ?? [] }, t.of);
     if (value === undefined) {
-      targets.push({ name, ok: false, problem: `of: ${t.of} is not won, seconds, score.<name>, stage.<name>, stage.<name>.<value> or with.<name>` });
+      targets.push({ name, ok: false, problem: `of: ${t.of} is not won, seconds, score.<name>, stage.<name>, stage.<name>.<value>, with.<name> or had.<name>` });
       continue;
     }
     targets.push({ name, scene: r.scene, bot: t.bot, seeds: args.seeds, of: t.of, value, ...(typeof t.min === "number" ? { min: t.min } : {}), ...(typeof t.max === "number" ? { max: t.max } : {}), ok: holds(t, value) });
