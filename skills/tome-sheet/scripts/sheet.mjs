@@ -808,7 +808,6 @@ function lockOf(file) {
 
 const shownOf = (v) => (v ? (v.f ? `=${v.f} → ${v.w}` : v.w) : "");
 
-/** What diff says changed, short enough to read: per sheet, the first cells. */
 /** Row numbers as runs: [5, "8:12"] for 5, 8, 9, 10, 11, 12; at most `most` of them. */
 function runs(list, most) {
   const out = [];
@@ -822,6 +821,7 @@ function runs(list, most) {
   return shown;
 }
 
+/** What diff says changed, short enough to read: per sheet, the first cells. */
 function changesSummary(d, most = 40) {
   return {
     changed: d.count,

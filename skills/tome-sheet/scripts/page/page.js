@@ -1068,7 +1068,11 @@ async function showBook(id) {
     if (!d) return [];
     const out = [];
     for (const s of d.sheets) {
-      for (const x of s.cells) out.push({ sheet: s.name, range: x.at, label: t(CHANGE[x.kind] ?? "Value"), before: showCell(x.before), after: showCell(x.after), del: x.kind !== "added", ins: x.kind !== "cleared" });
+      for (const x of s.cells) {
+        // A formula worked out again: what it shows before and now, the formula being the same.
+        const look = (v) => showCell(x.kind === "recalculated" ? { w: v.w } : v);
+        out.push({ sheet: s.name, range: x.at, label: t(CHANGE[x.kind] ?? "Value"), before: look(x.before), after: look(x.after), del: x.kind !== "added", ins: x.kind !== "cleared" });
+      }
       for (const x of s.rowsRemoved) out.push({ sheet: s.name, range: null, row: x.at - 1, label: t("Row removed"), where: t("row {n}", { n: x.row }), before: x.values, del: true });
       for (const x of s.rowsAdded) out.push({ sheet: s.name, range: `${x.row}:${x.row}`, label: t("Row added"), where: t("row {n}", { n: x.row }), after: x.values, ins: true });
       for (const x of s.colsAdded) out.push({ sheet: s.name, range: `${x.col}:${x.col}`, label: t("Column added"), where: t("column {col}", { col: x.col }), after: x.name, ins: true });
