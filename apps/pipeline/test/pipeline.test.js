@@ -10,10 +10,13 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
+// Never this machine's own home: a skill installed for every session goes to ~/.claude/skills.
+process.env.HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-pipeline-userhome-")));
 process.env.TOME_PIPELINE_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-pipeline-home-")));
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-pipeline/scripts");
-const { answer, checkPipeline, cleanAnchor, Comments, handle, holder, lastLine, layout, listRuns, makePipeline, makeSkill, parseDuration, parseSets, Pipelines, readPipeline, readStatus, relParts, runPipeline, runsDir, skillState, threadState, view } = await import(path.join(scripts, "pipeline.mjs"));
+const { answer, checkPipeline, cleanAnchor, Comments, handle, holder, lastLine, layout, listRuns, makePipeline, makeSkill, parseDuration, parseSets, Pipelines, readPipeline, readStatus, relParts, runPipeline, runsDir, skillState, skillZip, threadState, view } = await import(path.join(scripts, "pipeline.mjs"));
 
 /** A pipeline's folder with these steps and files; `calls.log` beside it gets a line per step that ran. */
 function folder(steps, files = {}, extra = {}) {
@@ -331,7 +334,28 @@ test("runs: kept in another folder when pipeline.json says so", async () => {
   }
 });
 
-test("skill: a pipeline made a skill, a copy whole by itself or (link) one that points at it; made again after a change", async () => {
+/** The files in a zip: {name: {text, mode}}, each checked against its CRC-32. */
+function unzip(buf) {
+  const out = {};
+  const end = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  let at = buf.readUInt32LE(end + 16);
+  for (let i = 0; i < buf.readUInt16LE(end + 10); i++) {
+    assert.equal(buf.readUInt32LE(at), 0x02014b50);
+    const nameLen = buf.readUInt16LE(at + 28);
+    const name = buf.subarray(at + 46, at + 46 + nameLen).toString("utf8");
+    const off = buf.readUInt32LE(at + 42);
+    const start = off + 30 + buf.readUInt16LE(off + 26) + buf.readUInt16LE(off + 28);
+    const raw = buf.subarray(start, start + buf.readUInt32LE(at + 20));
+    const data = buf.readUInt16LE(at + 10) === 8 ? zlib.inflateRawSync(raw) : raw;
+    assert.equal(data.length, buf.readUInt32LE(at + 24), name);
+    if (zlib.crc32) assert.equal(zlib.crc32(data), buf.readUInt32LE(at + 16), name);
+    out[name] = { text: data.toString("utf8"), mode: buf.readUInt32LE(at + 38) >>> 16 };
+    at += 46 + nameLen + buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32);
+  }
+  return out;
+}
+
+test("skill: installed in the project or for every session, as a copy or a link; made again, renamed, taken away, given away as a zip", async () => {
   const proj = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-pipeline-proj-")));
   fs.mkdirSync(path.join(proj, ".claude"));
   fs.mkdirSync(path.join(proj, ".agents/skills"), { recursive: true });
@@ -366,14 +390,15 @@ test("skill: a pipeline made a skill, a copy whole by itself or (link) one that 
 
   const made = makeSkill(dir);
   const sk = path.join(proj, ".claude/skills/greeting-card");
-  assert.deepEqual(made, { skill: "greeting-card", mode: "copy", file: path.join(sk, "SKILL.md"), link: path.join(proj, ".agents/skills/greeting-card"), state: "written" });
-  assert.equal(fs.readlinkSync(made.link), "../../.claude/skills/greeting-card");
+  assert.deepEqual(made, { skill: "greeting-card", at: "project", mode: "copy", file: path.join(sk, "SKILL.md"), links: [path.join(proj, ".agents/skills/greeting-card")], state: "written" });
+  assert.equal(fs.readlinkSync(made.links[0]), "../../.claude/skills/greeting-card");
   for (const f of ["scripts/pipeline.mjs", "scripts/page-server.mjs", "scripts/page/page.js", "pipeline/steps/greet.sh", "pipeline/steps/post.sh"]) assert.ok(fs.existsSync(path.join(sk, f)), f);
   for (const f of ["pipeline/.env", "pipeline/runs"]) assert.ok(!fs.existsSync(path.join(sk, f)), f);
   const copied = JSON.parse(fs.readFileSync(path.join(sk, "pipeline/pipeline.json"), "utf8"));
   assert.deepEqual([copied.skill, copied.runs, copied.steps.length], [undefined, "~/.tome-pipeline/runs/greeting-card", 3]);
   assert.equal(makeSkill(dir).state, "unchanged");
-  assert.equal(skillState(dir).state, "ok");
+  let st = skillState(dir);
+  assert.deepEqual([st.state, st.count, st.places.map((x) => [x.at, x.state, x.mode])], ["ok", 1, [["project", "ok", "copy"], ["user", "missing", null]]]);
   assert.deepEqual(checkPipeline(dir).todo, []);
 
   // The copy runs by itself, its runs out of the skill's folder.
@@ -391,28 +416,81 @@ test("skill: a pipeline made a skill, a copy whole by itself or (link) one that 
   // A change to a step: the skill is to be made again, and making it takes the change.
   fs.appendFileSync(path.join(dir, "steps/greet.sh"), "# more\n");
   assert.equal(skillState(dir).state, "stale");
-  assert.deepEqual(checkPipeline(dir).todo.map((x) => x.state), ["stale"]);
+  assert.deepEqual(checkPipeline(dir).todo.map((x) => [x.at, x.state]), [["project", "stale"]]);
   assert.equal(makeSkill(dir).state, "written");
   assert.match(fs.readFileSync(path.join(sk, "pipeline/steps/greet.sh"), "utf8"), /# more/);
 
-  // A path of this machine stops a copy; link: true makes a SKILL.md that points at the folder instead.
+  // A path of this machine stops a copy: the copy installed can not be made again; as a link it can, and stays one.
   fs.appendFileSync(path.join(dir, "steps/post.sh"), '. "$HOME/lib.sh"\n');
-  assert.equal(skillState(dir).state, "blocked");
+  st = skillState(dir);
+  assert.deepEqual([st.state, st.places[0].state, st.copy.ok], ["stale", "blocked", false]);
+  assert.match(st.copy.stops.join("\n"), /steps\/post\.sh uses \$HOME: a path of this machine/);
+  const blocked = checkPipeline(dir).todo;
+  assert.deepEqual(blocked.map((x) => [x.at, x.state]), [["project", "blocked"]]);
+  assert.match(blocked[0].fix, / skill "[^"]+" --link$/);
   assert.throws(() => makeSkill(dir), /steps\/post\.sh uses \$HOME: a path of this machine/);
-  index.skill.link = true;
-  save();
-  const linked = makeSkill(dir);
+  const linked = makeSkill(dir, { mode: "link" });
   assert.deepEqual([linked.mode, linked.state], ["link", "written"]);
+  assert.match(linked.copy, /can not be copied \(1 path of this machine\)/);
   assert.ok(!fs.existsSync(path.join(sk, "pipeline")) && !fs.existsSync(path.join(sk, "scripts")), "the copy went");
   const ltext = fs.readFileSync(linked.file, "utf8");
   assert.ok(ltext.includes(`Pipeline: \`${dir}\``) && ltext.includes("this file only points at it"));
   assert.equal(skillState(dir).state, "ok");
-  // The page reads it from the server, only for an opened pipeline.
+  assert.deepEqual([makeSkill(dir).mode, makeSkill(dir).state], ["link", "unchanged"]);
+  // The page reads what SKILL.md says from the server, only for an opened pipeline.
   const opened = new Pipelines().add(dir);
-  const got = await handle({}, req("GET", `/api/skill?id=${opened.id}`));
-  assert.equal(JSON.parse(got.body.toString("utf8")).text, ltext);
+  assert.equal(json(await handle({}, req("GET", `/api/skill?id=${opened.id}&mode=link`))).text, ltext);
   assert.equal((await handle({}, req("GET", "/api/skill?id=0123456789abcdef"))).status, 404);
-  assert.equal(JSON.parse((await handle({}, req("GET", `/api/pipeline?id=${opened.id}`))).body.toString("utf8")).skill.state, "ok");
+  assert.equal(json(await handle({}, req("GET", `/api/pipeline?id=${opened.id}`))).skill.state, "ok");
+
+  // For every session: ~/.claude/skills, with a link in each agents' folder that is there; installed from the page.
+  const user = process.env.HOME;
+  const usk = path.join(user, ".claude/skills/greeting-card");
+  fs.mkdirSync(path.join(user, ".codex/skills"), { recursive: true });
+  const refused = await handle({}, req("POST", `/api/skill?id=${opened.id}`, { at: "user" }));
+  assert.deepEqual([refused.status, json(refused).detail.split("\n")[0]], [400, "this pipeline can not be copied into a skill:"]);
+  assert.equal((await handle({}, req("POST", `/api/skill?id=${opened.id}`, { at: "user" }, { "x-tome-pipeline": null }))).status, 403);
+  const u = json(await handle({}, req("POST", `/api/skill?id=${opened.id}`, { at: "user", mode: "link" })));
+  assert.deepEqual([u.at, u.mode, u.file, u.links], ["user", "link", path.join(usk, "SKILL.md"), [path.join(user, ".codex/skills/greeting-card")]]);
+  assert.match(fs.readFileSync(u.file, "utf8"), / skill "[^"]+" --user -->/);
+  st = skillState(dir);
+  assert.deepEqual([st.state, st.count, st.places.map((x) => [x.at, x.state, x.mode])], ["ok", 2, [["project", "ok", "link"], ["user", "ok", "link"]]]);
+  assert.deepEqual(st.places[1].agents, [{ dir: path.join(user, ".codex/skills"), linked: true }]);
+  // An agents' folder not chosen loses its link; remove takes one place away with its links, the other stays.
+  assert.deepEqual(json(await handle({}, req("POST", `/api/skill?id=${opened.id}`, { at: "user", agents: [] }))).links, []);
+  assert.ok(!fs.existsSync(path.join(user, ".codex/skills/greeting-card")));
+  makeSkill(dir, { at: "user" });
+  assert.deepEqual(makeSkill(dir, { at: "user", remove: true }).removed, [path.join(user, ".codex/skills/greeting-card"), usk]);
+  assert.deepEqual(skillState(dir).places.map((x) => x.state), ["ok", "missing"]);
+  assert.deepEqual(makeSkill(dir, { at: "user", remove: true }).removed, []);
+
+  // Another name: the one under the old name shows, and making it again takes that one away (as it was: a link).
+  index.skill.name = "card";
+  save();
+  st = skillState(dir);
+  assert.deepEqual([st.state, st.places[0].state, st.places[0].old], ["stale", "renamed", [sk]]);
+  assert.deepEqual(checkPipeline(dir).todo.map((x) => [x.at, x.state]), [["project", "renamed"]]);
+  const renamed = makeSkill(dir);
+  assert.deepEqual([renamed.mode, renamed.removed], ["link", [path.join(proj, ".agents/skills/greeting-card"), sk]]);
+  assert.ok(fs.existsSync(path.join(proj, ".claude/skills/card/SKILL.md")) && !fs.existsSync(sk));
+  assert.equal(skillState(dir).state, "ok");
+
+  // Given away: only a copy, as a zip of one folder; a param whose default is a path of this machine is told.
+  assert.throws(() => skillZip(dir), /only a copy is given away/);
+  assert.equal((await handle({}, req("GET", `/api/skill.zip?id=${opened.id}`))).status, 400);
+  fs.writeFileSync(path.join(dir, "steps/post.sh"), 'cat "$IN_PICK/answer.txt" > card.txt\n');
+  fs.chmodSync(path.join(dir, "steps/post.sh"), 0o755);
+  index.params[0].default = "/srv/people";
+  save();
+  const z = await handle({}, req("GET", `/api/skill.zip?id=${opened.id}`));
+  assert.deepEqual([z.status, z.type, z.headers["Content-Disposition"]], [200, "application/zip", 'attachment; filename="card.zip"']);
+  const files = unzip(z.body);
+  assert.deepEqual(Object.keys(files).filter((n) => !n.startsWith("card/scripts/page/")).sort(), ["card/SKILL.md", "card/pipeline/pipeline.json", "card/pipeline/steps/greet.sh", "card/pipeline/steps/post.sh", "card/scripts/page-server.mjs", "card/scripts/pipeline.mjs"]);
+  assert.equal(files["card/pipeline/steps/post.sh"].mode & 0o777, 0o755);
+  assert.match(files["card/SKILL.md"].text, /^---\nname: card\n[\s\S]*`<this skill's folder>\/pipeline`/);
+  assert.equal(JSON.parse(files["card/pipeline/pipeline.json"].text).runs, "~/.tome-pipeline/runs/card");
+  assert.equal(files["card/scripts/pipeline.mjs"].text, fs.readFileSync(path.join(scripts, "pipeline.mjs"), "utf8"));
+  assert.match(skillZip(dir).warn.join("\n"), /^param "who" defaults to \/srv\/people, a path of this machine/);
 
   // A SKILL.md not made from this pipeline stays as it is; skill.to puts it elsewhere.
   fs.mkdirSync(path.join(proj, ".claude/skills/mine"));

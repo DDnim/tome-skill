@@ -20,6 +20,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { PageServer, refuse } from "./page-server.mjs";
 
@@ -504,14 +505,19 @@ export function checkPipeline(root) {
   const p = readPipeline(root);
   const todo = [...p.todo];
   const sk = skillState(root, p);
-  const why = {
-    missing: "not made yet",
-    stale: "pipeline.json or the steps changed after SKILL.md was made",
-    foreign: "a SKILL.md not made from this pipeline is in its place: write skill.to or another skill.name",
-    nowhere: "no .claude/ folder above the pipeline: write skill.to",
-    blocked: `the pipeline can not be copied into a skill: ${sk?.stops.join("; ")}. Make those paths its own, or write "link": true in skill`,
-  };
-  if (sk && sk.state !== "ok") todo.push({ skill: sk.name, state: sk.state, why: why[sk.state], file: sk.file, fix: sk.fix });
+  if (sk) {
+    const why = {
+      missing: "not installed yet: `skill` installs it in this project, `skill --user` for every session",
+      stale: "pipeline.json or the steps changed after SKILL.md was made",
+      renamed: "one made from this pipeline under an older name is there: making it again takes that one away",
+      foreign: "a SKILL.md not made from this pipeline is in its place: write skill.to or another skill.name, or install it for every session (--user)",
+      nowhere: "no .claude/ folder above the pipeline: write skill.to, or install it for every session (--user)",
+      blocked: `the pipeline can not be copied into a skill: ${sk.copy.stops.join("; ")}. Make those paths its own, or install it as a link (--link)`,
+    };
+    const installed = sk.places.filter((x) => INSTALLED.includes(x.state));
+    if (!installed.length) todo.push({ skill: sk.name, state: sk.state, why: why[sk.state], file: sk.places[0].file, fix: skillFix(root, sk.places[0].at) });
+    for (const x of installed) if (x.state !== "ok") todo.push({ skill: sk.name, at: x.at, state: x.state, why: why[x.state], file: x.file, fix: skillFix(root, x.at, x.state === "blocked" ? " --link" : "") });
+  }
   return { problems: p.problems, todo, steps: p.steps.length };
 }
 
@@ -1138,11 +1144,16 @@ function choicesOf(root, run, s) {
 // on DONE, FAIL and WAIT. By default the skill is whole by itself: beside its
 // SKILL.md, pipeline/ is a copy of the pipeline and scripts/ of this runner, so
 // it runs on another machine (another person's) as it is; its runs go to
-// ~/.tome-pipeline/runs/<name>. `"link": true` makes a SKILL.md that runs the
-// pipeline where it is, with this runner, on this machine only. SKILL.md starts
-// with a comment that says which pipeline it came from and holds a hash of what
-// it was made from (`source`): `check` and the page tell when the pipeline
-// changed since.
+// ~/.tome-pipeline/runs/<name>. A link (`"link": true`, or `--link`) is a
+// SKILL.md that runs the pipeline where it is, with this runner, on this machine
+// only. It is installed at one of two places, or both: the project (the
+// .claude/skills/ nearest above the pipeline, or skill.to) and the user
+// (~/.claude/skills/, every session); the folders other agents read skills from
+// at that place get a symlink to it. SKILL.md starts with a comment that says
+// which pipeline it came from and holds a hash of what it was made from
+// (`source`): `check` and the page tell, place by place, when the pipeline
+// changed since. Nothing else records where it is installed. A copy can also be
+// given away as a zip (`--zip`), which nothing follows after.
 
 export const SKILL_FILE = "SKILL.md";
 /** Raise it when SKILL.md says something new: every skill made before then shows as to be made again. */
@@ -1163,13 +1174,106 @@ function hashOf(file) {
   return hash;
 }
 
-/** Where a pipeline's skill goes: {dir (null: nowhere found), claude (the .claude folder it is under, or null)}. */
-export function skillPlace(root, sk) {
-  if (sk.to) return { dir: resolvePath(root, sk.to), claude: null };
-  for (let d = root; ; d = path.dirname(d)) {
-    if (isDir(path.join(d, ".claude"))) return { dir: path.join(d, ".claude", "skills", sk.name), claude: path.join(d, ".claude") };
-    if (path.dirname(d) === d) return { dir: null, claude: null };
+/** The places a skill is installed at: the project's and the user's. */
+export const PLACES = ["project", "user"];
+/** Where other agents read the user's skills, from the home folder (those that are there get a link). */
+const USER_AGENTS = [".agents/skills", ".codex/skills", ".gemini/config/skills"];
+
+/**
+ * Where a pipeline's skill goes at a place: {at, dir (null: nowhere found), claude (the .claude folder it is under, or
+ * null), agents: [the folders other agents read skills from there, those that are]}. "project": skill.to, else
+ * .claude/skills/<name> in the nearest folder above that has a .claude/, with .agents/skills/ beside it; "user":
+ * ~/.claude/skills/<name>, with ~/.agents/skills, ~/.codex/skills and ~/.gemini/config/skills.
+ */
+export function skillPlace(root, sk, at = "project") {
+  if (at === "user") {
+    const home = os.homedir();
+    return { at, dir: path.join(home, ".claude", "skills", sk.name), claude: path.join(home, ".claude"), agents: USER_AGENTS.map((r) => path.join(home, ...r.split("/"))).filter(isDir) };
   }
+  if (sk.to) return { at, dir: resolvePath(root, sk.to), claude: null, agents: [] };
+  for (let d = root; ; d = path.dirname(d)) {
+    if (isDir(path.join(d, ".claude"))) {
+      const agents = path.join(d, ".agents", "skills");
+      return { at, dir: path.join(d, ".claude", "skills", sk.name), claude: path.join(d, ".claude"), agents: isDir(agents) ? [agents] : [] };
+    }
+    if (path.dirname(d) === d) return { at, dir: null, claude: null, agents: [] };
+  }
+}
+
+/** The places of a pipeline's skill: [project, user], or [user] alone when the project's is the user's own. */
+function placesOf(root, sk) {
+  const project = skillPlace(root, sk, "project");
+  const user = skillPlace(root, sk, "user");
+  return project.dir === user.dir ? [user] : [project, user];
+}
+
+/** The start of a file (its first 4 KB), where SKILL.md's mark is; "" when it can not be read. */
+function headOf(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const b = Buffer.alloc(4096);
+    return b.subarray(0, fs.readSync(fd, b, 0, b.length, 0)).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** Whether a skill's folder was made from this pipeline: its SKILL.md says so. */
+const madeFrom = (dir, root) => headOf(path.join(dir, SKILL_FILE)).match(MARK)?.[1] === shortHash(root);
+/** How a skill made from a pipeline was made: "copy" (it holds the pipeline) or "link". */
+const madeAs = (dir) => (isFile(path.join(dir, "pipeline", INDEX)) ? "copy" : "link");
+
+/** Whether `l` is a symlink to `dir`. */
+function linkedTo(l, dir) {
+  try {
+    return fs.lstatSync(l).isSymbolicLink() && fs.realpathSync(l) === fs.realpathSync(dir);
+  } catch {
+    return false;
+  }
+}
+
+/** Skills made from this pipeline beside its place under another name (the name was changed since): [folders]. */
+function oldNames(root, place) {
+  if (!place.dir || !place.claude) return [];
+  const parent = path.dirname(place.dir);
+  let names = [];
+  try {
+    names = fs.readdirSync(parent).slice(0, 1000);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const n of names) {
+    const d = path.join(parent, n);
+    if (d === place.dir || n.startsWith(".")) continue;
+    if (fs.lstatSync(d, { throwIfNoEntry: false })?.isDirectory() && madeFrom(d, root)) out.push(d);
+  }
+  return out;
+}
+
+/** Takes a skill's folder away, with the links to it in the agents' folders: [what went]. */
+function takeAway(dir, agents) {
+  const gone = [];
+  for (const a of agents) {
+    const l = path.join(a, path.basename(dir));
+    if (linkedTo(l, dir)) {
+      fs.unlinkSync(l);
+      gone.push(l);
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  gone.push(dir);
+  return gone;
+}
+
+/** Params whose default is a path of this machine: what to tell whoever runs a copy elsewhere. */
+function paramWarnings(p) {
+  return p.params
+    .filter((x) => typeof x.default === "string" && (/^(\/|~\/)/.test(x.default) || machinePaths(x.default).length))
+    .map((x) => `param "${x.name}" defaults to ${x.default}, a path of this machine: where it runs elsewhere, pass --set ${x.name}=…`);
 }
 
 /** Paths in a text that lead out of the pipeline's folder to this machine's own: [the words]. */
@@ -1187,9 +1291,9 @@ function machinePaths(text) {
 /**
  * What the copy of a pipeline holds: {files: [{rel, abs}], index (pipeline.json as the copy has it), stops: [why it
  * can not be copied]}. Left out: dot files (.git, .env…), runs/, node_modules, folders that are a git checkout of
- * their own, and the skill's own folder.
+ * their own, and the skill's own folders (`skip`).
  */
-function pipelineCopy(root, p, skillDir) {
+function pipelineCopy(root, p, skip = []) {
   const files = [];
   const stops = [];
   const runs = runsDir(root);
@@ -1205,7 +1309,7 @@ function pipelineCopy(root, p, skillDir) {
       if (n.startsWith(".") || n === "node_modules" || n === "__pycache__") continue;
       const abs = path.join(dir, n);
       const r = rel ? `${rel}/${n}` : n;
-      if (abs === runs || (skillDir && abs === skillDir) || r === INDEX) continue;
+      if (abs === runs || skip.includes(abs) || r === INDEX) continue;
       const st = fs.lstatSync(abs);
       if (st.isSymbolicLink()) stops.push(`${r} is a link to ${fs.readlinkSync(abs)}: the copy would not have what it points at`);
       else if (st.isDirectory()) {
@@ -1247,18 +1351,19 @@ function runnerFiles() {
   return out;
 }
 
-/** How a skill of the pipeline is made: {mode, dir, claude, source, stops, copy?, runner?}. */
-function skillPlan(root, p) {
-  const sk = p.skill;
-  const place = skillPlace(root, sk);
-  if (sk.link) {
+/** The folders of a pipeline's skill at every place, which a copy of the pipeline leaves out. */
+const skillDirs = (root, sk) => placesOf(root, sk).map((x) => x.dir).filter(Boolean);
+
+/** How a skill of the pipeline is made as a copy or a link: {mode, source, stops, copy?, runner?}. */
+function skillPlan(root, p, mode) {
+  if (mode === "link") {
     const source = shortHash(JSON.stringify({ v: SKILL_VERSION, mode: "link", index: shortHash(p.bytes), runner: ME, root }));
-    return { mode: "link", ...place, source, stops: [] };
+    return { mode, source, stops: [] };
   }
-  const copy = pipelineCopy(root, p, place.dir);
+  const copy = pipelineCopy(root, p, skillDirs(root, p.skill));
   const runner = runnerFiles();
   const source = shortHash(JSON.stringify({ v: SKILL_VERSION, mode: "copy", index: shortHash(copy.index), files: copy.files.map((f) => [f.rel, hashOf(f.abs)]), runner: runner.map((f) => [f.rel, hashOf(f.abs)]) }));
-  return { mode: "copy", ...place, source, stops: copy.stops, copy, runner };
+  return { mode: "copy", source, stops: copy.stops, copy, runner };
 }
 
 const humanTime = (ms) => (ms < 90000 ? `${Math.max(1, Math.round(ms / 1000))} s` : ms < 90 * 60000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / 360000) / 10} h`);
@@ -1275,7 +1380,7 @@ function wholeRun(root, p) {
 }
 
 /** The text of the pipeline's SKILL.md. */
-export function skillText(root, p, plan) {
+export function skillText(root, p, plan, at = "project") {
   const sk = p.skill;
   const copy = plan.mode === "copy";
   const pipe = copy ? "<this skill's folder>/pipeline" : root;
@@ -1293,7 +1398,7 @@ export function skillText(root, p, plan) {
   L.push(
     copy
       ? `<!-- tome-pipeline skill · from ${shortHash(root)} · source ${plan.source}. Made by tome-pipeline: pipeline/ is a copy of a pipeline and scripts/ of the runner that carries it. Do not edit them here: change the pipeline it was made from, then make the skill again (tome-pipeline: pipeline.mjs skill "<that pipeline>"). -->`
-      : `<!-- tome-pipeline skill · from ${shortHash(root)} · source ${plan.source}. Made by tome-pipeline from a pipeline; do not edit it here. Change its pipeline.json, then run: node ${JSON.stringify(ME)} skill ${JSON.stringify(root)} -->`,
+      : `<!-- tome-pipeline skill · from ${shortHash(root)} · source ${plan.source}. Made by tome-pipeline from a pipeline; do not edit it here. Change its pipeline.json, then run: node ${JSON.stringify(ME)} skill ${JSON.stringify(root)}${at === "user" ? " --user" : ""} -->`,
     "",
   );
   L.push(`# ${p.title}`, "");
@@ -1352,30 +1457,59 @@ export function skillText(root, p, plan) {
   return L.join("\n");
 }
 
+/** A place's state where a skill of this pipeline is (or was) installed. */
+const INSTALLED = ["ok", "stale", "blocked", "renamed"];
+
 /**
- * The pipeline's skill as it is now: {name, description, mode, dir, file, link, state, stops, madeAt, results, fix},
- * or null when pipeline.json has no skill. `state`: "ok"; "stale" (the pipeline changed since SKILL.md was made);
- * "missing"; "foreign" (a SKILL.md not made from this pipeline is there); "nowhere" (no .claude/ above the pipeline
- * and no skill.to); "blocked" (the pipeline can not be copied: `stops` says why).
+ * The pipeline's skill as it is now, or null when pipeline.json has no skill: {name, description, results, state,
+ * count, mode, copy: {ok, stops}, warn, madeAt, places, fix}. `places`: [{at, dir, file, state, mode, madeAt, agents:
+ * [{dir, linked}], old: [folders]}], the project's and the user's (the user's alone when they are one); a place's
+ * `state`: "ok"; "stale" (the pipeline changed since its SKILL.md was made); "missing"; "renamed" (one made under an
+ * older name is beside it); "blocked" (installed as a copy, and the pipeline can not be copied now); "foreign" (a
+ * SKILL.md or files not made from this pipeline are there); "nowhere" (the project's: no .claude/ above the pipeline
+ * and no skill.to). `state`: "stale" when a place is not up to date; "ok" when it is installed and up to date;
+ * else, installed nowhere: "foreign" or "nowhere" (the first place's), "blocked" (a copy is the default and can not
+ * be made), or "missing". `count`: the places it is installed at. `mode`: how a new one is made (skill.link).
  */
 export function skillState(root, p = readPipeline(root)) {
   if (!p.skill || p.problems.length) return null;
-  const plan = skillPlan(root, p);
-  const file = plan.dir ? path.join(plan.dir, SKILL_FILE) : null;
-  const out = { name: p.skill.name, description: p.skill.description, mode: plan.mode, dir: plan.dir, file, link: null, state: "ok", stops: plan.stops, madeAt: null, results: p.skill.results, fix: `node ${JSON.stringify(ME)} skill ${JSON.stringify(root)}` };
-  if (plan.claude) {
-    const l = path.join(path.dirname(plan.claude), ".agents", "skills", p.skill.name);
-    if (fs.lstatSync(l, { throwIfNoEntry: false })?.isSymbolicLink()) out.link = l;
-  }
-  if (!file) return { ...out, state: "nowhere" };
-  const st = fs.statSync(file, { throwIfNoEntry: false });
-  if (!st?.isFile()) return { ...out, state: plan.stops.length ? "blocked" : "missing" };
-  out.madeAt = new Date(st.mtimeMs).toISOString();
-  const m = fs.readFileSync(file, "utf8").match(MARK);
-  if (!m || m[1] !== shortHash(root)) return { ...out, state: "foreign" };
-  if (plan.stops.length) return { ...out, state: "blocked" };
-  return { ...out, state: m[2] === plan.source ? "ok" : "stale" };
+  const sk = p.skill;
+  const plans = { link: skillPlan(root, p, "link"), copy: skillPlan(root, p, "copy") };
+  const places = placesOf(root, sk).map((pl) => {
+    const file = pl.dir ? path.join(pl.dir, SKILL_FILE) : null;
+    const out = { at: pl.at, dir: pl.dir, file, state: "missing", mode: null, madeAt: null, agents: pl.agents.map((a) => ({ dir: a, linked: Boolean(pl.dir) && linkedTo(path.join(a, sk.name), pl.dir) })), old: oldNames(root, pl) };
+    if (!pl.dir) return { ...out, state: "nowhere" };
+    const st = fs.statSync(file, { throwIfNoEntry: false });
+    if (!st?.isFile()) return { ...out, state: isDir(pl.dir) && fs.readdirSync(pl.dir).length ? "foreign" : out.old.length ? "renamed" : "missing" };
+    const m = headOf(file).match(MARK);
+    if (!m || m[1] !== shortHash(root)) return { ...out, state: "foreign" };
+    out.madeAt = new Date(st.mtimeMs).toISOString();
+    out.mode = madeAs(pl.dir);
+    if (out.old.length) return { ...out, state: "renamed" };
+    if (out.mode === "copy" && plans.copy.stops.length) return { ...out, state: "blocked" };
+    return { ...out, state: m[2] === plans[out.mode].source ? "ok" : "stale" };
+  });
+  const installed = places.filter((x) => INSTALLED.includes(x.state));
+  const mode = sk.link ? "link" : "copy";
+  const first = places[0].state;
+  const state = installed.some((x) => x.state !== "ok") ? "stale" : installed.length ? "ok" : ["foreign", "nowhere"].includes(first) ? first : mode === "copy" && plans.copy.stops.length ? "blocked" : "missing";
+  return {
+    name: sk.name,
+    description: sk.description,
+    results: sk.results,
+    state,
+    count: installed.length,
+    mode,
+    copy: { ok: !plans.copy.stops.length, stops: plans.copy.stops },
+    warn: paramWarnings(p),
+    madeAt: installed.map((x) => x.madeAt).filter(Boolean).sort().pop() ?? null,
+    places,
+    fix: skillFix(root),
+  };
 }
+
+/** The command that installs (or makes again) a pipeline's skill at a place. */
+const skillFix = (root, at = "project", more = "") => `node ${JSON.stringify(ME)} skill ${JSON.stringify(root)}${at === "user" ? " --user" : ""}${more}`;
 
 /** Copies a file, its folder made first. */
 function put(from, to) {
@@ -1383,48 +1517,72 @@ function put(from, to) {
   fs.copyFileSync(from, to);
 }
 
-/**
- * Makes (or makes again) the pipeline's skill: {skill, mode, file, link, state: "written" | "unchanged"}; `print`:
- * {text}, and nothing written. Refuses a pipeline with problems or without `skill`, a copy that would take paths of
- * this machine, and a place that holds something not made from this pipeline.
- */
-export function makeSkill(root, { print = false } = {}) {
+/** The pipeline read for making its skill: refuses one with problems or without `skill`. */
+function skillPipeline(root) {
   const p = readPipeline(root);
   if (p.problems.length) throw new Fail("Invalid", `${INDEX} has problems: ${p.problems.join("; ")} (see \`check\`)`);
   if (!p.skill) throw new Fail("Invalid", `no skill in ${INDEX}: add "skill": {"name": "…", "description": "what it makes; when to use it"}`);
-  const plan = skillPlan(root, p);
-  if (plan.stops.length) throw new Fail("Invalid", `this pipeline can not be copied into a skill:\n- ${plan.stops.join("\n- ")}\nMake those paths the pipeline's own (files in its folder, $PIPELINE_DIR, $OUT), or write "link": true in skill: a skill that runs the pipeline where it is, on this machine only`);
-  const text = skillText(root, p, plan);
+  return p;
+}
+
+const cantCopy = (stops) => `this pipeline can not be copied into a skill:\n- ${stops.join("\n- ")}\nMake those paths the pipeline's own (files in its folder, $PIPELINE_DIR, $OUT, a param), or install it as a link (--link): a skill that runs the pipeline where it is, on this machine only`;
+
+/**
+ * Installs (or makes again) the pipeline's skill at a place ("project" or "user"): {skill, at, mode, file, links,
+ * state: "written" | "unchanged", removed?, warn?, copy?}. `mode`: "copy" or "link" (null: as it is installed there,
+ * else as skill.link says); `agents`: true (a link in every agents' folder of that place), false, or [those folders];
+ * a link of this skill in an agents' folder not chosen goes. One made from this pipeline under an older name at that
+ * place goes. `print`: {text}, nothing written. `remove`: takes it (and one under an older name) away from that
+ * place, with the links to it: {skill, at, removed}. Refuses a copy that would take paths of this machine and a place
+ * that holds something not made from this pipeline.
+ */
+export function makeSkill(root, { print = false, at = "project", mode = null, agents = true, remove = false } = {}) {
+  const p = skillPipeline(root);
+  const sk = p.skill;
+  if (!PLACES.includes(at)) throw new Fail("Invalid", `at is ${PLACES.join(" or ")}`);
+  if (mode !== null && mode !== "copy" && mode !== "link") throw new Fail("Invalid", "mode is copy or link");
+  const all = placesOf(root, sk);
+  const pl = all.find((x) => x.at === at) ?? all[0];
+  const file = pl.dir ? path.join(pl.dir, SKILL_FILE) : null;
+  if (remove) {
+    const removed = [];
+    if (pl.dir && isFile(file) && madeFrom(pl.dir, root)) removed.push(...takeAway(pl.dir, pl.agents));
+    for (const d of oldNames(root, pl)) removed.push(...takeAway(d, pl.agents));
+    return { skill: sk.name, at: pl.at, removed };
+  }
+  const old = file && isFile(file) ? fs.readFileSync(file, "utf8") : null;
+  const mine = old !== null && old.match(MARK)?.[1] === shortHash(root);
+  const before = mine ? pl.dir : oldNames(root, pl)[0];
+  const plan = skillPlan(root, p, mode ?? (before ? madeAs(before) : sk.link ? "link" : "copy"));
+  if (plan.stops.length) throw new Fail("Invalid", cantCopy(plan.stops));
+  const text = skillText(root, p, plan, pl.at);
   if (print) return { text };
-  if (!plan.dir) throw new Fail("NotFound", `no .claude/ folder above ${root}: write skill.to, the folder for ${SKILL_FILE}`);
-  const file = path.join(plan.dir, SKILL_FILE);
-  const old = isFile(file) ? fs.readFileSync(file, "utf8") : null;
-  if (old !== null && old.match(MARK)?.[1] !== shortHash(root)) throw new Fail("Invalid", `${file} was not made from this pipeline: it stays as it is (write skill.to or another skill.name)`);
-  if (old === null && isDir(plan.dir) && fs.readdirSync(plan.dir).length) throw new Fail("Invalid", `${plan.dir} holds other files: it stays as it is (write skill.to or another skill.name)`);
+  if (!pl.dir) throw new Fail("NotFound", `no .claude/ folder above ${root}: write skill.to, the folder for ${SKILL_FILE}, or install it for every session (--user)`);
+  if (old !== null && !mine) throw new Fail("Invalid", `${file} was not made from this pipeline: it stays as it is (write skill.to or another skill.name)`);
+  if (old === null && isDir(pl.dir) && fs.readdirSync(pl.dir).length) throw new Fail("Invalid", `${pl.dir} holds other files: it stays as it is (write skill.to or another skill.name)`);
   let state = "unchanged";
-  if (old !== text) {
+  if (old !== text || madeAs(pl.dir) !== plan.mode) {
     state = "written";
     if (plan.mode === "link") {
       atomicWrite(file, Buffer.from(text));
       // Made as a copy before: the copy goes.
-      for (const d of ["pipeline", "scripts"]) fs.rmSync(path.join(plan.dir, d), { recursive: true, force: true });
-    }
-    else {
+      for (const d of ["pipeline", "scripts"]) fs.rmSync(path.join(pl.dir, d), { recursive: true, force: true });
+    } else {
       // The whole folder anew, then swapped in: a copy is never half old, half new.
-      const parent = path.dirname(plan.dir);
+      const parent = path.dirname(pl.dir);
       fs.mkdirSync(parent, { recursive: true });
-      const fresh = path.join(parent, `.${p.skill.name}.${process.pid}.${crypto.randomBytes(4).toString("hex")}`);
+      const fresh = path.join(parent, `.${sk.name}.${process.pid}.${crypto.randomBytes(4).toString("hex")}`);
       const gone = `${fresh}.old`;
       try {
         for (const f of plan.copy.files) put(f.abs, path.join(fresh, "pipeline", ...f.rel.split("/")));
         fs.writeFileSync(path.join(fresh, "pipeline", INDEX), plan.copy.index);
         for (const f of plan.runner) put(f.abs, path.join(fresh, "scripts", ...f.rel.split("/")));
         fs.writeFileSync(path.join(fresh, SKILL_FILE), text);
-        if (isDir(plan.dir)) fs.renameSync(plan.dir, gone);
+        if (isDir(pl.dir)) fs.renameSync(pl.dir, gone);
         try {
-          fs.renameSync(fresh, plan.dir);
+          fs.renameSync(fresh, pl.dir);
         } catch (e) {
-          if (isDir(gone)) fs.renameSync(gone, plan.dir);
+          if (isDir(gone)) fs.renameSync(gone, pl.dir);
           throw e;
         }
       } finally {
@@ -1433,18 +1591,121 @@ export function makeSkill(root, { print = false } = {}) {
       }
     }
   }
-  // Other agents read skills from .agents/skills beside .claude: a link there when that folder is.
-  let link = null;
-  if (plan.claude) {
-    const agents = path.join(path.dirname(plan.claude), ".agents", "skills");
-    const l = path.join(agents, p.skill.name);
-    if (isDir(agents)) {
-      const st = fs.lstatSync(l, { throwIfNoEntry: false });
-      if (!st) fs.symlinkSync(path.relative(agents, plan.dir), l);
-      if (!st || (st.isSymbolicLink() && fs.realpathSync(l) === fs.realpathSync(plan.dir))) link = l;
+  // Other agents read skills from their own folders: a link there to this one (never over something else).
+  const want = agents === true ? pl.agents : agents === false ? [] : pl.agents.filter((a) => agents.includes(a));
+  const links = [];
+  for (const a of pl.agents) {
+    const l = path.join(a, sk.name);
+    if (!want.includes(a)) {
+      if (linkedTo(l, pl.dir)) fs.unlinkSync(l);
+      continue;
     }
+    if (!fs.lstatSync(l, { throwIfNoEntry: false })) fs.symlinkSync(path.relative(a, pl.dir), l);
+    if (linkedTo(l, pl.dir)) links.push(l);
   }
-  return { skill: p.skill.name, mode: plan.mode, file, link, state };
+  const out = { skill: sk.name, at: pl.at, mode: plan.mode, file, links, state };
+  const removed = oldNames(root, pl).flatMap((d) => takeAway(d, pl.agents));
+  if (removed.length) out.removed = removed;
+  const warn = plan.mode === "copy" ? paramWarnings(p) : [];
+  if (warn.length) out.warn = warn;
+  if (plan.mode === "link") {
+    const stops = skillPlan(root, p, "copy").stops;
+    if (stops.length) out.copy = `can not be copied (${stops.length} ${stops.length === 1 ? "path" : "paths"} of this machine), so not given away as a zip`;
+  }
+  return out;
+}
+
+/** SKILL.md as a skill made now from the pipeline would say it (`mode`: copy or link; null: as skill.link says), to read on the page; {text: null} without `skill`. */
+export function skillPreview(root, mode = null) {
+  const p = readPipeline(root);
+  if (!p.skill || p.problems.length) return { text: null };
+  const plan = skillPlan(root, p, mode ?? (p.skill.link ? "link" : "copy"));
+  return { text: skillText(root, p, plan), mode: plan.mode };
+}
+
+/**
+ * The pipeline's skill as a copy in a zip, to give away: {name, bytes, files, warn}. The zip holds one folder,
+ * <name>/, as a copy installs it (SKILL.md, pipeline/, scripts/), the files' modes kept. Refuses a pipeline that can
+ * not be copied.
+ */
+export function skillZip(root) {
+  const p = skillPipeline(root);
+  const plan = skillPlan(root, p, "copy");
+  if (plan.stops.length) throw new Fail("Invalid", `only a copy is given away, and ${cantCopy(plan.stops)}`);
+  const n = p.skill.name;
+  const mode = (f) => fs.statSync(f).mode & 0o777;
+  const entries = [{ name: `${n}/${SKILL_FILE}`, data: Buffer.from(skillText(root, p, plan)), mode: 0o644 }];
+  for (const f of plan.copy.files) entries.push({ name: `${n}/pipeline/${f.rel}`, data: fs.readFileSync(f.abs), mode: mode(f.abs) });
+  entries.push({ name: `${n}/pipeline/${INDEX}`, data: plan.copy.index, mode: 0o644 });
+  for (const f of plan.runner) entries.push({ name: `${n}/scripts/${f.rel}`, data: fs.readFileSync(f.abs), mode: mode(f.abs) });
+  return { name: n, bytes: zipOf(entries), files: entries.length, warn: paramWarnings(p) };
+}
+
+let crcTable = null;
+/** CRC-32 of a buffer, as zip wants it. */
+function crc32(buf) {
+  if (zlib.crc32) return zlib.crc32(buf);
+  crcTable ??= Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  let c = 0xffffffff;
+  for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** A zip of [{name, data, mode}]: each file deflated (or stored when that is smaller), UTF-8 names, Unix modes. */
+function zipOf(entries) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  for (const e of entries) {
+    const name = Buffer.from(e.name, "utf8");
+    const crc = crc32(e.data);
+    const packed = zlib.deflateRawSync(e.data);
+    const deflate = packed.length < e.data.length;
+    const body = deflate ? packed : e.data;
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50, 0);
+    head.writeUInt16LE(20, 4);
+    head.writeUInt16LE(0x0800, 6);
+    head.writeUInt16LE(deflate ? 8 : 0, 8);
+    head.writeUInt16LE(time, 10);
+    head.writeUInt16LE(date, 12);
+    head.writeUInt32LE(crc, 14);
+    head.writeUInt32LE(body.length, 18);
+    head.writeUInt32LE(e.data.length, 22);
+    head.writeUInt16LE(name.length, 26);
+    parts.push(head, name, body);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0);
+    c.writeUInt16LE((3 << 8) | 20, 4);
+    c.writeUInt16LE(20, 6);
+    c.writeUInt16LE(0x0800, 8);
+    c.writeUInt16LE(deflate ? 8 : 0, 10);
+    c.writeUInt16LE(time, 12);
+    c.writeUInt16LE(date, 14);
+    c.writeUInt32LE(crc, 16);
+    c.writeUInt32LE(body.length, 20);
+    c.writeUInt32LE(e.data.length, 24);
+    c.writeUInt16LE(name.length, 28);
+    c.writeUInt32LE(((0o100000 | (e.mode || 0o644)) << 16) >>> 0, 38);
+    c.writeUInt32LE(offset, 42);
+    central.push(c, name);
+    offset += head.length + name.length + body.length;
+  }
+  const dir = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(dir.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, dir, end]);
 }
 
 // ---- the opened pipelines ----
@@ -1526,7 +1787,7 @@ export function view(root, id, run = null) {
     steps: p.steps.map((s) => ({ ...s, at: at[s.id], choicesList: s.kind === "human" && name && steps[s.id]?.state === "waiting" ? choicesOf(root, name, s) : undefined })),
     runs: runs.slice(0, 30).map((r) => ({ run: r, state: r === name ? state : shownState(root, readStatus(root, r)) })),
     run: status ? { ...status, state } : null,
-    rev: shortHash([p.bytes ? shortHash(p.bytes) : "-", name ?? "-", status ? JSON.stringify(status) : "-", runs.length, state ?? "-", p.todo.length, skill ? `${skill.state}:${skill.madeAt}:${skill.link}` : "-"].join("|")),
+    rev: shortHash([p.bytes ? shortHash(p.bytes) : "-", name ?? "-", status ? JSON.stringify(status) : "-", runs.length, state ?? "-", p.todo.length, skill ? JSON.stringify([skill.state, skill.places.map((x) => [x.state, x.madeAt, x.mode, x.agents.map((a) => a.linked), x.old.length])]) : "-"].join("|")),
   };
 }
 
@@ -1866,13 +2127,29 @@ export async function handle(ctx, req) {
       return json(200, view(d.root, d.id, req.query.get("run")));
     }
     if (route === "GET /api/skill") {
-      // The SKILL.md made from an opened pipeline (only that file), to read on the page.
+      // SKILL.md as the skill of an opened pipeline says it now (?mode=copy|link), to read on the page.
       const id = req.query.get("id");
       if (id === null) return bad("id");
-      const sk = skillState(pipelines.get(id).root);
-      if (!sk?.file || !sk.madeAt) return json(200, { text: null });
-      const text = fs.readFileSync(sk.file, "utf8");
-      return json(200, { text: text.length > MAX_LOG_TAIL ? text.slice(0, MAX_LOG_TAIL) + "\n…" : text });
+      const mode = req.query.get("mode");
+      const got = skillPreview(pipelines.get(id).root, mode === "copy" || mode === "link" ? mode : null);
+      return json(200, got.text && got.text.length > MAX_LOG_TAIL ? { ...got, text: got.text.slice(0, MAX_LOG_TAIL) + "\n…" } : got);
+    }
+    if (route === "POST /api/skill") {
+      // Installs, makes again or takes away the skill at a place, as `skill` does: {at: "project" | "user", mode?:
+      // "copy" | "link", agents?: [the agents' folders to link from], remove?}.
+      const id = req.query.get("id");
+      const b = body();
+      if (id === null || !b || !PLACES.includes(b.at)) return bad('id, and {at: "project" | "user", mode?, agents?, remove?}');
+      if (b.mode !== undefined && b.mode !== null && b.mode !== "copy" && b.mode !== "link") return bad("mode is copy or link");
+      if (b.agents !== undefined && !(Array.isArray(b.agents) && b.agents.every((x) => typeof x === "string"))) return bad("agents is a list of folders");
+      return json(200, makeSkill(pipelines.get(id).root, { at: b.at, mode: b.mode ?? null, agents: b.agents ?? true, remove: b.remove === true }));
+    }
+    if (route === "GET /api/skill.zip") {
+      // The skill as a copy in a zip, to give away.
+      const id = req.query.get("id");
+      if (id === null) return bad("id");
+      const z = skillZip(pipelines.get(id).root);
+      return { status: 200, type: "application/zip", body: z.bytes, headers: { "Content-Disposition": `attachment; filename="${z.name}.zip"`, "Cache-Control": "no-store" } };
     }
     if (route === "GET /api/step") {
       // One step in one run: its log's end and its files.
@@ -2036,9 +2313,17 @@ pipeline.mjs resume FOLDER             carry the latest run on: done steps stay,
 pipeline.mjs answer FOLDER STEP TEXT   answer a human step that waits (TEXT "-": from stdin); --resume then carries the run on
 pipeline.mjs status FOLDER             the latest run (--run NAME: that one): its state and each step's
 pipeline.mjs schedule FOLDER --cron "0 6 * * *"   the lines of a scheduled job that runs it (prints them; writes nothing); --set too
-pipeline.mjs skill FOLDER              make the pipeline a skill, as its "skill" in pipeline.json says: SKILL.md with a copy of the
-                                       pipeline and of this runner (or, "link": true, SKILL.md that runs it where it is); again
-                                       after a change; --print: SKILL.md only, nothing written
+pipeline.mjs skill FOLDER              install the pipeline as a skill in its project (.claude/skills/), as its "skill" in
+                                       pipeline.json says: SKILL.md with a copy of the pipeline and of this runner (or, a link,
+                                       SKILL.md that runs it where it is); again after a change. Prints {skill, at, mode, file,
+                                       links, state}
+             --user                    for every session instead: ~/.claude/skills/
+             --copy, --link            as a copy or a link (default: as it is installed there, else "link" in skill)
+             --no-agents               no link to it in other agents' skills folders (.agents, .codex, .gemini)
+             --remove                  take it away from there (only one made from this pipeline)
+             --zip FILE                a copy in a zip, to give away (installs nothing)
+             --print                   SKILL.md only, nothing written
+pipeline.mjs skills                    the skills made from the opened pipelines, and where they are installed
 pipeline.mjs open [FOLDER]             start the page if needed; prints {url, …} (no FOLDER: the list)
 pipeline.mjs list                      the opened pipelines
 pipeline.mjs close FOLDER              take it off the list (the files stay)
@@ -2074,7 +2359,7 @@ async function main(argv) {
       if (v === undefined) fail(`${name} needs a value`);
       return v;
     };
-    if (["--all", "--resume", "--off", "--wait", "--reopen", "--print"].includes(a)) flags.add(a.slice(2));
+    if (["--all", "--resume", "--off", "--wait", "--reopen", "--print", "--user", "--copy", "--link", "--no-agents", "--remove"].includes(a)) flags.add(a.slice(2));
     else if (a === "--set") sets.push(value(a));
     else if (a === "--resolve" && (command === "comment-reply" || command === "comment-resolve")) flags.add("resolve");
     else if (a === "--port") {
@@ -2082,7 +2367,7 @@ async function main(argv) {
       if (!/^\d+$/.test(v)) fail("--port is a number");
       port = Number(v);
     } else if (a === "--in") parent = path.resolve(value(a));
-    else if (["--only", "--from", "--run", "--cron"].includes(a)) opt[a.slice(2)] = value(a);
+    else if (["--only", "--from", "--run", "--cron", "--zip"].includes(a)) opt[a.slice(2)] = value(a);
     else if (a.startsWith("--")) fail(`unknown option ${a}`);
     else words.push(a);
   }
@@ -2152,9 +2437,30 @@ async function main(argv) {
         print({ problems: p.problems });
         fail(`${INDEX} has problems: fix them first (see \`check\`)`, EXIT.failed);
       }
-      const made = makeSkill(root, { print: flags.has("print") });
+      if (opt.zip !== undefined) {
+        const z = skillZip(root);
+        const to = path.resolve(isDir(opt.zip) ? path.join(opt.zip, `${z.name}.zip`) : opt.zip);
+        atomicWrite(to, z.bytes);
+        return print({ skill: z.name, zip: to, size: z.bytes.length, files: z.files, ...(z.warn.length ? { warn: z.warn } : {}) });
+      }
+      if (flags.has("copy") && flags.has("link")) fail("--copy or --link, not both");
+      const mode = flags.has("copy") ? "copy" : flags.has("link") ? "link" : null;
+      const made = makeSkill(root, { print: flags.has("print"), at: flags.has("user") ? "user" : "project", mode, agents: !flags.has("no-agents"), remove: flags.has("remove") });
       if (made.text !== undefined) return void process.stdout.write(made.text);
       return print(made);
+    }
+    if (command === "skills") {
+      const out = [];
+      for (const d of pipelines.list()) {
+        let sk = null;
+        try {
+          sk = skillState(d.root);
+        } catch {
+          // a pipeline that can not be read now
+        }
+        if (sk) out.push({ skill: sk.name, state: sk.state, pipeline: d.root, title: d.title, places: sk.places.map((x) => ({ at: x.at, dir: x.dir, state: x.state, mode: x.mode, links: x.agents.filter((a) => a.linked).map((a) => path.join(a.dir, sk.name)) })) });
+      }
+      return print(out);
     }
     if (command === "list") {
       const state = await shell.running();
