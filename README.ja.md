@@ -322,8 +322,8 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 `scripts/project.mjs` はコマンドであり、ローカルサーバーでもあります（Node 20 以上、依存なし。GitHub はあなたのログインで `gh` から読みます）。`scripts/page/` がページで、素の JavaScript、ビルド不要です。
 
 ```sh
-node skills/tome-project/scripts/project.mjs open DDnim/tome-skill DDnim/agent-tome           # 動いていなければ起動し、出力 {"url": "http://127.0.0.1:4840/p/<id>", …}。リポジトリなしなら今のフォルダーのもの
-node skills/tome-project/scripts/project.mjs open https://github.com/users/DDnim/projects/3   # GitHub Project を開く（gh に project スコープが必要）
+node skills/tome-project/scripts/project.mjs open octo-org/app octo-org/web                   # 動いていなければ起動し、出力 {"url": "http://127.0.0.1:4840/p/<id>", …}。リポジトリなしなら今のフォルダーのもの
+node skills/tome-project/scripts/project.mjs open https://github.com/orgs/octo-org/projects/7 # GitHub Project を開く（gh に project スコープが必要）
 node skills/tome-project/scripts/project.mjs items --needs me                                 # あなた待ちのものを 1 行ずつ、理由つきで。--milestone、--label、--assignee、--repo、--field Status=Ready、--json
 node skills/tome-project/scripts/project.mjs show '#65'                                       # 1 件まるごと：チェック（失敗したジョブはログの末尾つき）、レビュー、コンフリクト、ファイル。サブ Issue、ブロック
 node skills/tome-project/scripts/project.mjs review                                           # チェック失敗、コンフリクト、マージ可、レビュー待ち、未分類、重複らしいもの、止まった作業、期限の近いマイルストーン…

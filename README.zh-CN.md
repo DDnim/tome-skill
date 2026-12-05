@@ -322,8 +322,8 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 `scripts/project.mjs` 既是命令也是本地服务器（Node 20+，没有依赖；用 `gh` 读 GitHub，登录的是你自己）。`scripts/page/` 是页面：纯 JavaScript，不用构建。
 
 ```sh
-node skills/tome-project/scripts/project.mjs open DDnim/tome-skill DDnim/agent-tome           # 没在跑就启动，打印 {"url": "http://127.0.0.1:4840/p/<id>", …}；不给 repo 就是当前文件夹的
-node skills/tome-project/scripts/project.mjs open https://github.com/users/DDnim/projects/3   # 打开一个 GitHub Project（gh 要有 project 权限）
+node skills/tome-project/scripts/project.mjs open octo-org/app octo-org/web                   # 没在跑就启动，打印 {"url": "http://127.0.0.1:4840/p/<id>", …}；不给 repo 就是当前文件夹的
+node skills/tome-project/scripts/project.mjs open https://github.com/orgs/octo-org/projects/7 # 打开一个 GitHub Project（gh 要有 project 权限）
 node skills/tome-project/scripts/project.mjs items --needs me                                 # 等你处理的，一行一条，带原因；--milestone、--label、--assignee、--repo、--field Status=Ready、--json
 node skills/tome-project/scripts/project.mjs show '#65'                                       # 一条的全部：检查（失败的 job 带日志末尾）、review、冲突、文件；子 issue、被谁挡着
 node skills/tome-project/scripts/project.mjs review                                           # 检查失败、冲突、可以合并、等 review、没分类、像重复、没动静、快到期的里程碑…

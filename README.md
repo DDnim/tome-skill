@@ -326,8 +326,8 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 `scripts/project.mjs` is both the command and the local server (Node 20+, no dependencies; GitHub is read with `gh`, logged in as you). `scripts/page/` is the page: plain JavaScript, no build.
 
 ```sh
-node skills/tome-project/scripts/project.mjs open DDnim/tome-skill DDnim/agent-tome           # starts it if needed; prints {"url": "http://127.0.0.1:4840/p/<id>", …}; no repo: this folder's
-node skills/tome-project/scripts/project.mjs open https://github.com/users/DDnim/projects/3   # a GitHub Project (needs gh's project scope)
+node skills/tome-project/scripts/project.mjs open octo-org/app octo-org/web                   # starts it if needed; prints {"url": "http://127.0.0.1:4840/p/<id>", …}; no repo: this folder's
+node skills/tome-project/scripts/project.mjs open https://github.com/orgs/octo-org/projects/7 # a GitHub Project (needs gh's project scope)
 node skills/tome-project/scripts/project.mjs items --needs me                                 # what waits for you, a line each, with why; --milestone, --label, --assignee, --repo, --field Status=Ready, --json
 node skills/tome-project/scripts/project.mjs show '#65'                                       # one item whole: checks with a failing job's log end, reviews, conflicts, files; sub-issues, blockers
 node skills/tome-project/scripts/project.mjs review                                           # failing checks, conflicts, ready to merge, waiting reviews, untriaged, duplicates, quiet work, due milestones…

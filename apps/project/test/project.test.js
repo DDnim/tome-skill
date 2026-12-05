@@ -32,9 +32,9 @@ const { detail, logTail, DATA_NOTE } = await import(path.join(scripts, "show.mjs
 const { handle, summary, tick } = await import(path.join(scripts, "project.mjs"));
 const { SCOPE_FIX } = await import(path.join(scripts, "gh.mjs"));
 
-const REPOS = ["DDnim/tome-skill", "DDnim/agent-tome"];
-const PROJECT_URL = "https://github.com/users/DDnim/projects/3";
-const K = (n, repo = "DDnim/tome-skill") => `${repo}#${n}`;
+const REPOS = ["octo-org/app", "octo-org/web"];
+const PROJECT_URL = "https://github.com/orgs/octo-org/projects/7";
+const K = (n, repo = "octo-org/app") => `${repo}#${n}`;
 const DIRECT_MUTATIONS = new Set(["addLabelsToLabelable", "removeLabelsFromLabelable", "addAssigneesToAssignable", "removeAssigneesFromAssignable", "updateIssue", "updatePullRequest", "updateIssueIssueType", "addSubIssue", "removeSubIssue", "addBlockedBy", "removeBlockedBy", "closeIssue", "reopenIssue", "closePullRequest", "reopenPullRequest", "updateProjectV2ItemFieldValue", "clearProjectV2ItemFieldValue", "addProjectV2ItemById", "deleteProjectV2Item", "archiveProjectV2Item", "unarchiveProjectV2Item"]);
 
 let homes = 0;
@@ -76,20 +76,20 @@ async function openProject() {
   const r = await sync(entry, { projects });
   return { projects, entry: projects.get(entry.id), r, snap: () => loadSnapshot(entry.id) };
 }
-const issueOf = (w, n, repo = "DDnim/tome-skill") => w.repos[repo].issues.find((i) => i.number === n) ?? w.repos[repo].pulls.find((i) => i.number === n);
+const issueOf = (w, n, repo = "octo-org/app") => w.repos[repo].issues.find((i) => i.number === n) ?? w.repos[repo].pulls.find((i) => i.number === n);
 
 // ---- reading ----
 
 test("open: words become a project (repos, or a Project's address); a Project is opened alone", () => {
-  const a = parseSpec(["DDnim/tome-skill", "https://github.com/DDnim/agent-tome", "ddnim/TOME-SKILL"]);
+  const a = parseSpec(["octo-org/app", "https://github.com/octo-org/web", "OCTO-ORG/APP"]);
   assert.equal(a.kind, "repos");
-  assert.deepEqual(a.repos, ["DDnim/tome-skill", "DDnim/agent-tome"]);
-  assert.equal(a.key, "repos:ddnim/agent-tome,ddnim/tome-skill");
+  assert.deepEqual(a.repos, ["octo-org/app", "octo-org/web"]);
+  assert.equal(a.key, "repos:octo-org/app,octo-org/web");
   const p = parseSpec([PROJECT_URL + "/views/2"]);
   assert.equal(p.kind, "project");
-  assert.deepEqual(p.project, { ownerType: "user", owner: "DDnim", number: 3, url: PROJECT_URL });
-  assert.equal(parseSpec(["https://github.com/orgs/some-org/projects/12"]).project.ownerType, "org");
-  assert.throws(() => parseSpec([PROJECT_URL, "DDnim/tome-skill"]), /opened alone/);
+  assert.deepEqual(p.project, { ownerType: "org", owner: "octo-org", number: 7, url: PROJECT_URL });
+  assert.deepEqual(parseSpec(["https://github.com/users/monalisa/projects/12"]).project, { ownerType: "user", owner: "monalisa", number: 12, url: "https://github.com/users/monalisa/projects/12" });
+  assert.throws(() => parseSpec([PROJECT_URL, "octo-org/app"]), /opened alone/);
   assert.throws(() => parseSpec(["not a repo"]), /not a repo/);
 });
 
@@ -103,7 +103,7 @@ test("sync reads each repo in one query: open issues and pull requests, mileston
   assert.deepEqual(queries[0].variables.states, ["OPEN"], "the first time: the open issues");
   assert.equal(queries[0].variables.since, null);
   const s = snap();
-  assert.equal(s.viewer, "DDnim");
+  assert.equal(s.viewer, "monalisa");
   assert.equal(s.items[K(53)], undefined, "a closed issue is not read the first time");
   const pr = s.items[K(65)];
   assert.equal(pr.kind, "pr");
@@ -118,11 +118,11 @@ test("sync reads each repo in one query: open issues and pull requests, mileston
   assert.deepEqual(s.items[K(52)].subIssues, { total: 2, completed: 1 });
   assert.equal(s.items[K(54)].parent, K(52));
   assert.equal(s.items[K(54)].blockedBy, 1);
-  const repo = s.repos["DDnim/tome-skill"];
+  const repo = s.repos["octo-org/app"];
   assert.equal(repo.release.tag, "v0.8.0");
   assert.equal(repo.mergedSinceRelease.count, 1);
   assert.deepEqual(repo.milestones.map((m) => [m.title, m.open]), [["v0.9", 3], ["v1.0", 3]]);
-  assert.equal(s.repos["DDnim/agent-tome"].mainChecks, "failure");
+  assert.equal(s.repos["octo-org/web"].mainChecks, "failure");
   assert.ok(s.rate.remaining < 5000 && s.rate.used >= 2);
 });
 
@@ -155,26 +155,26 @@ test("the next sync asks only for issues changed since (filterBy.since) and keep
 
 test("sync never runs twice at once, and does not read when the hour's rate is low", async () => {
   setup((w) => (w.rate.remaining = MIN_RATE));
-  const { entry, snap } = await openRepos(["DDnim/tome-skill"]);
+  const { entry, snap } = await openRepos(["octo-org/app"]);
   assert.ok(snap().rate.remaining < MIN_RATE);
   const since = recorder();
   const r = await sync(entry);
   assert.equal(r.skipped, "rate");
   assert.deepEqual(since(), [], "nothing was asked");
   setup();
-  const two = await openRepos(["DDnim/tome-skill"]);
+  const two = await openRepos(["octo-org/app"]);
   const [a, b] = await Promise.all([sync(two.entry), sync(two.entry)]);
   assert.equal([a, b].filter((x) => x.busy).length, 1, "one of two at once is busy");
 });
 
 test("a repo that is not there, among others, is said and the rest is read", async () => {
   setup();
-  const { snap } = await openRepos(["DDnim/tome-skill", "DDnim/no-such-repo"]);
+  const { snap } = await openRepos(["octo-org/app", "octo-org/no-such-repo"]);
   const s = snap();
-  assert.match(s.repos["DDnim/no-such-repo"].error, /Could not resolve/);
+  assert.match(s.repos["octo-org/no-such-repo"].error, /Could not resolve/);
   assert.ok(s.items[K(71)]);
   setup((w) => (w.loggedOut = true));
-  const out = await openRepos(["DDnim/tome-skill"]);
+  const out = await openRepos(["octo-org/app"]);
   assert.equal(out.r.error.kind, "auth");
   assert.equal(out.r.error.fix, "gh auth login");
 });
@@ -189,7 +189,7 @@ test("Now: what waits for the person, by why; and for everyone", async () => {
   assert.deepEqual(me["review-requested"], [K(72)]);
   assert.deepEqual(me["needs-work"], [K(65)]);
   assert.deepEqual(me["ready-to-merge"], [K(67)]);
-  assert.deepEqual(me["not-triaged"].sort(), [K(71), K(40, "DDnim/agent-tome")].sort());
+  assert.deepEqual(me["not-triaged"].sort(), [K(71), K(40, "octo-org/web")].sort());
   assert.deepEqual(me["assigned-quiet"], [K(69)]);
   assert.deepEqual(me["from-bots"], [K(68)]);
   const all = Object.fromEntries(nowGroups(s, "everyone").map((g) => [g.id, g.items]));
@@ -209,7 +209,7 @@ test("review: every rule finds what it looks for", async () => {
   assert.deepEqual(items("ready-to-merge"), [K(67)]);
   assert.deepEqual(items("review-waiting"), [K(72)]);
   assert.deepEqual(items("from-bot"), [K(68)]);
-  assert.deepEqual(items("not-triaged"), [K(40, "DDnim/agent-tome"), K(71)].sort());
+  assert.deepEqual(items("not-triaged"), [K(40, "octo-org/web"), K(71)].sort());
   assert.deepEqual(items("looks-duplicate"), [K(58), K(66)].sort());
   assert.match(by("looks-duplicate")[0].detail, /a hint/);
   assert.deepEqual(items("assigned-quiet"), [K(60), K(69)].sort());
@@ -217,8 +217,8 @@ test("review: every rule finds what it looks for", async () => {
   assert.equal(by("milestone-due").length, 1);
   assert.equal(by("milestone-due")[0].milestone, "v0.9");
   assert.deepEqual(items("milestone-due"), [K(61), K(62), K(66)].sort());
-  assert.deepEqual(by("main-failing").map((f) => f.repo), ["DDnim/agent-tome"]);
-  assert.deepEqual(by("unreleased").map((f) => [f.repo, f.count]), [["DDnim/tome-skill", 1]]);
+  assert.deepEqual(by("main-failing").map((f) => f.repo), ["octo-org/web"]);
+  assert.deepEqual(by("unreleased").map((f) => [f.repo, f.count]), [["octo-org/app", 1]]);
   for (const rule of ["no-status", "not-on-board"]) assert.equal(by(rule).length, 0, `${rule} is a Project's`);
 });
 
@@ -228,16 +228,16 @@ test("items: the filters, and one line an item with the title quoted", async () 
   const s = snap();
   const keys = (f) => pick(s, f).map((x) => x.item.key).sort();
   assert.deepEqual(keys({ milestone: "v0.9" }), [K(61), K(62), K(66)].sort());
-  assert.deepEqual(keys({ milestone: "none", kind: "issue", repo: "agent-tome" }), [K(40, "DDnim/agent-tome"), K(41, "DDnim/agent-tome")].sort());
+  assert.deepEqual(keys({ milestone: "none", kind: "issue", repo: "web" }), [K(40, "octo-org/web"), K(41, "octo-org/web")].sort());
   assert.deepEqual(keys({ label: "dependencies" }), [K(68)]);
   assert.deepEqual(keys({ assignee: "@me" }), [K(52), K(54), K(61), K(69)].sort());
-  assert.deepEqual(keys({ assignee: "mika-dev", kind: "issue" }), [K(58), K(62)].sort());
-  assert.deepEqual(keys({ repo: "DDnim/agent-tome", kind: "pr" }), [K(42, "DDnim/agent-tome")]);
+  assert.deepEqual(keys({ assignee: "octocat", kind: "issue" }), [K(58), K(62)].sort());
+  assert.deepEqual(keys({ repo: "octo-org/web", kind: "pr" }), [K(42, "octo-org/web")]);
   assert.deepEqual(keys({ text: "safari" }), [K(58), K(66)].sort());
   const needs = pick(s, { needs: "me" });
   assert.equal(needs[0].why, "review-requested");
   const line = lineOf(s.items[K(65)], s, "needs-work");
-  assert.match(line, /^\[needs-work\] DDnim\/tome-skill#65 {2}pr {2}open/);
+  assert.match(line, /^\[needs-work\] octo-org\/app#65 {2}pr {2}open/);
   assert.match(line, /3 of 6 checks failing/);
   assert.ok(line.endsWith(JSON.stringify("tome-slides: speaker view keeps its window size")));
 });
@@ -256,7 +256,7 @@ test("show: a pull request's checks with the failing job's log, reviews, open th
   assert.equal(checks[2].name, "CI / e2e");
   assert.equal(checks[2].log, undefined);
   assert.match(checks[2].logNote, /no log for this job/, "a log GitHub does not have is said");
-  assert.ok(calls().some((c) => c.runView === "9001" && c.repo === "DDnim/tome-skill" && c.failed));
+  assert.ok(calls().some((c) => c.runView === "9001" && c.repo === "octo-org/app" && c.failed));
   assert.ok(checks.some((c) => c.name === "preview/deploy" && c.state === "success"));
   assert.deepEqual(pr.detail.files.map((f) => f.path), ["skills/tome-slides/scripts/page/present.js", "apps/slides/test/slides.test.js"]);
   const conflict = await detail(s.items[K(64)]);
@@ -293,13 +293,13 @@ test("apply sends each change that can be undone, records it with its old value,
     for: "chat",
     ops: [
       { do: "label", item: "#71", add: ["bug"] },
-      { do: "assignee", item: "#71", add: ["@me", "okabe-k"] },
+      { do: "assignee", item: "#71", add: ["@me", "hubot"] },
       { do: "milestone", item: "#71", to: "v0.9" },
       { do: "type", item: "#71", to: "bug" },
       { do: "close", item: "#58", reason: "duplicate", duplicateOf: "#66" },
       { do: "parent", item: "#70", to: "#52" },
       { do: "blocked-by", item: "#70", add: ["#49"] },
-      { do: "close", item: "tome-skill#72" },
+      { do: "close", item: "app#72" },
       { do: "label", item: "#68", remove: ["dependencies"] },
     ],
   });
@@ -310,10 +310,10 @@ test("apply sends each change that can be undone, records it with its old value,
   assert.deepEqual(sent, ["addLabelsToLabelable", "addAssigneesToAssignable", "updateIssue", "updateIssueIssueType", "closeIssue", "addSubIssue", "addBlockedBy", "closePullRequest", "removeLabelsFromLabelable"]);
   const dup = mutations(since()).find((c) => c.field === "closeIssue").input;
   assert.equal(dup.stateReason, "DUPLICATE");
-  assert.equal(dup.duplicateIssueId, "I_DDnim/tome-skill#66");
+  assert.equal(dup.duplicateIssueId, "I_octo-org/app#66");
   let w = gh.get();
   assert.deepEqual(issueOf(w, 71).labels, ["bug"]);
-  assert.deepEqual(issueOf(w, 71).assignees, ["DDnim", "okabe-k"]);
+  assert.deepEqual(issueOf(w, 71).assignees, ["monalisa", "hubot"]);
   assert.equal(issueOf(w, 71).milestone, "v0.9");
   assert.equal(issueOf(w, 71).type, "Bug");
   assert.equal(issueOf(w, 58).state, "CLOSED");
@@ -421,7 +421,7 @@ test("apply changes only what the person pointed at: a comment's items and those
   });
   assert.deepEqual(r.done.map((d) => d.item), [K(62), K(66)], "the comment's item and the one named in it");
   assert.equal(r.refused.length, 1);
-  assert.match(r.refused[0].why, /comment 1 does not point at tome-skill#64/);
+  assert.match(r.refused[0].why, /comment 1 does not point at app#64/);
   assert.deepEqual(new Changes(entry.id).load().list.map((c) => c.for), [{ thread: t.id, n: 1 }, { thread: t.id, n: 1 }]);
   const byNumber = await apply(entry, snap(), comments, { for: "comment 1", ops: [{ do: "label", item: "#62", remove: ["docs"] }] });
   assert.equal(byNumber.done.length, 1);
@@ -449,25 +449,25 @@ test("a group a comment points at becomes its items when it is sent, and stays s
   const kept = comments.add(entry, snap(), { anchor: { items: [], group: { view: "now", who: "me", id: "not-triaged" }, label: "New, not triaged" }, text: "label these", send: false });
   assert.equal(kept.anchor.expandedAt, undefined, "a pending one is not expanded yet");
   const sent = comments.send(kept.id, snap()).thread;
-  assert.deepEqual(sent.anchor.items.map((i) => i.key).sort(), [K(40, "DDnim/agent-tome"), K(71)].sort());
+  assert.deepEqual(sent.anchor.items.map((i) => i.key).sort(), [K(40, "octo-org/web"), K(71)].sort());
   assert.ok(sent.anchor.expandedAt);
   const review = comments.add(entry, snap(), { anchor: { items: [], group: { view: "review", rule: "looks-duplicate", items: [K(66), K(58)] } }, text: "close one", send: true });
   assert.deepEqual(review.anchor.items.map((i) => i.key).sort(), [K(58), K(66)].sort());
-  const list = comments.add(entry, snap(), { anchor: { items: [], group: { view: "list", by: "milestone", value: "v0.9", show: "issue", filter: { repo: "tome-skill" } } }, text: "move these", send: true });
+  const list = comments.add(entry, snap(), { anchor: { items: [], group: { view: "list", by: "milestone", value: "v0.9", show: "issue", filter: { repo: "app" } } }, text: "move these", send: true });
   assert.deepEqual(list.anchor.items.map((i) => i.key).sort(), [K(61), K(62), K(66)].sort());
   const part = comments.add(entry, snap(), { anchor: { items: [K(65)], part: { kind: "check", name: "CI / test (20)" } }, text: "why?", send: true });
   assert.deepEqual(part.anchor.part, { kind: "check", name: "CI / test (20)" });
   assert.throws(() => cleanAnchor(snap(), { items: [K(65), K(64)], part: { kind: "check", name: "x" } }), /a part is of one item/);
-  assert.throws(() => cleanAnchor(snap(), { items: ["DDnim/tome-skill#999"] }), /not an item/);
+  assert.throws(() => cleanAnchor(snap(), { items: ["octo-org/app#999"] }), /not an item/);
   // The items change on GitHub: the comment keeps what it pointed at, and tells how they are now.
   gh.change((w) => Object.assign(issueOf(w, 71), { labels: ["bug"], updatedAt: new Date().toISOString(), title: "tome-md: footnotes" }));
   await sync(entry);
   const again = comments.find(kept.id).thread;
-  assert.deepEqual(again.anchor.items.map((i) => i.key).sort(), [K(40, "DDnim/agent-tome"), K(71)].sort());
+  assert.deepEqual(again.anchor.items.map((i) => i.key).sort(), [K(40, "octo-org/web"), K(71)].sort());
   const told = describeThread(entry, snap(), again, "x");
   assert.equal(told.about, "group");
   assert.deepEqual(told.items.find((i) => i.key === K(71)).now, { title: "tome-md: footnotes", state: "open" });
-  assert.deepEqual(expandGroup(snap(), { view: "now", who: "me", id: "not-triaged" }), [K(40, "DDnim/agent-tome")]);
+  assert.deepEqual(expandGroup(snap(), { view: "now", who: "me", id: "not-triaged" }), [K(40, "octo-org/web")]);
 });
 
 // ---- a GitHub Project ----
@@ -477,7 +477,7 @@ test("a Project opens from its address: its fields, its items with their values,
   const { entry, r, snap } = await openProject();
   assert.ok(r.syncedAt, JSON.stringify(r));
   assert.equal(entry.title, "Tome skills roadmap");
-  assert.deepEqual(entry.linked, ["DDnim/tome-skill"]);
+  assert.deepEqual(entry.linked, ["octo-org/app"]);
   const s = snap();
   assert.equal(s.project.status, "Status");
   assert.deepEqual(s.project.fields.map((f) => `${f.name}:${f.type}`), ["Status:single", "Priority:single", "Iteration:iteration", "Estimate:number"]);
@@ -535,10 +535,10 @@ test("a Project's field values, archiving and adding are sent, recorded and undo
   assert.deepEqual(r.failed, []);
   const sent = mutations(since());
   assert.deepEqual(sent.map((c) => c.field), ["updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "clearProjectV2ItemFieldValue", "archiveProjectV2Item", "addProjectV2ItemById", "archiveProjectV2Item"]);
-  assert.deepEqual(sent[0].input, { projectId: "PVT_roadmap3", itemId: "PVTI_62", fieldId: "F_status", value: { singleSelectOptionId: "O_ready" } });
+  assert.deepEqual(sent[0].input, { projectId: "PVT_roadmap7", itemId: "PVTI_62", fieldId: "F_status", value: { singleSelectOptionId: "O_ready" } });
   assert.deepEqual(sent[1].input.value, { iterationId: "IT_9" });
   assert.deepEqual(sent[2].input.value, { number: 8 });
-  const p = gh.get().projects["user:DDnim:3"];
+  const p = gh.get().projects["org:octo-org:7"];
   const item = (id) => p.items.find((x) => x.id === id);
   assert.equal(item("PVTI_62").values.Status, "Ready");
   assert.equal(item("PVTI_62").values.Iteration, "Iteration 9");
@@ -563,8 +563,8 @@ test("a Project's field values, archiving and adding are sent, recorded and undo
   const undoSince = recorder();
   for (const id of [...r.undo].reverse()) assert.ok((await undo(entry, snap(), id)).undone);
   assert.deepEqual(mutations(undoSince()).map((c) => c.field), ["unarchiveProjectV2Item", "deleteProjectV2Item", "unarchiveProjectV2Item", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue", "updateProjectV2ItemFieldValue"]);
-  const back = gh.get().projects["user:DDnim:3"];
-  const first = makeWorld().projects["user:DDnim:3"];
+  const back = gh.get().projects["org:octo-org:7"];
+  const first = makeWorld().projects["org:octo-org:7"];
   for (const x of first.items) assert.deepEqual(back.items.find((y) => y.id === x.id).values, x.values, x.id);
   assert.ok(!back.items.some((x) => x.content?.number === 71));
   const bad = await apply(entry, snap(), new Comments(), {
@@ -595,7 +595,7 @@ test("undo in a Project puts back what its own workflows moved: the Status of a 
   });
   assert.equal(r.undo.length, 2);
   let w = gh.get();
-  const card = (n) => w.projects["user:DDnim:3"].items.find((x) => x.content?.number === n);
+  const card = (n) => w.projects["org:octo-org:7"].items.find((x) => x.content?.number === n);
   assert.equal(card(62).values.Status, "Done", "the workflow moved the closed issue's card");
   assert.equal(issueOf(w, 61).state, "CLOSED", "the workflow closed the issue set to Done");
   const log = new Changes(entry.id).load().list;
@@ -616,13 +616,13 @@ test("undo in a Project puts back what its own workflows moved: the Status of a 
 });
 
 test("an archived repo's issues and pull requests are not changed from here, and say so", async () => {
-  setup((w) => (w.repos["DDnim/agent-tome"].archived = true));
+  setup((w) => (w.repos["octo-org/web"].archived = true));
   const { entry, snap } = await openRepos();
-  assert.equal(snap().repos["DDnim/agent-tome"].archived, true);
+  assert.equal(snap().repos["octo-org/web"].archived, true);
   const since = recorder();
-  const r = await apply(entry, snap(), new Comments(), { for: "chat", ops: [{ do: "label", item: "agent-tome#41", add: ["bug"] }, { do: "close", item: "agent-tome#40" }] });
+  const r = await apply(entry, snap(), new Comments(), { for: "chat", ops: [{ do: "label", item: "web#41", add: ["bug"] }, { do: "close", item: "web#40" }] });
   assert.equal(r.done.length, 0);
-  for (const x of r.refused) assert.match(x.why, /DDnim\/agent-tome is archived/);
+  for (const x of r.refused) assert.match(x.why, /octo-org\/web is archived/);
   assert.deepEqual(since(), [], "GitHub was not asked");
 });
 
@@ -631,7 +631,7 @@ test("the page reads by itself every 2 minutes, or less often when a sync costs 
   assert.equal(syncEvery({ rate: { used: 10 } }), 120000);
   assert.equal(syncEvery({ rate: { used: 28 } }), 201600);
   setup();
-  const { entry, projects, snap } = await openRepos(["DDnim/tome-skill"]);
+  const { entry, projects, snap } = await openRepos(["octo-org/app"]);
   const s = snap();
   s.rate.used = 28;
   const at = Date.parse(s.syncedAt);
@@ -652,7 +652,7 @@ test("without the project scope: one sentence and the command for the person; re
   assert.match(r.error.message, /^Reading a GitHub Project needs the project scope/);
   assert.equal(snap().error.kind, "scope");
   assert.equal(summary(entry).error.fix, "gh auth refresh -s project");
-  const repos = await openRepos(["DDnim/tome-skill"]);
+  const repos = await openRepos(["octo-org/app"]);
   assert.ok(repos.r.syncedAt);
   // The command says it too, and runs nothing for the person.
   const since = recorder();
@@ -690,7 +690,7 @@ test("the server answers for opened projects only, serves only its page, and tak
   assert.equal((await handle(ctx, req("GET", `/api/item?id=0123456789abcdef&key=${encodeURIComponent(K(65))}`))).status, 404);
   const item = json(await handle(ctx, req("GET", `/api/item?id=${entry.id}&key=${encodeURIComponent(K(65))}`)));
   assert.equal(item.detail.checks[0].state, "failure");
-  assert.equal((await handle(ctx, req("GET", `/api/item?id=${entry.id}&key=${encodeURIComponent("DDnim/elsewhere#1")}`))).status, 404);
+  assert.equal((await handle(ctx, req("GET", `/api/item?id=${entry.id}&key=${encodeURIComponent("octo-org/elsewhere#1")}`))).status, 404);
   const noHeader = await handle(ctx, req("POST", `/api/comments?id=${entry.id}`, { op: "new", anchor: null, text: "x" }, { "x-tome-project": null }));
   assert.equal(noHeader.status, 403);
   const foreign = await handle(ctx, req("GET", "/api/projects", undefined, { host: "evil.example" }));
