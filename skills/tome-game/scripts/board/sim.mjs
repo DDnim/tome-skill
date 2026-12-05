@@ -3,6 +3,7 @@
 // game.json names drawn where they apply: green when they hold, red when they do not.
 import { BOARD, el, esc, forwardKeys, pickables, readText, STALE, t } from "/b/board.mjs";
 import { holds, measure } from "/lib/tally.mjs";
+import { rowsOf } from "/lib/run.mjs";
 
 const pct = (v) => (typeof v === "number" ? `${(v * 100).toFixed(v > 0 && v < 0.1 ? 1 : 0)}%` : "–");
 const num = (v) => (typeof v === "number" ? String(Math.round(v * 100) / 100) : "–");
@@ -49,6 +50,20 @@ export async function sim({ root, game, arg }) {
     root.innerHTML = `<div class="sheet-board"><h2>${esc(arg)}</h2><p class="dim">${esc(t("No result here."))} ${esc(e.message)}</p></div>`;
     return;
   }
+  // A stage or a thing a run had is named by its key (`student`, `smoke`); when a row of the
+  // game's data has that key and a `name`, the name is shown with it.
+  const called = new Map();
+  for (const rel of game.data) {
+    try {
+      for (const [key, row] of rowsOf(await readText(rel)) ?? []) if (typeof row.name === "string" && row.name !== key) called.set(key, row.name);
+    } catch {
+      // A data file that can not be read names nothing.
+    }
+  }
+  const nameOf = (key) => {
+    const parts = String(key).split("+");
+    return parts.some((k) => called.has(k)) ? `${esc(parts.map((k) => called.get(k) ?? k).join(" + "))} <span class="dim small">${esc(key)}</span>` : esc(key);
+  };
   const box = el(`<div class="sheet-board sim"></div>`);
   root.replaceChildren(box);
   const picks = pickables(box, { board: BOARD, kind: "sim" });
@@ -103,7 +118,7 @@ export async function sim({ root, game, arg }) {
       const tg = targetOf(`stage.${s.name}`);
       const old = was.get(s.name);
       const tr = el(
-        `<tr><td class="key">${esc(s.name)}</td><td class="num">${s.reached}</td><td class="num">${esc(pct(s.share))}${old && old.share !== s.share ? `<div class="dim small">${esc(signed((s.share - old.share) * 100, " pt"))}</div>` : ""}</td>` +
+        `<tr><td class="key">${nameOf(s.name)}</td><td class="num">${s.reached}</td><td class="num">${esc(pct(s.share))}${old && old.share !== s.share ? `<div class="dim small">${esc(signed((s.share - old.share) * 100, " pt"))}</div>` : ""}</td>` +
           `<td class="barcell">${shareBar(s.share, old?.share, tg)}${verdict(tg, s.share, pct)}</td><td class="num">${s.ended ? `${s.ended} <span class="dim">(${esc(pct(s.ended / (r.runs ?? r.seeds)))})</span>` : ""}</td>` +
           keys.map((k) => (s.values?.[k] ? `<td class="num">${esc(num(s.values[k].median))} <span class="dim">${esc(num(s.values[k].q1))}–${esc(num(s.values[k].q3))}</span></td>` : "<td></td>")).join("") +
           `</tr>`,
@@ -138,7 +153,7 @@ export async function sim({ root, game, arg }) {
       const tg = targetOf(`with.${w.name}`);
       const old = was.get(w.name);
       const tr = el(
-        `<tr><td class="key">${esc(w.name)}</td><td class="num">${esc(pct(w.share))}</td><td class="num">${esc(pct(w.won_with))}</td><td class="num">${esc(pct(w.won_without))}</td>` +
+        `<tr><td class="key">${nameOf(w.name)}</td><td class="num">${esc(pct(w.share))}</td><td class="num">${esc(pct(w.won_with))}</td><td class="num">${esc(pct(w.won_without))}</td>` +
           `<td class="num ${Math.abs(w.delta ?? 0) > 5 ? "loud" : ""}">${esc(signed(w.delta))}${old && old.delta !== w.delta && typeof old.delta === "number" ? `<div class="dim small">${esc(t("was"))} ${esc(signed(old.delta))}</div>` : ""}</td><td class="barcell">${deltaBar(w.delta, old?.delta)}${verdict(tg, w.delta, num)}</td></tr>`,
       );
       mark(tr, `with:${w.name}`, `${w.name}: in ${pct(w.share)} of runs, won ${pct(w.won_with)} with it and ${pct(w.won_without)} without (${signed(w.delta)} points)`);

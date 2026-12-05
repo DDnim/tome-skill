@@ -458,7 +458,8 @@ export class Comments {
 /** A thread as an agent reads it. */
 function describeThread(comments, root, thread) {
   const a = thread.anchor;
-  const place = a?.place?.file ?? a?.area?.file ?? a?.thing?.placed?.replace(/:\d+:\d+$/, "") ?? null;
+  // The file to open first: where it is written (a level's tile), else the row of data it comes from.
+  const place = a?.place?.file ?? a?.area?.file ?? a?.thing?.placed?.replace(/:\d+:\d+$/, "") ?? a?.thing?.from?.replace(/#.*$/, "") ?? null;
   const kept = (flag, ext) => (flag && isFile(comments.kept(root, thread.id, ext)) ? comments.kept(root, thread.id, ext) : null);
   const drop = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && !(Array.isArray(v) && v.length === 0)));
   return {

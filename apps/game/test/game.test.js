@@ -347,6 +347,10 @@ test("text in any script: the font file holds the glyphs the game's files use, a
   assert.equal(made.added, "刀 快");
   assert.deepEqual(await checkGame(root), []);
   assert.match(fs.readFileSync(file, "utf8"), /^5FEB:[0-9A-F]{64}$/m);
+  // A game made with a title in another script has that title's glyphs from the start.
+  const titled = cardGame("夜市");
+  assert.deepEqual(await checkGame(titled), []);
+  assert.ok(font.readCodes(fs.readFileSync(path.join(titled, "art/font.hex"), "utf8")).has("夜".codePointAt(0)));
   // The engine's reader takes the file as it is: a wide glyph is 16 px, a Latin one 8, and a line wraps where it must.
   const { readFont, widthOf, wrap } = await import(path.join(root, "engine/text.js"));
   const f = readFont(fs.readFileSync(file, "utf8"));
@@ -511,6 +515,11 @@ test("a comment keeps what was pointed at and the moment: taken by a waiting age
   assert.ok(fs.existsSync(comments.kept(root, second.id, "replay.json")));
   await post({ op: "drop", id: second.id });
   assert.ok(!fs.existsSync(comments.kept(root, second.id, "replay.json")));
+  // A thing no level placed (a card in a hand, an enemy of a fight): the file to open is its row's.
+  const third = (await post({ op: "new", send: true, anchor: { board: "play:1-1", kind: "play", scene: "1-1", tick: 3, key: "thing:beetle:9", thing: { id: "beetle:9", kind: "enemy", from: "data/enemies.json#beetle", box: [1, 2, 3, 4] } }, text: "too many legs" })).thread;
+  const told = json(await handle(ctx, req("POST", `/api/comments/take?id=${d.id}&ms=0`))).thread;
+  assert.equal(told.id, third.id);
+  assert.equal(told.file, path.join(root, "data/enemies.json"));
   // Another game's comment is not this one's to change.
   const other = new Games().add(game());
   assert.equal((await handle(ctx, req("POST", `/api/comments?id=${other.id}`, { op: "resolve", id: made.id }))).status, 404);

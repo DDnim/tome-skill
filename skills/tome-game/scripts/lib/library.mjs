@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HEADER, importsOf, impure } from "./check.mjs";
 import { atomicWrite, isDir, isFile, readGame, readJson, shortHash } from "./folder.mjs";
+import { writeFont } from "./font.mjs";
 
 const here = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
 export const FACTORY = path.resolve(here, "../../factory");
@@ -326,6 +327,9 @@ export function newGame(lib, template, dest, { title = null } = {}) {
   retitle(path.join(root, "game.json"), name);
   const page = path.join(root, "index.html");
   if (isFile(page)) fs.writeFileSync(page, fs.readFileSync(page, "utf8").replace(/<title>[^<]*<\/title>/, `<title>${name.replace(/[<&]/g, "")}</title>`));
+  // A title in another script than the template's: the game's font file takes its characters.
+  const made = readGame(root).game;
+  if (made.font && isFile(path.join(root, ...made.font.split("/")))) writeFont(root, made);
   return { root: fs.realpathSync(root), template: t.name, recipe: isFile(path.join(root, "RECIPE.md")) ? path.join(fs.realpathSync(root), "RECIPE.md") : null, engine: engineStatus(root, lib) };
 }
 
@@ -339,7 +343,8 @@ export function saveTemplate(lib, game, name, { title = null, about = null, repl
     if (!replace) throw new Error(`the library already has a template ${name}: --replace writes it again`);
     fs.rmSync(to, { recursive: true });
   }
-  copyDir(game, to);
+  // What was counted in this game (runs/) is this game's: a game made from the template counts its own.
+  copyDir(game, to, (name) => name === "runs");
   const g = readGame(game).game;
   fs.writeFileSync(path.join(to, "template.json"), JSON.stringify({ name, title: title ?? before?.title ?? g.title, about: about ?? before?.about ?? "" }, null, 2) + "\n");
   return { name, root: to, engine: listEngine(path.join(to, "engine")).map((m) => m.name) };
