@@ -14,6 +14,7 @@ Agent Tome 的 skill。每个 skill 是 `skills/<名字>/`：`SKILL.md` 告诉 a
 | `tome-etl` | 把 dbt 项目看成一张图：模型、来源、seed、snapshot 按谁读谁排开，点一个模型看它的 SQL、列、测试和最近的结果；还没写的模型是计划，画成虚线，由 agent 生成文件；检视会指出缺测试、缺主键测试、缺说明的模型；对模型或某一列评论，agent 改 SQL 和 YAML 并回复 |
 | `tome-streamlit` | 在浏览器里用 Streamlit 应用：照常操作，指着一个元素、它外面那一块或拖出一块区域评论；评论带着画出那部分的代码行，agent 改代码并回复，应用马上重跑 |
 | `tome-sheet` | 在浏览器里看表格（.csv・.tsv・.xlsx）：数值按 Excel 的格式显示，公式带着文件里存的结果，图片在原来的位置，每列表头下面显示类型和空格；Check 列出数据的问题，Changes 显示打开以后 agent 改了什么；对格子、范围、列、行、图片或整个文件评论，agent 回答并改文件（值、公式、格式、行、列、sheet；.xlsx 的图表和图片都留着），或者新做一份 |
+| `tome-game` | 设计中的游戏，一个能跑的文件夹：规则和画面是代码，像素图和关卡是文字，数值在一个文件里。在浏览器里玩一个场景、暂停、往回拖，拖滑块就用同样的操作在新数值下重跑一遍，指着一个东西、一格、一个像素或一个数值评论；agent 改文件并回复，自己也能不开画面去看、去数（任意一刻的图、bot 跑几百局）。游戏从模板开始，用你自己库里的引擎模块搭 |
 | `tome-video` | 按段落看一个视频工程：每段的台词、配音和画面静帧；直接拖动画面里的元素（马上写进工程的位置文件），改台词后由 agent 重新生成配音，或者在画面上评论、agent 改代码并回复 |
 
 ## 安装
@@ -30,9 +31,10 @@ ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
 ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
+ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ```
 
-`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit`、`tome-video` 和 `tome-sheet` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
+`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit`、`tome-video`、`tome-sheet` 和 `tome-game` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -275,6 +277,35 @@ node skills/tome-sheet/scripts/sheet.mjs comment-reply <id> "…"
 - 新做文件：`new` 做一份空的 .xlsx 或 csv，再用 `set` 填；`export` 把 csv 做成 .xlsx（数字、日期、真假值按类型存，前导零保留，表头加粗冻结，列宽合适），或把一个 sheet 导出成 csv（UTF-8、Shift_JIS 或 GBK）。
 - 一台机器一个进程。只听 127.0.0.1（默认 4820，被占就往上找），只接受发给这台机器的请求。自己的记录都在 `~/.tome-sheet/`（`$TOME_SHEET_HOME` 可以换地方）：打开过的文件、它们的副本、在跑的进程（`servers/main.json`，`kind: "sheet"`）、评论。
 - 测试：`cd apps/sheet && npm test`（样例文件和生成它们的脚本在 `apps/sheet/test/fixture/`）。
+
+## tome-game：边跑边改的游戏设计
+
+`scripts/game.mjs` 既是命令也是本地服务（Node 20+，没有依赖，PNG 也是自己写出的）。`scripts/page/` 是页面，`scripts/board/` 是在页面里跑游戏的部分：原生 JavaScript，不用构建。一个游戏是一个文件夹：`game.json` 写它由什么组成，`src/rules.js` 和 `src/draw.js` 是规则和画面，`levels/*.txt` 和 `art/*.sprite` 是文字，`data/tuning.json` 是正在用的数值。
+
+```sh
+node skills/tome-game/scripts/game.mjs new games/sprout --from platformer --title "Sprout"   # 用你库里的模板建文件夹并打开，打印 {"url": "http://127.0.0.1:4830/g/<id>", …}
+node skills/tome-game/scripts/game.mjs open games/sprout          # --board play:1-1：只看那一块板
+node skills/tome-game/scripts/game.mjs check games/sprout         # game.json、图和关卡的文字、代码分在哪一边、同样的操作是不是同样的结果；有问题时退出码是 1
+node skills/tome-game/scripts/game.mjs shot games/sprout --replay run.json --tick 120 --boxes   # 那一刻的 PNG，不开浏览器
+node skills/tome-game/scripts/game.mjs sim games/sprout --bot runner --seeds 200   # bot 玩 200 局：赢了几局、用了多久、其余怎么结束的
+node skills/tome-game/scripts/game.mjs sim games/sprout --targets # 量 game.json 里写的目标；有一条不达标时退出码是 1
+node skills/tome-game/scripts/game.mjs engine list                # 你库里的引擎模块；engine status | pull | promote <文件夹>
+node skills/tome-game/scripts/game.mjs template save games/sprout --as my-platformer   # 把一个游戏存成自己的模板
+node skills/tome-game/scripts/game.mjs comments --wait            # 等人在页面上发评论，打印后结束
+node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
+```
+
+- 画布：游戏的板子按行排：场景、写出来的关卡、图像、数值・表・说明。拖动或滚动来移动，捏合或 ⌘ + 滚动缩放，F 看全部。双击一块板进它的工作台（Esc 回来）。
+- 场景：用键盘玩。Enter 暂停，`,` 和 `.` 一帧一帧走，画面下面的条能拖回任何一刻，`[` `]` 放慢，R 重来。跑过的轨迹画出来（T），所有东西的碰撞框可以打开（B）。
+- 数值：哪些数能用滑块调，由规则声明（`tweaks`）。一拖，同样的操作马上在新数值下重跑，之前的轨迹留成白色放在旁边，还有这些数在游戏里的意思（跳多高，几格）。值直接写进 `data/tuning.json`，这是页面唯一会写的文件。
+- 文件由 agent 写，开着的页面跟着变：文件变了的板子重新画、描绿框，正在玩的场景用同样的操作接着走。
+- 评论：按「评论」（或 C），点场景里的一个东西、关卡的一格、一帧里的一个像素、一个滑块、表的一行、说明的一行，或者拖出一块区域，再写。agent 收到的是：它是什么、写在哪（`levels/1-1.txt:19:22`）、你动过的数值、到那一刻为止你按的键（一份回放）、那一刻的画面；改完以后它会把同一份回放再跑一遍来确认。
+- 不开画面：规则和画面都是纯的（不碰时钟、自己不掷骰子、不碰浏览器），所以 `shot` 能把任意一刻画成 PNG，和页面上一个像素不差，`sim` 能在一秒左右跑完一份回放或几百局 bot。`game.json` 的 `targets` 写应该成立的事（「手慢的 bot 十次里九次能到终点」）。
+- 你自己的引擎：引擎不是 skill 的，是你的库（`library` 会说在哪；不选的话是 `~/tome-game-library`）：`engine/*.js`（每个模块写着是哪一边的 `rules`・`draw`・`web`，以及版本）和 `templates/`。skill 只在第一次放进一套起步的，以后不覆盖。游戏把用到的模块拷进自己的 `engine/`；`engine promote` 把游戏里改过的、新写的收回库里，`engine pull` 让游戏跟上库，`template save` 把一个游戏连同 `RECIPE.md` 存成模板。
+- 游戏的代码在第二个端口上跑（4831，被占就往上找）：是另一个来源，碰不到页面，也调不了这个服务的接口。只提供打开过的游戏、且只是它自己文件夹里的文件。
+- 一台机器一个进程。只听 127.0.0.1（默认 4830，被占就往上找），只接受发给这台机器的请求。自己的记录在 `~/.tome-game/`（`$TOME_GAME_HOME` 可以换地方）：打开过的游戏、在跑的进程（`servers/main.json`，`kind: "game"`）、评论和它们的回放・画面、出的图。
+- 现在还没有：声音、触屏按键（手机只能看和评论）、用鼠标画像素或摆格子、导出成单个文件。游戏单独跑是文件夹里的 `index.html`，要经 http 打开（它加载模块）。
+- 测试：`cd apps/game && npm test`。
 
 ## 许可
 

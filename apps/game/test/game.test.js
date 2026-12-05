@@ -1,0 +1,404 @@
+// The tome-game skill: the text formats of a game's folder, what `check` says, a run that is
+// the same every time, the library of engine modules and templates, and the servers' rules
+// (only opened games, a game's code on a port that has no calls, comments with their moment).
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+// Its notes and its library go to folders of the test's own.
+const tmp = (name) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `tome-game-${name}-`)));
+process.env.TOME_GAME_HOME = tmp("home");
+process.env.TOME_GAME_LIBRARY = path.join(tmp("lib"), "library");
+const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-game/scripts");
+const { cleanAnchor, cleanReplay, cleanShot, Comments, Games, handle, handlePlay, writeTuning } = await import(path.join(scripts, "game.mjs"));
+const { parseLevel, parsePalette, parseSprite, swapped, tileAt, tilePlace } = await import(path.join(scripts, "lib/formats.mjs"));
+const { boardsOf, loadGame, normalizeGame, openScene, ROWS, Run, sameState } = await import(path.join(scripts, "lib/run.mjs"));
+const { checkGame } = await import(path.join(scripts, "lib/check.mjs"));
+const { encodePng, pngSize } = await import(path.join(scripts, "lib/png.mjs"));
+const sim = await import(path.join(scripts, "lib/sim.mjs"));
+const library = await import(path.join(scripts, "lib/library.mjs"));
+
+/** A game made from the factory's platformer, in a folder of its own. */
+function game(title = "Test") {
+  const lib = library.ensureLibrary();
+  const dest = path.join(tmp("game"), "g");
+  library.newGame(lib.root, "platformer", dest, { title });
+  return fs.realpathSync(dest);
+}
+function req(method, target, body, headers = {}, port = 4830) {
+  const url = new URL(target, "http://x");
+  const h = { host: `127.0.0.1:${port}`, ...headers };
+  if (method !== "GET" && !("x-tome-game" in headers)) h["x-tome-game"] = "1";
+  for (const k of Object.keys(h)) if (h[k] === null) delete h[k];
+  return { method, path: decodeURIComponent(url.pathname), query: url.searchParams, headers: h, body: Buffer.from(body === undefined ? "" : JSON.stringify(body)) };
+}
+const json = (r) => JSON.parse(r.body.toString("utf8"));
+const edit = (file, fn) => fs.writeFileSync(file, fn(fs.readFileSync(file, "utf8")));
+
+test("a palette, a sprite sheet and a level are text, and what is wrong is said with its line", () => {
+  const pal = parsePalette(". transparent\nk #101010 ink\nw #FFFFFF white\nq nothing\nk #000000 again\n");
+  assert.deepEqual(pal.order, [".", "k", "w"]);
+  assert.deepEqual(pal.colors.w.rgba, [255, 255, 255, 255]);
+  assert.deepEqual(pal.colors["."].rgba, [0, 0, 0, 0]);
+  assert.deepEqual(pal.problems.map((p) => p.line), [4, 5]);
+
+  const sheet = parseSprite("size 3 2\nframe a\n.k.\nwww\nframe b from a\n@1\nkkk\nanim go 8 a b\nswap dark w>k\n", pal);
+  assert.deepEqual(sheet.problems, []);
+  assert.deepEqual(sheet.order, ["a", "b"]);
+  assert.deepEqual(sheet.frames.b.rows, [".k.", "kkk"]);
+  // Row 0 of b was not written again: it is still the line of a's.
+  assert.deepEqual(sheet.frames.b.lines, [3, 7]);
+  assert.deepEqual([...sheet.frames.a.rgba.slice(4, 8)], [16, 16, 16, 255]);
+  assert.deepEqual([...swapped(sheet, pal, "dark").a.slice(12, 16)], [16, 16, 16, 255]);
+  const bad = parseSprite("size 3 2\nframe a\n.k\nwzw\nanim go 8 a nope\n", pal);
+  assert.deepEqual(bad.problems.map((p) => p.line).sort(), [3, 4, 5]);
+
+  const lv = parseLevel("title One\nlegend\n  # moss solid ground\n  P hero start here\nmap\n....\n.P.#\n####\n");
+  assert.deepEqual(lv.problems, []);
+  assert.equal(lv.title, "One");
+  assert.deepEqual([lv.w, lv.h], [4, 3]);
+  assert.equal(tileAt(lv, 1, 1), "P");
+  assert.equal(tileAt(lv, 9, 9), ".");
+  assert.equal(tilePlace(lv, "levels/one.txt", 1, 1), "levels/one.txt:7:2");
+  assert.deepEqual(parseLevel("legend\n  # moss solid\nmap\n#?\n#\n").problems.map((p) => p.line), [4, 5]);
+});
+
+test("game.json as the page reads it: its boards in rows, and what is wrong with it", () => {
+  const { game: g, problems } = normalizeGame({ title: "G", size: [320, 180], rules: "src/rules.js", draw: "src/draw.js", scenes: [{ name: "a", level: "levels/a.txt" }], palette: "art/palette.txt", art: ["art/hero.sprite"], data: ["data/x.json"], docs: ["GAME.md"] });
+  assert.deepEqual(problems, []);
+  const { boards, notes } = boardsOf(g);
+  assert.deepEqual(boards.map((b) => b.id), ["play:a", "level:a", "palette", "art:art/hero.sprite", "tuning", "table:data/x.json", "doc:GAME.md"]);
+  assert.deepEqual(notes.map((n) => n.text), ROWS);
+  // A row under the one before it, a board beside the one before it.
+  assert.ok(boards[1].y > boards[0].y + boards[0].h && boards[3].x > boards[2].x + boards[2].w);
+  assert.ok(normalizeGame({ size: [4, 4], rules: "../x.js", scenes: [{ name: "a b" }] }).problems.length >= 3);
+});
+
+test("a game made from the factory template passes check, and check says what is broken", async () => {
+  const root = game();
+  assert.deepEqual(await checkGame(root), []);
+  // A number in the tuning file that no slider is for.
+  edit(path.join(root, "data/tuning.json"), (s) => s.replace('"gravity"', '"gravty"'));
+  assert.match((await checkGame(root)).map((p) => `${p.file}: ${p.problem}`).join("\n"), /data\/tuning\.json.*gravty/);
+  // Rules that roll dice of their own are not the same game twice.
+  edit(path.join(root, "src/rules.js"), (s) => s.replace("s.tick++;", "s.tick++;\n  if (Math.random() < 0) return events;"));
+  // A tile the legend does not know, and a pixel the palette does not.
+  edit(path.join(root, "levels/1-1.txt"), (s) => s.replace("..P.", "..P?"));
+  edit(path.join(root, "art/hero.sprite"), (s) => s.replace("....kkkGkkk.....", "....kkkZkkk....."));
+  const said = (await checkGame(root)).map((p) => `${p.file}: ${p.problem}`).join("\n");
+  assert.match(said, /src\/rules\.js.*Math\.random/);
+  assert.match(said, /levels\/1-1\.txt:\d+.*`\?` is not in the legend/);
+  assert.match(said, /art\/hero\.sprite:\d+.*`Z` is not in the palette/);
+});
+
+test("a run is the same every time: back, on again, and again under other numbers", async () => {
+  const root = game();
+  const g = await sim.load(root);
+  const { scene, world } = openScene(g, "1-1");
+  const run = new Run(g, scene, world, { seed: 1 });
+  for (let i = 0; i < 200; i++) run.step({ right: true, jump: i > 60 && i < 80 });
+  const end = JSON.parse(JSON.stringify(run.state));
+  assert.equal(run.tick, 200);
+  assert.ok(run.events.some((e) => e.what === "jump"));
+  // Back to a tick, then on with what was pressed: the same end.
+  run.seek(70);
+  assert.equal(run.tick, 70);
+  assert.ok(run.events.every((e) => e.tick <= 200));
+  while (run.next());
+  assert.ok(sameState(run.state, end));
+  // The same keys as a file, in another run.
+  const again = new Run(g, scene, world, {}).take(JSON.parse(JSON.stringify(run.toReplay())));
+  while (again.next());
+  assert.ok(sameState(again.state, end));
+  // Under a weaker jump the same keys end elsewhere; the path before is given back.
+  run.seek(120);
+  const before = run.again({ tuning: { ...g.tuning, "jump.speed": 120 } });
+  assert.equal(before.length, 200);
+  assert.equal(run.tick, 120);
+  run.seek(200);
+  assert.ok(!sameState(run.state, end));
+  // Another key from the middle on: what was pressed after it is gone.
+  run.seek(50);
+  run.step({ left: true });
+  assert.equal(run.inputs.length, 51);
+});
+
+test("bots, targets and pictures without a screen", async () => {
+  const root = game();
+  const out = tmp("out");
+  const r = await sim.simBot(root, { bot: "runner", scene: "1-1", seeds: 20, opts: { late: 6 }, out });
+  assert.equal(r.won, 20);
+  assert.ok(r.seconds.median > 8 && r.seconds.median < 14);
+  assert.ok(fs.existsSync(r.replays.won));
+  // The replay it kept ends where the bot's run did.
+  const again = await sim.simReplay(root, r.replays.won, {});
+  assert.equal(again.status.won, true);
+  // A jump too weak for the first gap: every run ends in the pit, and the lost run is kept to look at.
+  const weak = await sim.simBot(root, { bot: "runner", scene: "1-1", seeds: 5, set: { "jump.speed": 150 }, out });
+  assert.equal(weak.won, 0);
+  assert.ok(weak.ends["dead: pit"] === 5 && fs.existsSync(weak.replays.lost));
+  const targets = await sim.simTargets(root, { out });
+  assert.equal(targets.ok, true);
+  assert.equal(targets.targets.length, 2);
+
+  const shots = await sim.shotScene(root, { scene: "1-1", ticks: [0, 30], boxes: true, dir: out });
+  assert.deepEqual(shots.shots.map((s) => s.tick), [0, 30]);
+  for (const s of shots.shots) assert.deepEqual(pngSize(fs.readFileSync(s.png)), [s.w, s.h]);
+  assert.equal(shots.shots[0].things[0].id, "hero");
+  const whole = await sim.shotScene(root, { scene: "1-1", whole: true, dir: out });
+  assert.equal(whole.shots[0].w / whole.shots[0].scale, 64 * 16);
+  const sheet = await sim.shotSheet(root, "art/hero.sprite", { dir: out });
+  assert.ok(pngSize(fs.readFileSync(sheet.png)) && sheet.frames.includes("idle"));
+  assert.deepEqual(pngSize(encodePng({ w: 2, h: 1, data: new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 0, 0]) }, 3)), [6, 3]);
+});
+
+test("the library: the factory's once, then the person's own; modules pulled and promoted; a template saved", async () => {
+  const lib = library.ensureLibrary();
+  assert.equal(lib.root, process.env.TOME_GAME_LIBRARY);
+  assert.ok(library.listEngine(path.join(lib.root, "engine")).some((m) => m.name === "body" && m.side === "rules" && m.needs.includes("tilemap")));
+  assert.deepEqual(library.listTemplates(lib.root).map((t) => t.name), ["platformer"]);
+  // What the person changed or deleted in their library stays so: the factory offers a thing once.
+  const text = path.join(lib.root, "engine/text.js");
+  edit(text, (s) => s + "\n// mine\n");
+  fs.rmSync(path.join(lib.root, "engine/camera.js"));
+  assert.deepEqual(library.ensureLibrary().added, []);
+  assert.match(fs.readFileSync(text, "utf8"), /\/\/ mine/);
+  assert.ok(!fs.existsSync(path.join(lib.root, "engine/camera.js")));
+  fs.copyFileSync(path.join(library.FACTORY, "engine/camera.js"), path.join(lib.root, "engine/camera.js"));
+  edit(text, (s) => s.replace("\n// mine\n", ""));
+
+  const root = game();
+  const state = () => Object.fromEntries(library.engineStatus(root, lib.root).map((m) => [m.name, m.state]));
+  assert.ok(Object.values(state()).every((s) => s === "same"));
+  // Changed in the game; a newer one in the library; one written in the game.
+  edit(path.join(root, "engine/rng.js"), (s) => s + "\nexport const coin = (at) => random(at) < 0.5;\n");
+  edit(path.join(lib.root, "engine/pixels.js"), (s) => s.replace("· v1 ·", "· v2 ·") + "\nexport const nothing = 0;\n");
+  fs.writeFileSync(path.join(root, "engine/spring.js"), 'import { overlap } from "./tilemap.js";\nexport const bounce = (a, b) => overlap(a, b);\n');
+  assert.deepEqual([state().rng, state().pixels, state().spring], ["changed", "behind", "new"]);
+  // pull takes the library's newer ones and leaves what the game changed.
+  const pulled = library.enginePull(root, lib.root, []);
+  assert.deepEqual(pulled.pulled.map((m) => m.name), ["pixels"]);
+  assert.equal(state().rng, "changed");
+  // promote takes the game's back: a version more, a header for the new one.
+  assert.throws(() => library.enginePromote(root, lib.root, ["spring"], {}), /side/);
+  const done = library.enginePromote(root, lib.root, ["rng", "spring"], { side: "rules" });
+  assert.deepEqual(done.promoted.map((m) => [m.name, m.version]), [["rng", 2], ["spring", 1]]);
+  assert.match(fs.readFileSync(path.join(lib.root, "engine/spring.js"), "utf8"), /^\/\/ engine\/spring\.js · v1 · rules\n/);
+  assert.ok(Object.values(state()).every((s) => s === "same"));
+  // A module of the rules that reads the clock is not taken.
+  fs.writeFileSync(path.join(root, "engine/clock.js"), "export const now = () => Date.now();\n");
+  assert.throws(() => library.enginePromote(root, lib.root, ["clock"], { side: "rules" }), /Date/);
+  fs.rmSync(path.join(root, "engine/clock.js"));
+
+  // The game as a template of the person's own, and a game from it.
+  const saved = library.saveTemplate(lib.root, root, "my-kind", { title: "Mine", about: "what it is" });
+  assert.ok(saved.engine.includes("spring"));
+  assert.throws(() => library.saveTemplate(lib.root, root, "my-kind", {}), /--replace/);
+  assert.throws(() => library.saveTemplate(lib.root, root, "My Kind", {}), /name/);
+  const dest = path.join(tmp("game"), "second");
+  library.newGame(lib.root, "my-kind", dest, { title: "Second" });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dest, "game.json"), "utf8")).title, "Second");
+  assert.ok(fs.existsSync(path.join(dest, "engine/spring.js")) && !fs.existsSync(path.join(dest, "template.json")));
+  assert.deepEqual(await checkGame(dest), []);
+  assert.throws(() => library.newGame(lib.root, "my-kind", dest, {}), /already|exists|empty/);
+  assert.throws(() => library.newGame(lib.root, "no-such", path.join(tmp("game"), "x"), {}), /no template/);
+});
+
+test("only opened games; a board's revision follows the files it reads; a slider writes the tuning file only", async () => {
+  const root = game("Served");
+  const ctx = { port: 4830, play: 4831 };
+  const d = new Games().add(root);
+  assert.throws(() => new Games().add(path.join(root, "src")), /no game\.json/);
+  assert.ok(json(await handle(ctx, req("GET", "/api/games"))).games.some((x) => x.id === d.id && x.title === "Served" && x.scenes === 2));
+  const g = json(await handle(ctx, req("GET", `/api/game?id=${d.id}`)));
+  assert.equal(g.play, 4831);
+  assert.equal(g.boards.length, 11);
+  assert.ok(g.boards.every((b) => b.rev && b.exists));
+  assert.equal(g.tuning.gravity, 900);
+  assert.equal((await handle(ctx, req("GET", "/api/game?id=0000000000000000"))).status, 404);
+  const rev = (x, id) => x.boards.find((b) => b.id === id).rev;
+
+  // A level rewritten: its board and the scenes are drawn again, the art and the notes are not.
+  edit(path.join(root, "levels/1-1.txt"), (s) => s.replace("title Night wood", "title Night wood 2"));
+  const a = json(await handle(ctx, req("GET", `/api/wait?id=${d.id}&rev=${g.rev}&ms=0`)));
+  assert.notEqual(a.rev, g.rev);
+  assert.notEqual(a.code, g.code);
+  assert.equal(a.tune, g.tune);
+  for (const id of ["level:1-1", "play:1-1", "play:jump-room"]) assert.notEqual(rev(a, id), rev(g, id), id);
+  for (const id of ["level:jump-room", "art:art/hero.sprite", "palette", "tuning", "doc:GAME.md", "table:data/enemies.json"]) assert.equal(rev(a, id), rev(g, id), id);
+  // The palette: the art with it, not the notes.
+  edit(path.join(root, "art/palette.txt"), (s) => s + "\n");
+  const b = json(await handle(ctx, req("GET", `/api/game?id=${d.id}`)));
+  for (const id of ["palette", "art:art/hero.sprite", "level:1-1", "play:1-1"]) assert.notEqual(rev(b, id), rev(a, id), id);
+  assert.equal(rev(b, "doc:GAME.md"), rev(a, "doc:GAME.md"));
+
+  // A slider: the tuning file, and no board is drawn again.
+  const t = json(await handle(ctx, req("POST", `/api/tuning?id=${d.id}`, { values: { gravity: 1000, "jump.speed": 310.5 } })));
+  assert.equal(t.tuning.gravity, 1000);
+  const c = json(await handle(ctx, req("GET", `/api/game?id=${d.id}`)));
+  assert.equal(c.code, b.code);
+  assert.notEqual(c.tune, b.tune);
+  assert.equal(c.tune, t.tune);
+  assert.deepEqual(c.boards.map((x) => x.rev), b.boards.map((x) => x.rev));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, "data/tuning.json"), "utf8"))["jump.speed"], 310.5);
+  // Only names and numbers, only the game's own tuning file.
+  for (const values of [{ "a b": 1 }, { gravity: "9" }, { gravity: null }, [1], null]) assert.equal((await handle(ctx, req("POST", `/api/tuning?id=${d.id}`, { values }))).status, 400, JSON.stringify(values));
+  const outside = path.join(tmp("out"), "t.json");
+  fs.writeFileSync(outside, "{}");
+  fs.rmSync(path.join(root, "data/tuning.json"));
+  fs.symlinkSync(outside, path.join(root, "data/tuning.json"));
+  assert.throws(() => writeTuning(root, { gravity: 1 }), /not a file of the game's folder/);
+  assert.equal(fs.readFileSync(outside, "utf8"), "{}");
+  edit(path.join(root, "game.json"), (s) => s.replace('"data/tuning.json"', '"../t.json"'));
+  assert.throws(() => writeTuning(root, { gravity: 1 }));
+});
+
+test("the page's calls are the page's only; a game's code is served from a port that has none", async () => {
+  const root = game();
+  const ctx = { port: 4830, play: 4831 };
+  const d = new Games().add(root);
+  // The page.
+  assert.equal((await handle(ctx, req("GET", "/api/games", undefined, { host: "evil.example:4830" }))).status, 403);
+  assert.equal((await handle(ctx, req("GET", "/api/games", undefined, { origin: "http://evil.example" }))).status, 403);
+  // A board, and so a game's code, lives at the second port: its origin is not the page's.
+  assert.equal((await handle(ctx, req("GET", "/api/games", undefined, { origin: "http://127.0.0.1:4831" }))).status, 403);
+  assert.equal((await handle(ctx, req("GET", "/api/games", undefined, { "sec-fetch-site": "same-site" }))).status, 403);
+  assert.equal((await handle(ctx, req("POST", `/api/tuning?id=${d.id}`, { values: { gravity: 1 } }, { origin: "http://127.0.0.1:4831" }))).status, 403);
+  assert.equal((await handle(ctx, req("POST", `/api/comments?id=${d.id}`, {}, { "x-tome-game": null }))).status, 403);
+  assert.equal((await handle(ctx, req("GET", "/page.js"))).status, 200);
+  assert.equal((await handle(ctx, req("GET", `/g/${d.id}`))).type, "text/html; charset=utf-8");
+  assert.equal((await handle(ctx, req("GET", "/.hidden"))).status, 404);
+  // The page does not serve a game's files: they would run with the page's rights.
+  assert.equal((await handle(ctx, req("GET", `/f/${d.id}/src/rules.js`))).status, 404);
+
+  // The second port: the boards, what they share with the commands, an opened game's files. Nothing else, and no calls.
+  const play = (target, headers, method = "GET") => handlePlay(ctx, req(method, target, undefined, headers, 4831));
+  assert.equal(play("/b/board.html").type, "text/html; charset=utf-8");
+  assert.equal(play("/b/play.mjs").type, "text/javascript; charset=utf-8");
+  assert.equal(play("/lib/run.mjs").status, 200);
+  assert.equal(play(`/f/${d.id}/src/rules.js`).type, "text/javascript; charset=utf-8");
+  assert.equal(play(`/f/${d.id}/art/hero.sprite`).type, "text/plain; charset=utf-8");
+  fs.mkdirSync(path.join(root, ".git"));
+  fs.writeFileSync(path.join(root, ".git/config"), "secret");
+  fs.symlinkSync("/etc/hosts", path.join(root, "hosts.txt"));
+  for (const bad of ["/api/games", `/api/game?id=${d.id}`, "/lib/sim.mjs", "/lib/library.mjs", "/b/.hidden", "/b/../game.mjs", "/page.js", `/f/${d.id}/.git/config`, `/f/${d.id}/../x`, `/f/${d.id}/hosts.txt`, `/f/${d.id}/nothing.png`, "/f/0000000000000000/game.json"]) assert.notEqual(play(bad).status, 200, bad);
+  assert.equal(play("/b/board.html", { host: "evil.example:4831" }).status, 403);
+  assert.equal(play("/b/board.html", { origin: "http://evil.example" }).status, 403);
+  assert.equal(play(`/f/${d.id}/game.json`, {}, "POST").status, 405);
+  // A game's own page is found beside its boards.
+  assert.equal(play(`/f/${d.id}/index.html`).type, "text/html; charset=utf-8");
+});
+
+test("a comment keeps what was pointed at and the moment: taken by a waiting agent, answered", async () => {
+  const root = game();
+  const ctx = { port: 4830, play: 4831 };
+  const d = new Games().add(root);
+  const post = async (body) => json(await handle(ctx, req("POST", `/api/comments?id=${d.id}`, body)));
+  const png = "data:image/png;base64," + encodePng({ w: 2, h: 2, data: new Uint8ClampedArray(16).fill(255) }, 1).toString("base64");
+  const replay = { tome: "replay", version: 1, scene: "1-1", seed: 1, at: 40, ticks: 60, inputs: [[60, "right"]], tuning: { gravity: 900, "bad name": 1, text: "x" } };
+  const anchor = {
+    board: "play:1-1", kind: "play", scene: "1-1", tick: 40, at: [100.26, 120], key: "thing:beetle#1",
+    thing: { id: "beetle#1", kind: "enemy", from: "data/enemies.json#beetle", placed: "levels/1-1.txt:19:22", box: [330, 135, 14, 9], state: { dir: -1 }, extra: "x" },
+    place: { file: "../../etc/passwd", line: 1 }, tweaks: { "jump.speed": [300, 340], "bad name": [1, 2], gravity: "x" }, junk: { a: 1 },
+  };
+  const made = (await post({ op: "new", anchor, text: " the beetle is too close to the gap ", attach: { replay, shot: png } })).thread;
+  assert.equal(made.messages[0].text, "the beetle is too close to the gap");
+  assert.deepEqual(made.anchor.at, [100.3, 120]);
+  assert.equal(made.anchor.thing.extra, undefined);
+  assert.equal(made.anchor.place, null);
+  assert.deepEqual(made.anchor.tweaks, { "jump.speed": [300, 340] });
+  assert.equal(made.anchor.junk, undefined);
+  assert.ok(made.anchor.replay && made.anchor.shot);
+  // The page shows that moment again from what was kept.
+  const kept = json(await handle(ctx, req("GET", `/api/replay?id=${d.id}&thread=${made.id}`)));
+  assert.deepEqual(kept.inputs, [[60, "right"]]);
+  assert.deepEqual(kept.tuning, { gravity: 900 });
+  const pic = await handle(ctx, req("GET", `/api/shot?id=${d.id}&thread=${made.id}`));
+  assert.equal(pic.type, "image/png");
+  assert.equal((await handle(ctx, req("GET", `/api/replay?id=${d.id}&thread=../../x`))).status, 400);
+
+  // Not sent yet: no agent gets it. Sent: the one waiting does, with the files to read.
+  assert.equal(json(await handle(ctx, req("POST", `/api/comments/take?id=${d.id}&ms=0`))).thread, null);
+  const wait = handle(ctx, req("POST", `/api/comments/take?id=${d.id}&ms=3000`));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(json(await handle(ctx, req("GET", `/api/comments?id=${d.id}`))).listening, true);
+  await post({ op: "send", id: made.id });
+  const got = json(await wait).thread;
+  assert.equal(got.id, made.id);
+  assert.equal(got.file, path.join(root, "levels/1-1.txt"));
+  assert.equal(got.thing.placed, "levels/1-1.txt:19:22");
+  assert.equal(got.tick, 40);
+  assert.ok(fs.existsSync(got.replay) && pngSize(fs.readFileSync(got.shot)));
+  assert.equal(got.state, "taken");
+
+  const comments = new Comments();
+  comments.say(made.id, "agent", "moved it three tiles on");
+  assert.equal(json(await handle(ctx, req("GET", `/api/comments?id=${d.id}`))).threads[0].messages.length, 2);
+  // A comment on nothing in particular, dropped before it is sent: gone, with what it kept.
+  const second = (await post({ op: "new", anchor: { board: "tuning", kind: "tuning", tweak: "gravity", key: "tweak:gravity" }, text: "too floaty", attach: { replay } })).thread;
+  assert.ok(fs.existsSync(comments.kept(root, second.id, "replay.json")));
+  await post({ op: "drop", id: second.id });
+  assert.ok(!fs.existsSync(comments.kept(root, second.id, "replay.json")));
+  // Another game's comment is not this one's to change.
+  const other = new Games().add(game());
+  assert.equal((await handle(ctx, req("POST", `/api/comments?id=${other.id}`, { op: "resolve", id: made.id }))).status, 404);
+
+  assert.equal(cleanAnchor(null), null);
+  assert.throws(() => cleanAnchor({ kind: "play" }), /anchor/);
+  assert.equal(cleanReplay({ inputs: [[1, 2]] }), null);
+  assert.equal(cleanReplay({ inputs: "x" }), null);
+  assert.equal(cleanShot("data:image/png;base64,AAAA"), null);
+  assert.equal(cleanShot("data:text/html;base64,AAAA"), null);
+});
+
+test("the page loads a game the same way the commands do", async () => {
+  const root = game();
+  const g = await sim.load(root);
+  const raw = JSON.parse(fs.readFileSync(path.join(root, "game.json"), "utf8"));
+  const viaEnv = await loadGame(normalizeGame(raw).game, {
+    read: async (p) => fs.readFileSync(path.join(root, p), "utf8"),
+    load: (p) => import(path.join(root, p)),
+  });
+  assert.deepEqual(viaEnv.problems, []);
+  assert.deepEqual(Object.keys(viaEnv.tweaks), Object.keys(g.tweaks));
+  assert.deepEqual(viaEnv.tuning, g.tuning);
+  // The picture: plain pixels, the same from the same state.
+  const { scene, world } = openScene(viaEnv, "1-1");
+  const art = viaEnv.picture.prepare(viaEnv.files, viaEnv.game);
+  const state = viaEnv.rules.init(world, viaEnv.tuning, 1);
+  const frame = () => ({ w: 320, h: 180, data: new Uint8ClampedArray(320 * 180 * 4) });
+  const [a, b] = [frame(), frame()];
+  viaEnv.picture.draw(a, state, world, art, [0, 0], {});
+  viaEnv.picture.draw(b, state, world, art, [0, 0], {});
+  assert.ok(a.data.some((v) => v !== 0));
+  assert.deepEqual(a.data, b.data);
+  assert.equal(scene.name, "1-1");
+});
+
+test("every word the page and the boards say has its 中文 and 日本語", () => {
+  const words = (src) => new Set([...src.matchAll(/\bt\("((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]));
+  const check = (table, said, where) => {
+    assert.ok(said.size > 10);
+    for (const name of ["zh", "ja"]) {
+      const part = table.slice(table.indexOf(`const ${name} = {`), table.indexOf("};", table.indexOf(`const ${name} = {`)));
+      const keys = new Set([...part.matchAll(/"((?:[^"\\]|\\.)*)":/g)].map((m) => m[1]));
+      assert.deepEqual([...said].filter((s) => !keys.has(s)), [], `${where}: missing in ${name}`);
+      assert.deepEqual([...keys].filter((s) => !said.has(s)), [], `${where}: unused in ${name}`);
+    }
+  };
+  // The page also says the rows' names and the names of the boards every game has.
+  const page = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  check(page, new Set([...words(page), ...ROWS, "Palette", "Tuning"]), "page");
+  const dir = path.join(scripts, "board");
+  const boards = fs.readdirSync(dir).filter((f) => f.endsWith(".mjs")).map((f) => fs.readFileSync(path.join(dir, f), "utf8"));
+  check(fs.readFileSync(path.join(dir, "board.mjs"), "utf8"), words(boards.join("\n")), "boards");
+});
+
+test("nothing of the person who made it is in what is given out", () => {
+  const skill = path.join(scripts, "..");
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+  for (const f of walk(skill)) assert.doesNotMatch(fs.readFileSync(f, "utf8"), /\/Users\/|\/home\/[a-z]/, f);
+});

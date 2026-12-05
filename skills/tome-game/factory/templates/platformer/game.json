@@ -1,0 +1,27 @@
+{
+  "title": "Sprout",
+  "size": [320, 180],
+  "scale": 3,
+  "tick": 60,
+  "tile": 16,
+  "rules": "src/rules.js",
+  "draw": "src/draw.js",
+  "tuning": "data/tuning.json",
+  "keys": {
+    "left": ["ArrowLeft", "KeyA"],
+    "right": ["ArrowRight", "KeyD"],
+    "jump": ["Space", "ArrowUp", "KeyW", "KeyZ"]
+  },
+  "scenes": [
+    { "name": "1-1", "title": "Night wood", "level": "levels/1-1.txt" },
+    { "name": "jump-room", "title": "Jump room", "level": "levels/jump-room.txt" }
+  ],
+  "palette": "art/palette.txt",
+  "art": ["art/hero.sprite", "art/tiles.sprite", "art/beetle.sprite"],
+  "data": ["data/enemies.json"],
+  "docs": ["GAME.md"],
+  "targets": [
+    { "name": "a slow-handed runner reaches the lamp", "scene": "1-1", "bot": "runner", "opts": { "late": 6 }, "seeds": 200, "of": "won", "min": 0.9 },
+    { "name": "seconds to the lamp", "scene": "1-1", "bot": "runner", "opts": { "late": 6 }, "seeds": 200, "of": "seconds", "min": 8, "max": 14 }
+  ]
+}

@@ -1,0 +1,20 @@
+. transparent
+k #1a1a24 ink
+w #f6f1e4 cream
+c #d3c7ab cream shade
+p #f0a3b3 pink
+l #8fd16a young green
+g #4a9c4f green
+G #2a6644 deep green
+m #1b4035 moss
+y #ffd75e glow yellow
+o #f09a3e orange
+r #d2504a red
+R #8f2f3c dark red
+b #5f8fe0 blue
+B #3b4f9c deep blue
+s #a9b4c4 stone
+S #6b7791 stone grey
+T #454d66 stone shade
+d #9a6a45 earth
+D #6b452f deep earth

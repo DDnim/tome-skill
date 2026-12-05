@@ -1,0 +1,199 @@
+// One board of a game, inside the page (an iframe of another port: a game's code runs here
+// and can reach neither the page nor its calls). It reads the game's files, shows them as
+// its kind does (a scene that runs, a level, a sheet of art, the numbers, a table, a note),
+// and talks to the page by messages only: what the person pointed at, a slider moved, a
+// pin clicked; the page tells it the comments to mark and when it is taking one.
+import { loadGame, normalizeGame } from "/lib/run.mjs";
+
+const P = new URLSearchParams(location.search);
+export const ID = P.get("id") ?? "";
+export const BOARD = P.get("board") ?? "";
+export const MODE = P.get("mode") === "focus" ? "focus" : "canvas";
+const FROM = P.get("from");
+
+// ---- words ----
+
+const zh = {
+  "Play": "播放", "Pause": "暂停", "Again": "重来", "Back a tick": "退一帧", "On a tick": "进一帧", "Trail": "轨迹", "Boxes": "碰撞框",
+  "Tuning": "数值", "What the numbers mean": "换算", "Keys": "按键", "live": "实时", "paused": "暂停", "replaying · a key takes over": "回放中 · 按键接管",
+  "tick": "帧", "Reset": "还原", "Grid": "网格", "Letters": "字符", "Legend": "图例", "Frames": "帧", "Animations": "动画",
+  "Colours": "换色", "Double-click to play": "双击来玩", "This board could not be shown.": "这块板显示不出来。", "nothing here": "这里没有东西",
+  "Speed": "速度", "row": "行", "column": "列", "frame": "帧", "Click the picture, then play with the keys.": "点一下画面，再用键盘玩。",
+  "Palette": "调色板", "No tweaks: the rules export none.": "没有可调的数值：规则里没有声明。",
+};
+const ja = {
+  "Play": "再生", "Pause": "一時停止", "Again": "やり直す", "Back a tick": "1 フレーム戻る", "On a tick": "1 フレーム進む", "Trail": "軌跡", "Boxes": "当たり判定",
+  "Tuning": "数値", "What the numbers mean": "換算", "Keys": "キー", "live": "ライブ", "paused": "一時停止", "replaying · a key takes over": "リプレイ中 · キーで引き継ぐ",
+  "tick": "フレーム", "Reset": "戻す", "Grid": "グリッド", "Letters": "文字", "Legend": "凡例", "Frames": "フレーム", "Animations": "アニメーション",
+  "Colours": "色替え", "Double-click to play": "ダブルクリックで遊ぶ", "This board could not be shown.": "このボードを表示できません。", "nothing here": "ここには何もありません",
+  "Speed": "速度", "row": "行", "column": "列", "frame": "フレーム", "Click the picture, then play with the keys.": "画面をクリックしてからキーで遊ぶ。",
+  "Palette": "パレット", "No tweaks: the rules export none.": "調整できる数値はありません（ルールが宣言していません）。",
+};
+export const tables = { zh, ja };
+const language = P.get("lang") || navigator.language || "en";
+const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
+export const t = (s) => tables[lang]?.[s] ?? s;
+
+// ---- small things ----
+
+export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+export const el = (html) => {
+  const d = document.createElement("template");
+  d.innerHTML = html.trim();
+  return d.content.firstElementChild;
+};
+export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+export const round = (v, n = 2) => Math.round(v * 10 ** n) / 10 ** n;
+export const fileUrl = (rel) => `/f/${ID}/${rel.split("/").map(encodeURIComponent).join("/")}`;
+export async function readText(rel) {
+  const res = await fetch(fileUrl(rel));
+  if (!res.ok) throw new Error(`${rel}: ${res.status === 404 ? "no such file" : `HTTP ${res.status}`}`);
+  return res.text();
+}
+
+// ---- the page ----
+
+const handlers = {};
+/** What the page last said: the comments of this board, the one shown, whether a comment is being taken. */
+export const host = {
+  threads: [],
+  active: null,
+  picking: false,
+  send(msg) {
+    if (window.parent !== window && FROM) window.parent.postMessage({ tome: 1, board: BOARD, ...msg }, FROM);
+  },
+  on(type, fn) {
+    (handlers[type] ??= []).push(fn);
+  },
+};
+addEventListener("message", (e) => {
+  if (e.source !== window.parent || e.origin !== FROM || !e.data || e.data.tome !== 1) return;
+  const m = e.data;
+  if (m.type === "hello" || m.type === "threads") {
+    host.threads = Array.isArray(m.threads) ? m.threads : host.threads;
+    host.active = m.active ?? null;
+  }
+  if (m.type === "hello" || m.type === "pick") host.picking = Boolean(m.picking ?? m.on);
+  for (const fn of handlers[m.type] ?? []) fn(m);
+  if (m.type === "hello") for (const type of ["threads", "pick"]) for (const fn of handlers[type] ?? []) fn(m);
+});
+
+// The page's keys work while a board has the focus (a running board keeps its own).
+export const forwardKeys = (own = () => false) =>
+  addEventListener("keydown", (e) => {
+    if (e.target.closest?.("input, textarea, select") && e.key !== "Escape") return;
+    if (e.metaKey || e.ctrlKey || e.altKey || own(e)) return;
+    if (["Escape", "c", "C", "f", "F", "0"].includes(e.key)) {
+      if (e.key === "Escape" || host.picking) e.preventDefault();
+      host.send({ type: "key", key: e.key });
+    }
+  });
+
+/** A pin of a thread: the numbered mark the page's comments have. */
+export function pinEl(thread) {
+  const look = { pending: " pending", answered: " replied" }[thread.state] ?? "";
+  const b = el(`<button class="pin${look}${thread.id === host.active ? " on" : ""}">${Number(thread.n)}</button>`);
+  b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    host.send({ type: "pin", id: thread.id });
+  });
+  return b;
+}
+
+/**
+ * Parts of a board made of elements that can be pointed at: `mark(element, anchor)` says what
+ * an element is; while the page takes a comment, the one under the pointer is outlined and
+ * a click sends its anchor. `pins()` puts each thread's pin on the element with its key;
+ * a thread whose element is gone goes to the top, when `loose(thread)` says it is this part's.
+ */
+export function pickables(root, base, { loose = () => true } = {}) {
+  const anchors = new Map();
+  let hot = null;
+  const find = (target) => {
+    for (let n = target; n && n !== root.parentElement; n = n.parentElement) if (anchors.has(n)) return n;
+    return null;
+  };
+  root.addEventListener("pointermove", (e) => {
+    if (!host.picking) return;
+    const n = find(e.target);
+    if (n === hot) return;
+    hot?.classList.remove("hot");
+    hot = n;
+    hot?.classList.add("hot");
+  });
+  root.addEventListener(
+    "click",
+    (e) => {
+      if (!host.picking) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const n = find(e.target);
+      if (!n) return;
+      n.classList.remove("hot");
+      host.send({ type: "pick", anchor: { ...base, ...anchors.get(n) } });
+    },
+    true,
+  );
+  const api = {
+    mark(node, anchor) {
+      anchors.set(node, anchor);
+      node.classList.add("pickable");
+      return node;
+    },
+    clear() {
+      anchors.clear();
+    },
+    pins() {
+      for (const p of root.querySelectorAll(".pin.placed")) p.remove();
+      let free = 0;
+      for (const th of host.threads) {
+        const node = [...anchors.entries()].find(([, a]) => a.key && a.key === th.anchor?.key)?.[0];
+        if (!node && !loose(th)) continue;
+        const pin = pinEl(th);
+        pin.classList.add("placed");
+        if (node) {
+          node.style.position ||= "relative";
+          node.append(pin);
+        } else {
+          pin.style.cssText = `position:absolute;left:${8 + free++ * 26}px;top:8px`;
+          root.append(pin);
+        }
+      }
+    },
+  };
+  host.on("threads", () => api.pins());
+  host.on("pick", () => {
+    root.classList.toggle("picking", host.picking);
+    if (!host.picking) hot?.classList.remove("hot");
+  });
+  return api;
+}
+
+// ---- start ----
+
+const root = document.getElementById("root");
+document.body.classList.add(MODE);
+
+async function start() {
+  const raw = JSON.parse(await readText("game.json"));
+  const { game } = normalizeGame(raw);
+  const env = { read: readText, load: (p) => import(fileUrl(p)) };
+  const at = BOARD.indexOf(":");
+  const kind = at === -1 ? BOARD : BOARD.slice(0, at);
+  const arg = at === -1 ? "" : BOARD.slice(at + 1);
+  const ctx = { root, game, env, arg, kind, load: () => loadGame(game, env) };
+  if (kind === "play") return (await import("/b/play.mjs")).play(ctx);
+  if (kind === "level") return (await import("/b/level.mjs")).level(ctx);
+  if (kind === "art" || kind === "palette") return (await import("/b/art.mjs")).art(ctx);
+  if (kind === "tuning") return (await import("/b/play.mjs")).tuningBoard(ctx);
+  if (kind === "table" || kind === "doc") return (await import("/b/table.mjs")).table(ctx);
+  throw new Error(`no board ${BOARD}`);
+}
+
+start()
+  .then(() => host.send({ type: "ready" }))
+  .catch((e) => {
+    console.error(e);
+    root.innerHTML = `<div class="failed"><b>${esc(t("This board could not be shown."))}</b><pre>${esc(e?.message ?? e)}</pre></div>`;
+    host.send({ type: "ready", failed: String(e?.message ?? e).slice(0, 300) });
+  });

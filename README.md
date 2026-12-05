@@ -14,6 +14,7 @@ Skills for coding agents, made for Agent Tome and usable without it. Each skill 
 | `tome-etl` | A dbt project as a graph: the models, sources, seeds and snapshots by who reads whom, one model's SQL, columns, tests and last results; models not written yet are plans drawn dashed, and the agent writes their files; a review names what lacks tests, a tested key or a description; comment on a model or a column, and the agent changes the SQL and YAML and replies |
 | `tome-streamlit` | A Streamlit app in the browser: use it as usual, point at an element, the block around it or an area and comment; the comment carries the line of code that made that part, the agent changes the code and replies, and the app reruns at once |
 | `tome-sheet` | A spreadsheet (.csv, .tsv, .xlsx) in the browser: values as Excel shows them, formulas with their stored results, pictures where they sit, and each column's type and blanks under its header; Check lists the data's problems, Changes shows what the agent changed since it was opened; comment on a cell, a range, a column, a row, a picture or the whole file, and the agent answers and changes the file (values, formulas, formats, rows, columns, sheets; an .xlsx keeps its charts and pictures), or makes a new one |
+| `tome-game` | A game being designed, as a folder that runs: rules and picture as code, pixel art and levels as text, numbers in a file. In the browser you play a scene, stop it, take it back, move a slider and see the same keys played again under the new number, and point at a thing, a tile, a pixel or a number to comment; the agent changes the files and replies, and looks and counts for itself without a screen (a picture of any moment, hundreds of bot runs). Games start from templates and are built from engine modules in a library of your own |
 | `tome-video` | A video project segment by segment: each segment's line, voice and a still of its picture; drag the picture's elements into place (written to the project's layout at once), edit a line and the agent makes its voice again, or comment on a place in the picture and the agent changes the code and replies |
 
 ## Install
@@ -30,9 +31,10 @@ ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
 ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
+ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ```
 
-`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video` and `tome-sheet` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
+`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video`, `tome-sheet` and `tome-game` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -280,6 +282,35 @@ node skills/tome-sheet/scripts/sheet.mjs comment-reply <id> "…"
 - **Making a file**: `new` makes an empty .xlsx or csv to fill with `set`; `export` makes an .xlsx of a csv (numbers, dates and true/false typed, leading zeros kept, a bold frozen header, widths) or a csv of a sheet (UTF-8, Shift_JIS or GBK).
 - **One process per computer.** It listens on 127.0.0.1 only (4820, or the next free port up) and answers only requests addressed to this computer. **Its own notes** are all in `~/.tome-sheet/` (`$TOME_SHEET_HOME` moves it): the opened files, their copies, the running process (`servers/main.json`, `kind: "sheet"`), the comments.
 - **Tests**: `cd apps/sheet && npm test` (the sample files and the script that made them are in `apps/sheet/test/fixture/`).
+
+## tome-game: a game being designed, that runs
+
+`scripts/game.mjs` is both the command and the local server (Node 20+, no dependencies: the PNG writer is its own). `scripts/page/` is the page and `scripts/board/` what runs a game inside it: plain JavaScript, no build. A game is a folder: `game.json` names its parts, `src/rules.js` and `src/draw.js` are its rules and its picture, `levels/*.txt` and `art/*.sprite` are text, `data/tuning.json` holds the numbers in use.
+
+```sh
+node skills/tome-game/scripts/game.mjs new games/sprout --from platformer --title "Sprout"   # makes the folder from a template of your library, opens it; prints {"url": "http://127.0.0.1:4830/g/<id>", …}
+node skills/tome-game/scripts/game.mjs open games/sprout          # --board play:1-1: that board alone
+node skills/tome-game/scripts/game.mjs check games/sprout         # game.json, the art and levels' text, the code's sides, a run the same twice; exits 1 while anything is wrong
+node skills/tome-game/scripts/game.mjs shot games/sprout --replay run.json --tick 120 --boxes   # a PNG of that moment, without a browser
+node skills/tome-game/scripts/game.mjs sim games/sprout --bot runner --seeds 200   # a bot plays 200 runs: how many it won, how long, how the rest ended
+node skills/tome-game/scripts/game.mjs sim games/sprout --targets # measures the targets game.json names; exits 1 when one does not hold
+node skills/tome-game/scripts/game.mjs engine list                # your library's engine modules; engine status | pull | promote <folder>
+node skills/tome-game/scripts/game.mjs template save games/sprout --as my-platformer   # keep a game as a template of your own
+node skills/tome-game/scripts/game.mjs comments --wait            # waits until you send comments, prints them and ends
+node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
+```
+
+- **The canvas**: the game's boards in rows: the scenes, the levels as written, the art, and the numbers, tables and notes. Drag or scroll to move, pinch or ⌘ + scroll to zoom, F fits everything. Double-click a board to work on it alone (Esc back).
+- **A scene**: play it with the keys. Enter pauses, `,` and `.` step a tick, the bar under the picture drags back to any moment, `[` `]` slow it down, R starts again. The path of the run is drawn (T), every thing's box on demand (B).
+- **The numbers**: the rules declare what a slider moves (`tweaks`). Move one and the same keys are played again under the new number at once, the path before in white beside the new one, with what the numbers mean in the game's own terms (a jump's height in tiles). The value is written to `data/tuning.json`: the one file the page writes.
+- **The agent writes the files** and the open page follows: the boards whose files changed are drawn again, outlined in green, and a scene being played goes on from the same keys.
+- **Comments**: press Comment (or C), then click a thing in a scene, a tile of a level, a pixel of a frame, a slider, a row of a table or a line of a note, or drag over an area, and write. The agent gets what it is and where it is written (`levels/1-1.txt:19:22`), the numbers you moved, the keys you pressed up to that moment as a replay, and a picture of the moment; it plays the replay again after its change.
+- **Without a screen**: the rules and the picture are pure (no clock, no dice of their own, no browser), so `shot` draws any moment into a PNG, pixel for pixel what the page shows, and `sim` plays a replay or hundreds of bot runs in a second. `targets` in `game.json` say what should hold ("a slow-handed runner reaches the end nine times in ten").
+- **Your own engine**: the engine is not the skill's. It is a library of yours (`library` prints where; `~/tome-game-library` unless you choose): `engine/*.js`, each module with its side (`rules`, `draw`, `web`) and version, and `templates/`. The skill puts a starter set there once and never overwrites it. A game copies the modules it uses; `engine promote` takes what a game changed or added back to the library, `engine pull` brings a game up to date, `template save` keeps a game as a template with its `RECIPE.md`.
+- **A game's code runs on a second port** (4831, or the next free one): another origin, with no access to the page or to this server's calls. Only opened games are served, and only files of their own folder.
+- **One process per computer.** It listens on 127.0.0.1 only (4830, or the next free port up) and answers only requests addressed to this computer. Its own notes are in `~/.tome-game/` (`$TOME_GAME_HOME` moves it): the opened games, the running process (`servers/main.json`, `kind: "game"`), the comments with their replays and pictures, the shots.
+- **Not here yet**: sound, touch buttons (a phone looks and comments), drawing pixels or moving tiles with the mouse, export to one file. The game by itself is `index.html` in its folder, served over http (it loads modules).
+- **Tests**: `cd apps/game && npm test`.
 
 ## License
 

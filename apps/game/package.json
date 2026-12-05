@@ -1,0 +1,10 @@
+{
+  "name": "tome-game-tests",
+  "private": true,
+  "description": "Tests of the tome-game skill (skills/tome-game/scripts). The skill itself needs no build and no packages.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}
