@@ -1,0 +1,24 @@
+. transparent
+k #1a1622 ink
+w #f6efe0 cream
+c #d6c9ac cream shade
+s #a9b0c0 steel
+S #6d7590 steel shade
+T #40465e slate
+n #262b40 night
+N #171a2a deep night
+r #d8504a red
+R #8f2f3c dark red
+o #f09a3e orange
+y #ffd75e yellow
+g #5faf5a green
+G #2f6b46 deep green
+b #5f8fe0 blue
+B #3b4f9c deep blue
+p #f0a3b3 pink
+v #9a6fd0 violet
+V #5c3f94 deep violet
+d #a8734a wood
+D #6b452f deep wood
+f #f2c9a0 skin
+F #c98f6b skin shade

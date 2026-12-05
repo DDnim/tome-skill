@@ -14,6 +14,7 @@ Agent Tome 的 skill。每个 skill 是 `skills/<名字>/`：`SKILL.md` 告诉 a
 | `tome-etl` | 把 dbt 项目看成一张图：模型、来源、seed、snapshot 按谁读谁排开，点一个模型看它的 SQL、列、测试和最近的结果；还没写的模型是计划，画成虚线，由 agent 生成文件；检视会指出缺测试、缺主键测试、缺说明的模型；对模型或某一列评论，agent 改 SQL 和 YAML 并回复 |
 | `tome-streamlit` | 在浏览器里用 Streamlit 应用：照常操作，指着一个元素、它外面那一块或拖出一块区域评论；评论带着画出那部分的代码行，agent 改代码并回复，应用马上重跑 |
 | `tome-sheet` | 在浏览器里看表格（.csv・.tsv・.xlsx）：数值按 Excel 的格式显示，公式带着文件里存的结果，图片在原来的位置，每列表头下面显示类型和空格；Check 列出数据的问题，Changes 显示打开以后 agent 改了什么；对格子、范围、列、行、图片或整个文件评论，agent 回答并改文件（值、公式、格式、行、列、sheet；.xlsx 的图表和图片都留着），或者新做一份 |
+| `tome-game` | 设计中的游戏，一个能跑的文件夹：规则和画面是代码，像素图和关卡是文字，数值在一个文件里。在浏览器里玩一个场景、暂停、往回拖，拖滑块就用同样的操作在新数值下重跑一遍，指着一个东西、一格、一个像素或一个数值评论；agent 改文件并回复，自己也能不开画面去看、去数（任意一刻的图、bot 跑几百局）。游戏从模板开始，用你自己库里的引擎模块搭 |
 | `tome-video` | 按段落看一个视频工程：每段的台词、配音和画面静帧；直接拖动画面里的元素（马上写进工程的位置文件），改台词后由 agent 重新生成配音，或者在画面上评论、agent 改代码并回复 |
 | `tome-project` | 几个 repo 或一个 GitHub Project 的 issue 和 PR：Now 按原因列出等你处理的（请你 review 的、要处理的 PR、可以合并的、没分类的、没动静的、bot 的），List 一行一条、可勾选、按里程碑或 Status 分组，点开一条看全部（失败的检查带日志、review、冲突、文件）；Review 列出项目的问题；指着条目、一组或其中一部分评论，agent 回答，并只在你指的条目上改标签、负责人、里程碑或 Project 的字段，每一处都能撤销 |
 
@@ -31,10 +32,11 @@ ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
 ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
+ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
 ```
 
-`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit`、`tome-video`、`tome-sheet` 和 `tome-project` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
+`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit`、`tome-video`、`tome-sheet`、`tome-game` 和 `tome-project` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -278,6 +280,43 @@ node skills/tome-sheet/scripts/sheet.mjs comment-reply <id> "…"
 - 一台机器一个进程。只听 127.0.0.1（默认 4820，被占就往上找），只接受发给这台机器的请求。自己的记录都在 `~/.tome-sheet/`（`$TOME_SHEET_HOME` 可以换地方）：打开过的文件、它们的副本、在跑的进程（`servers/main.json`，`kind: "sheet"`）、评论。
 - 测试：`cd apps/sheet && npm test`（样例文件和生成它们的脚本在 `apps/sheet/test/fixture/`）。
 
+## tome-game：边跑边改的游戏设计
+
+`scripts/game.mjs` 既是命令也是本地服务（Node 20+，没有依赖，PNG 也是自己写出的）。`scripts/page/` 是页面，`scripts/board/` 是在页面里跑游戏的部分：原生 JavaScript，不用构建。一个游戏是一个文件夹：`game.json` 写它由什么组成，`src/rules.js` 和 `src/draw.js` 是规则和画面，`levels/*.txt` 和 `art/*.sprite` 是文字，`data/tuning.json` 是正在用的数值。
+
+```sh
+node skills/tome-game/scripts/game.mjs new games/sprout --from platformer --title "Sprout"   # 用你库里的模板建文件夹并打开，打印 {"url": "http://127.0.0.1:4830/g/<id>", …}
+node skills/tome-game/scripts/game.mjs open games/sprout          # --board play:1-1：只看那一块板
+node skills/tome-game/scripts/game.mjs check games/sprout         # game.json、图和关卡的文字、代码分在哪一边、同样的操作是不是同样的结果；有问题时退出码是 1
+node skills/tome-game/scripts/game.mjs shot games/sprout --replay run.json --tick 120 --boxes   # 那一刻的 PNG，不开浏览器
+node skills/tome-game/scripts/game.mjs sim games/sprout --bot runner --seeds 200   # bot 玩 200 局：赢了几局、用了多久、其余怎么结束的
+node skills/tome-game/scripts/game.mjs sim games/sprout --targets # 量 game.json 里写的目标；有一条不达标时退出码是 1
+node skills/tome-game/scripts/game.mjs new games/stall --from deckbuilder   # 卡牌战斗的游戏：用鼠标点着玩
+node skills/tome-game/scripts/game.mjs sim games/stall --bot greedy --seeds 1000 --keep   # ……并把结果留在游戏文件夹里（runs/），页面上是一块板
+node skills/tome-game/scripts/game.mjs shot games/stall data/cards.json   # 这个文件的每一行按游戏自己的画法画出来：所有牌面在一张 PNG 里
+node skills/tome-game/scripts/game.mjs font games/stall           # 游戏的字形文件：它的文件里用到的每个字，什么文字都行
+node skills/tome-game/scripts/game.mjs engine list                # 你库里的引擎模块；engine status | pull | promote <文件夹>
+node skills/tome-game/scripts/game.mjs template save games/sprout --as my-platformer   # 把一个游戏存成自己的模板
+node skills/tome-game/scripts/game.mjs comments --wait            # 等人在页面上发评论，打印后结束
+node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
+```
+
+- 画布：游戏的板子按行排：场景、写出来的关卡、图像、数值・表・说明。拖动或滚动来移动，捏合或 ⌘ + 滚动缩放，F 看全部。双击一块板进它的工作台（Esc 回来）。
+- 场景：用键盘玩。Enter 暂停，`,` 和 `.` 一帧一帧走，画面下面的条能拖回任何一刻，`[` `]` 放慢，R 重来。跑过的轨迹画出来（T），所有东西的碰撞框可以打开（B）。
+- 数值：哪些数能用滑块调，由规则声明（`tweaks`）。一拖，同样的操作马上在新数值下重跑，之前的轨迹留成白色放在旁边，还有这些数在游戏里的意思（跳多高，几格）。值直接写进 `data/tuning.json`，这是页面唯一会写的文件。
+- 文件由 agent 写，开着的页面跟着变：文件变了的板子重新画、描绿框，正在玩的场景用同样的操作接着走。
+- 评论：按「评论」（或 C），点场景里的一个东西、关卡的一格、一帧里的一个像素、一个滑块、表的一行、说明的一行，或者拖出一块区域，再写。agent 收到的是：它是什么、写在哪（`levels/1-1.txt:19:22`）、你动过的数值、到那一刻为止你按的键（一份回放）、那一刻的画面；改完以后它会把同一份回放再跑一遍来确认。
+- 不开画面：规则和画面都是纯的（不碰时钟、自己不掷骰子、不碰浏览器），所以 `shot` 能把任意一刻画成 PNG，和页面上一个像素不差，`sim` 能在一秒左右跑完一份回放或几百局 bot。`game.json` 的 `targets` 写应该成立的事（「手慢的 bot 十次里九次能到终点」）。
+- 你自己的引擎：引擎不是 skill 的，是你的库（`library` 会说在哪；不选的话是 `~/tome-game-library`）：`engine/*.js`（每个模块写着是哪一边的 `rules`・`draw`・`web`，以及版本）和 `templates/`。skill 只在第一次放进一套起步的，以后不覆盖。游戏把用到的模块拷进自己的 `engine/`；`engine promote` 把游戏里改过的、新写的收回库里，`engine pull` 让游戏跟上库，`template save` 把一个游戏连同 `RECIPE.md` 存成模板。
+- 游戏的代码在第二个端口上跑（4831，被占就往上找）：是另一个来源，碰不到页面，也调不了这个服务的接口。只提供打开过的游戏、且只是它自己文件夹里的文件。
+- 一台机器一个进程。只听 127.0.0.1（默认 4830，被占就往上找），只接受发给这台机器的请求。自己的记录在 `~/.tome-game/`（`$TOME_GAME_HOME` 可以换地方）：打开过的游戏、在跑的进程（`servers/main.json`，`kind: "game"`）、评论和它们的回放・画面、出的图。
+- 现在还没有：声音、触屏按键（手机只能看和评论）、用鼠标画像素或摆格子、导出成单个文件。游戏单独跑是文件夹里的 `index.html`，要经 http 打开（它加载模块）。
+- 统计并留下来：规则说了一局走到哪（`stages`）、带了什么（`with`：拿到的牌）时，`sim` 会给出每一段的通过率，以及每张牌对胜率的影响。`--keep` 把结果写进游戏文件夹，页面上是一块板：目标区间、上一次的数字，游戏在统计之后改过的话会标出来。
+- 有牌面的行：游戏的画面代码可以说明数据的一行长什么样（`faces`：手牌里看到的那张牌）。这个文件的板子就先把每一行画成牌面，下面带着留下来的统计对它的说法；点一张牌就是评论这张牌。
+- 什么文字都能写：游戏里的字是用它自己的字形文件（`art/font.hex`，16 像素高，拉丁字母宽 8、中日韩宽 16）一个像素一个像素画的。`font` 从 skill 自带的 GNU Unifont 里取出游戏用到的字写成这个文件。
+- 一个场景可以用键盘玩，也可以点游戏说了能点的东西（一张牌、一个敌人、一个按钮）：点击和按键一样是输入（被点的东西的 id），所以回放和 bot 给出的是同样的输入。`<` 和 `>`（« »）回到上一步操作之前、前进到下一步之后。
+- 测试：`cd apps/game && npm test`。
+
 ## tome-project：把 GitHub 的 issue 和 PR 放在一页里
 
 `scripts/project.mjs` 既是命令也是本地服务器（Node 20+，没有依赖；用 `gh` 读 GitHub，登录的是你自己）。`scripts/page/` 是页面：纯 JavaScript，不用构建。
@@ -305,4 +344,4 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](LICENSE)。`skills/tome-game/scripts/font/` 里是原样的 GNU Unifont 16.0.04，按它自己的许可（SIL Open Font License 1.1，以及带字体嵌入例外的 GNU GPL v2 或更高版本），见那里的 `NOTICE.md`。游戏里的 `art/font.hex` 是这套字体的一部分，按 SIL Open Font License。

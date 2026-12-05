@@ -1,0 +1,34 @@
+{
+  "title": "Night Stall",
+  "size": [640, 360],
+  "scale": 2,
+  "tick": 60,
+  "rules": "src/rules.js",
+  "draw": "src/draw.js",
+  "tuning": "data/tuning.json",
+  "keys": {
+    "card1": ["Digit1"],
+    "card2": ["Digit2"],
+    "card3": ["Digit3"],
+    "card4": ["Digit4"],
+    "card5": ["Digit5"],
+    "card6": ["Digit6"],
+    "card7": ["Digit7"],
+    "end": ["KeyE", "Space"]
+  },
+  "scenes": [
+    { "name": "night", "title": "One night", "fights": ["student", "critic", ["crowd", "crowd"], "inspector", "queue"] },
+    { "name": "inspector", "title": "Fight room: the Inspector", "fights": ["inspector"] }
+  ],
+  "palette": "art/palette.txt",
+  "font": "art/font.hex",
+  "art": ["art/icons.sprite", "art/marks.sprite", "art/foes.sprite"],
+  "data": ["data/cards.json", "data/enemies.json"],
+  "docs": ["GAME.md"],
+  "targets": [
+    { "name": "a plain player gets through the night about one time in three", "scene": "night", "bot": "greedy", "seeds": 1000, "of": "won", "min": 0.25, "max": 0.42 },
+    { "name": "the first fight is a warm-up", "scene": "night", "bot": "greedy", "seeds": 1000, "of": "stage.student", "min": 0.97 },
+    { "name": "the Inspector is the wall of the night", "scene": "night", "bot": "greedy", "seeds": 1000, "of": "stage.inspector", "min": 0.55, "max": 0.8 },
+    { "name": "whoever gets to the last fight wins it about half the time", "scene": "night", "bot": "greedy", "seeds": 1000, "of": "stage.queue", "min": 0.35, "max": 0.6 },
+    { "name": "the starting deck alone seldom beats the Inspector: the rewards before him are what gets you past", "scene": "inspector", "bot": "greedy", "seeds": 1000, "of": "won", "max": 0.25 }
+  ]}

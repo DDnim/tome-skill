@@ -1,0 +1,5 @@
+{
+  "name": "platformer",
+  "title": "Platformer",
+  "about": "A side-view run and jump game on a tilemap: a body with a tunable jump, enemies that walk, things to collect, a goal. Comes with a jump room for settling the feel and a bot that runs the level."
+}

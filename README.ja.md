@@ -14,6 +14,7 @@
 | `tome-etl` | dbt プロジェクトをグラフで見る：モデル・ソース・seed・snapshot を「どれがどれを読むか」で並べ、モデルを選ぶと SQL・列・テスト・直近の結果が見られる。まだ書いていないモデルは計画として破線で描き、エージェントがファイルを作る。レビューはテスト・キーのテスト・説明が足りないモデルを挙げる。モデルや列にコメントすると、エージェントが SQL と YAML を直して返信する |
 | `tome-streamlit` | Streamlit アプリをブラウザで：いつもどおり操作し、要素・その外側のブロック・範囲を指してコメントすると、その部分を描いたコードの行がコメントに付き、エージェントがコードを直して返信、アプリはすぐ再実行される |
 | `tome-sheet` | 表（.csv・.tsv・.xlsx）をブラウザーで見る：値は Excel の表示形式どおり、数式はファイルに保存された結果つき、画像は置かれた位置に、各列の見出しの下に型と空欄。Check がデータの問題を並べ、Changes が開いてからエージェントが変えた所を示す。セル・範囲・列・行・画像・ファイル全体にコメントすると、エージェントが答えてファイルを直す（値、数式、書式、行、列、シート。.xlsx のグラフや画像はそのまま）。新しく作ることもできる |
+| `tome-game` | 設計中のゲームを、動くフォルダーとして持つ：ルールと描画はコード、ドット絵とステージはテキスト、数値は 1 つのファイル。ブラウザーでシーンを遊び、止め、巻き戻し、スライダーを動かすと同じ操作が新しい数値でやり直され、物・タイル・ピクセル・数値を指してコメントする。エージェントはファイルを直して返信し、画面なしで自分でも見て数える（任意の瞬間の画像、bot による数百回のプレイ）。ゲームはテンプレートから始め、自分のライブラリのエンジンモジュールで組む |
 | `tome-video` | 動画プロジェクトをセグメントごとに：各セグメントのセリフ・音声・静止画。画面の要素をドラッグで動かし（プロジェクトの位置ファイルにすぐ書かれる）、セリフを直すとエージェントが音声を作り直し、画面の場所にコメントするとエージェントがコードを直して返信 |
 | `tome-project` | いくつかのリポジトリ、または GitHub Project の Issue とプルリクエスト：Now はあなた待ちのものを理由ごとに（レビュー依頼、対応が必要なプルリクエスト、マージできるもの、未分類、止まっているもの、bot）、List は全件を 1 行ずつチェックできて、マイルストーンや Status ごとに。1 件を開くとまるごと（失敗したチェックとログ、レビュー、コンフリクト、ファイル）。Review が問題を並べる。アイテム・グループ・その一部を指してコメントすると、エージェントが答え、指したものだけラベル・担当者・マイルストーン・Project のフィールドを変える。どれも取り消せる |
 
@@ -31,10 +32,11 @@ ln -s "$PWD/skills/tome-etl" ~/.claude/skills/tome-etl
 ln -s "$PWD/skills/tome-streamlit" ~/.claude/skills/tome-streamlit
 ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
+ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
 ```
 
-`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet`・`tome-project` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
+`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet`・`tome-game`・`tome-project` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -278,6 +280,43 @@ node skills/tome-sheet/scripts/sheet.mjs comment-reply <id> "…"
 - **コンピューターごとに 1 プロセス**です。127.0.0.1 だけで待ち受け（4820、使用中なら空いている次のポート）、このコンピューター宛てのリクエストにだけ応えます。**自分の記録**はすべて `~/.tome-sheet/` にあります（`$TOME_SHEET_HOME` で場所を変えられます）：開いたファイル、その写し、動いているプロセス（`servers/main.json`、`kind: "sheet"`）、コメント。
 - **テスト**：`cd apps/sheet && npm test`（サンプルのファイルとそれを作ったスクリプトは `apps/sheet/test/fixture/`）。
 
+## tome-game：設計中のゲームを動かしながら直す
+
+`scripts/game.mjs` はコマンドとローカルサーバーを兼ねます（Node 20+、依存なし。PNG の書き出しも自前です）。`scripts/page/` がページ、`scripts/board/` がその中でゲームを動かす部分で、素の JavaScript、ビルド不要です。ゲームは 1 つのフォルダー：`game.json` が構成を示し、`src/rules.js` と `src/draw.js` がルールと描画、`levels/*.txt` と `art/*.sprite` はテキスト、`data/tuning.json` が使用中の数値です。
+
+```sh
+node skills/tome-game/scripts/game.mjs new games/sprout --from platformer --title "Sprout"   # 自分のライブラリのテンプレートからフォルダーを作って開く。出力 {"url": "http://127.0.0.1:4830/g/<id>", …}
+node skills/tome-game/scripts/game.mjs open games/sprout          # --board play:1-1 でそのボードだけ
+node skills/tome-game/scripts/game.mjs check games/sprout         # game.json、絵とステージのテキスト、コードの側、同じ操作で同じ結果になるか。問題がある間は終了コード 1
+node skills/tome-game/scripts/game.mjs shot games/sprout --replay run.json --tick 120 --boxes   # その瞬間の PNG（ブラウザーなし）
+node skills/tome-game/scripts/game.mjs sim games/sprout --bot runner --seeds 200   # bot が 200 回プレイ：何回クリアしたか、何秒かかったか、残りはどう終わったか
+node skills/tome-game/scripts/game.mjs sim games/sprout --targets # game.json の目標を測る。外れていれば終了コード 1
+node skills/tome-game/scripts/game.mjs new games/stall --from deckbuilder   # カードで戦うゲーム：クリックで遊ぶ
+node skills/tome-game/scripts/game.mjs sim games/stall --bot greedy --seeds 1000 --keep   # …結果をゲームのフォルダー（runs/）に残す。ページではボードになる
+node skills/tome-game/scripts/game.mjs shot games/stall data/cards.json   # そのファイルの各行をゲームの描き方で：全カードの顔を 1 枚の PNG に
+node skills/tome-game/scripts/game.mjs font games/stall           # ゲームのフォントファイル：ファイルで使っている文字すべて、どの文字でも
+node skills/tome-game/scripts/game.mjs engine list                # ライブラリのエンジンモジュール。engine status | pull | promote <フォルダー>
+node skills/tome-game/scripts/game.mjs template save games/sprout --as my-platformer   # ゲームを自分のテンプレートとして残す
+node skills/tome-game/scripts/game.mjs comments --wait            # コメントが送られるまで待ち、出力して終了
+node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
+```
+
+- **キャンバス**：ゲームのボードが行ごとに並びます：シーン、書かれたままのステージ、アート、数値・表・メモ。ドラッグやスクロールで移動、ピンチか ⌘ + スクロールで拡大縮小、F で全体。ボードをダブルクリックするとその作業台が開きます（Esc で戻る）。
+- **シーン**：キーで遊びます。Enter で一時停止、`,` と `.` で 1 フレームずつ、画面の下のバーで好きな瞬間まで戻せます。`[` `]` でスロー、R でやり直し。走った軌跡（T）と、すべての物の当たり判定（B）を表示できます。
+- **数値**：スライダーで動かせる数値はルールが宣言します（`tweaks`）。動かすと同じ操作がその場で新しい数値でやり直され、前の軌跡が白で残り、数値の意味がゲームの単位で出ます（ジャンプの高さが何タイルか）。値は `data/tuning.json` に書かれます。ページが書くファイルはこれだけです。
+- **ファイルを書くのはエージェント**で、開いているページが追従します：ファイルが変わったボードは緑の枠つきで描き直され、遊んでいたシーンは同じ操作から続きます。
+- **コメント**：Comment（または C）を押して、シーンの物、ステージのタイル、フレームのピクセル、スライダー、表の行、メモの行をクリックするか、範囲をドラッグして書きます。エージェントには、それが何でどこに書かれているか（`levels/1-1.txt:19:22`）、動かした数値、その瞬間までのキー操作（リプレイ）、その瞬間の画像が届き、直したあと同じリプレイをもう一度流して確かめます。
+- **画面なしで**：ルールと描画は純粋（時計・独自の乱数・ブラウザーに触れない）なので、`shot` は任意の瞬間をページと同じピクセルの PNG にし、`sim` はリプレイや bot の数百回のプレイを 1 秒ほどで回します。`game.json` の `targets` に満たすべきことを書きます（「手の遅いランナーが 10 回中 9 回ゴールする」）。
+- **自分のエンジン**：エンジンは skill のものではなく、あなたのライブラリです（場所は `library` が出します。選ばなければ `~/tome-game-library`）：`engine/*.js`（モジュールごとに側 `rules`・`draw`・`web` とバージョン）と `templates/`。skill は最初に一式を置くだけで、上書きしません。ゲームは使うモジュールを自分の `engine/` に写します。`engine promote` でゲーム側の変更・新規をライブラリに戻し、`engine pull` でゲームを新しくし、`template save` でゲームを `RECIPE.md` つきのテンプレートとして残します。
+- **ゲームのコードは 2 つ目のポートで動きます**（4831、使用中なら次）：別オリジンで、ページにもこのサーバーの呼び出しにも届きません。配信するのは開いたゲームの、そのフォルダーのファイルだけです。
+- **コンピューターごとに 1 プロセス**です。127.0.0.1 だけで待ち受け（4830、使用中なら空いている次のポート）、このコンピューター宛てのリクエストにだけ応えます。自分の記録は `~/.tome-game/` にあります（`$TOME_GAME_HOME` で場所を変えられます）：開いたゲーム、動いているプロセス（`servers/main.json`、`kind: "game"`）、コメントとそのリプレイ・画像、shot。
+- **まだ無いもの**：音、タッチ用のボタン（スマホは見てコメントするだけ）、マウスでのドット打ちやタイル編集、1 ファイルへの書き出し。ゲーム単体はフォルダーの `index.html` で、http 経由で動きます（モジュールを読み込むため）。
+- **数えて、残す**：ルールが 1 回の進み具合（`stages`）と持っていた物（`with`：取ったカード）を言うとき、`sim` は各段階の通過率と、カードごとの勝率への影響を出します。`--keep` で結果をゲームのフォルダーに書き、ページではボードになります：目標の幅、前回の数字、数えたあとにゲームが変わっていればその印。
+- **顔のある行**：ゲームの描画は、データの 1 行がどう見えるかを言えます（`faces`：手札に出るそのカード）。そのファイルのボードは各行をその絵で見せ、残した集計がその行について言ったことを下に添えます。1 枚を指せばそのカードへのコメントです。
+- **どの文字でも**：ゲームの文字は、ゲーム自身のフォントファイル（`art/font.hex`、高さ 16px、ラテン文字は幅 8、日中韓は幅 16）からピクセルで描きます。`font` が、skill に入っている GNU Unifont からゲームが使う文字だけを取り出して書きます。
+- **クリックも入力**：シーンはキーでも、ゲームがクリックできると言った物（カード、敵、ボタン）のクリックでも遊べます。クリックはキーと同じ入力（クリックした物の id）なので、リプレイも bot も同じ入力を出します。`<` と `>`（« »）で直前の操作の前へ、次の操作の後へ。
+- **テスト**：`cd apps/game && npm test`。
+
 ## tome-project：GitHub の Issue とプルリクエストを 1 ページに
 
 `scripts/project.mjs` はコマンドであり、ローカルサーバーでもあります（Node 20 以上、依存なし。GitHub はあなたのログインで `gh` から読みます）。`scripts/page/` がページで、素の JavaScript、ビルド不要です。
@@ -305,4 +344,4 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 
 ## ライセンス
 
-MIT。[LICENSE](LICENSE) を参照してください。
+MIT。[LICENSE](LICENSE) を参照してください。`skills/tome-game/scripts/font/` は GNU Unifont 16.0.04 をそのまま収めたもので、それ自身のライセンス（SIL Open Font License 1.1、およびフォント埋め込み例外つきの GNU GPL v2 以降）に従います。そこの `NOTICE.md` を見てください。ゲームの `art/font.hex` はそのフォントの一部で、SIL Open Font License です。

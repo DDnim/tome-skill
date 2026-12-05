@@ -1,0 +1,10 @@
+{
+  "run.speed": 96,
+  "run.accel": 720,
+  "jump.speed": 300,
+  "gravity": 900,
+  "jump.cut": 0.45,
+  "coyote": 0.08,
+  "buffer": 0.1,
+  "beetle.speed": 18
+}

@@ -24,6 +24,7 @@ const SCRIPTS = {
   "tome-streamlit": "app.mjs",
   "tome-video": "video.mjs",
   "tome-sheet": "sheet.mjs",
+  "tome-game": "game.mjs",
   "tome-project": "project.mjs",
 };
 
