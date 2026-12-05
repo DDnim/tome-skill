@@ -320,6 +320,9 @@ test("results kept in the game's folder: a board each, what they were before, an
   const board = (x, id) => x.boards.find((b) => b.id === id);
   assert.ok(board(g, "sim:runs/night-greedy.json") && board(g, "sim:runs/targets.json"));
   assert.ok(!board(g, "sim:runs/night-greedy.json").stale);
+  // A note rewritten changes no run: the results stay fresh.
+  edit(path.join(root, "RECIPE.md"), (s) => `${s}\nA line more.\n`);
+  assert.ok(!board(await read(), "sim:runs/night-greedy.json").stale);
   // A card's number changed: the kept results were counted before it, and the cards' table (it shows what the runs said) is drawn again.
   edit(path.join(root, "data/cards.json"), (s) => s.replace('"deal": 6', '"deal": 7'));
   const h = await read();
