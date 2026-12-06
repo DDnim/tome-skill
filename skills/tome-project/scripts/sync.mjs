@@ -178,7 +178,8 @@ export function prOf(n, repo) {
     files: n.changedFiles ?? 0,
     mergeable: n.mergeable ?? "UNKNOWN",
     review: n.reviewDecision ?? null,
-    reviewRequests: (n.reviewRequests?.nodes ?? []).map((r) => r?.requestedReviewer?.login ?? (r?.requestedReviewer?.slug ? `team:${r.requestedReviewer.slug}` : null)).filter(Boolean),
+    // A bot asked for a review keeps its `[bot]` (as an author does), a team is `team:<slug>`.
+    reviewRequests: (n.reviewRequests?.nodes ?? []).map((r) => (r?.requestedReviewer?.login ? login(r.requestedReviewer) : r?.requestedReviewer?.slug ? `team:${r.requestedReviewer.slug}` : null)).filter(Boolean),
     reviews: reviews.map((r) => ({ by: r.author?.login ?? "ghost", state: r.state, at: r.submittedAt })).filter((r) => r.at),
     closes: (n.closingIssuesReferences?.nodes ?? []).map(refKey).filter(Boolean),
     checks: lower(rollup?.state),

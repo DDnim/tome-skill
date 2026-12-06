@@ -9,8 +9,8 @@
 // {items: [{key, title, state}], part, group, label}: the items it points at
 // with their title and state when it was sent; `part` a part of one item (a
 // check, a review thread, a file); `group` the group it was made on (Now's,
-// a List group, a Review finding), which is turned into its items the
-// moment it is sent.
+// a List group, a Review finding, a person in People), which is turned into
+// its items the moment it is sent.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -58,7 +58,7 @@ export function cleanAnchor(snap, a) {
   }
   let group = null;
   if (a.group !== undefined && a.group !== null) {
-    if (typeof a.group !== "object" || !["now", "list", "review"].includes(a.group.view)) throw new Fail("Invalid", "anchor.group");
+    if (typeof a.group !== "object" || !["now", "list", "review", "people"].includes(a.group.view)) throw new Fail("Invalid", "anchor.group");
     group = JSON.parse(JSON.stringify(a.group));
     if (JSON.stringify(group).length > 2000) throw new Fail("Invalid", "anchor.group");
   }

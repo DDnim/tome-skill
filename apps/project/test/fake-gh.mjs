@@ -184,7 +184,8 @@ function prNode(repo, p) {
     mergeable: p.mergeable ?? "MERGEABLE",
     mergeStateStatus: p.mergeStateStatus ?? (p.mergeable === "CONFLICTING" ? "DIRTY" : rollup === "FAILURE" ? "UNSTABLE" : "CLEAN"),
     reviewDecision: p.reviewDecision ?? null,
-    reviewRequests: { nodes: (p.reviewRequests ?? []).map((login) => ({ requestedReviewer: { __typename: "User", login } })) },
+    // As GitHub does: a bot asked (`name[bot]` in the world) is a Bot named without the [bot]; `team:slug`, a Team.
+    reviewRequests: { nodes: (p.reviewRequests ?? []).map((who) => ({ requestedReviewer: who.startsWith("team:") ? { __typename: "Team", slug: who.slice(5) } : author(who) })) },
     latestReviews: { nodes: reviews },
     reviewsAll: { nodes: reviews },
     closingIssuesReferences: { nodes: (p.closes ?? []).map((n) => ref(repo, n)).filter(Boolean) },

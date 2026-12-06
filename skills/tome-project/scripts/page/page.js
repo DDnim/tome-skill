@@ -1,8 +1,9 @@
 // The page: `/` lists the opened projects, `/p/<id>` shows one. Left: the
-// views (Now, List) and filters (milestones, labels, repos; a Project's
-// iterations and single-select fields). Middle: Now (what waits for the
-// person, grouped by why) with the chosen item beside it, or List (a line an
-// item, checkable, grouped). Right: Comments, Review (the project's
+// views (Now, List, People) and filters (milestones, labels, repos; a
+// Project's iterations and single-select fields). Middle: Now (what waits for
+// the person, grouped by why) with the chosen item beside it, List (a line an
+// item, checkable, grouped), or People (a block a person: what is theirs by
+// stage, summed, as the server works it out). Right: Comments, Review (the project's
 // troubles; one lights its items up) and Changes (what was sent, with Undo).
 // The person points at an item, the checked ones, a group, a finding or a
 // part of an item (a check, a review thread, a file) and comments; an agent
@@ -43,6 +44,7 @@ const api = {
   projects: () => call("/api/projects"),
   project: (id, rev) => call("/api/project?" + q({ id, rev })),
   item: (id, key, fresh) => call("/api/item?" + q({ id, key, fresh: fresh ? 1 : null })),
+  people: (id, params) => call("/api/people?" + q({ id, ...params })),
   sync: (id) => call("/api/sync?" + q({ id }), { method: "POST", headers: WRITE, body: "{}" }),
   undo: (id, change) => call("/api/undo?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ change }) }),
   comments: (id) => call("/api/comments?" + q({ id })),
@@ -221,6 +223,9 @@ async function showProject(id) {
     undoSaid: {},
     order: [],
     unfolded: new Set(), // the items whose long description is shown whole
+    sum: null, // People: the number field summed ("none": count only; null: the project's own choice)
+    people: null, // People as the server gave it for a filter and sum: {sig, data, error}
+    peopleShow: new Map(), // People: how many rows a block shows (a login, "" for no one)
     sideOpen: false, // narrower than 1100px: the side panel is shown over the page
     railOpen: false, // narrower than 900px: the rail too
   };
@@ -257,8 +262,8 @@ async function showProject(id) {
     app.classList.toggle("side-open", state.sideOpen);
     app.classList.toggle("rail-open", state.railOpen);
   }
-  /** Whether an item fills the middle (List's open item; on a narrow page, Now's too). */
-  const whole = () => Boolean(state.open) && items.has(state.open) && (state.view === "list" || NARROW.matches);
+  /** Whether an item fills the middle (List's and People's open item; on a narrow page, Now's too). */
+  const whole = () => Boolean(state.open) && items.has(state.open) && (state.view === "list" || state.view === "people" || NARROW.matches);
   for (const m of [NARROW, MID])
     m.addEventListener("change", () => {
       if (!NARROW.matches && state.view === "now") state.open = null;
@@ -365,7 +370,8 @@ async function showProject(id) {
       `<label class="find"><i class="ic search" aria-hidden="true"></i><input type="search" placeholder="${esc(t("Filter"))}" value="${esc(f.text)}" aria-label="${esc(t("Filter"))}"><kbd>/</kbd></label>` +
       `<div class="scroll"><h4>${esc(t("Views"))}</h4>` +
       `<button class="v${state.view === "now" ? " on" : ""}" data-view="now"><span class="l">${esc(t("Now"))}</span><span class="n">${nowN}</span></button>` +
-      `<button class="v${state.view === "list" ? " on" : ""}" data-view="list"><span class="l">${esc(t("List"))}</span><span class="n">${all.length}</span></button>`;
+      `<button class="v${state.view === "list" ? " on" : ""}" data-view="list"><span class="l">${esc(t("List"))}</span><span class="n">${all.length}</span></button>` +
+      `<button class="v${state.view === "people" ? " on" : ""}" data-view="people"><span class="l">${esc(t("People"))}</span><span class="n">${p.people ?? 0}</span></button>`;
     if (p.kind === "project") {
       for (const fd of fieldDefs().slice(0, 4)) {
         const n = counts(all, (i) => [i.fields?.[fd.name] ?? null]);
@@ -556,6 +562,9 @@ async function showProject(id) {
     if (by === null || by === "none") for (const i of list) out[0].items.push(i);
     return out.filter((g) => g.items.length);
   }
+  /** List's (and People's) pull request column: an issue's pull requests, a pull request's checks. */
+  const prCell = (i) => (i.kind === "issue" && i.linkedPrs?.length ? i.linkedPrs.map((x) => `<span class="lk${items.get(x.key) && failing(items.get(x.key)) ? " st bad" : ""}">${iconOf(items.get(x.key) ?? { kind: "pr", state: x.state })}${esc(refOfKey(x.key))} · ${esc(x.state)}</span>`).join(" ") : i.kind === "pr" ? checksText(i) : "");
+
   function renderList() {
     if (whole()) {
       main.className = "main";
@@ -582,7 +591,7 @@ async function showProject(id) {
     ];
     const head = p.kind === "project" ? fields.map((f) => `<span class="cs">${esc(f.name)}</span>`).join("") + `<span class="who"></span><span class="prc">${esc(t("Pull request"))}</span>` : `<span class="cs">${esc(t("Labels"))}</span><span class="who"></span><span class="prc">${esc(t("Pull request"))}</span>`;
     const row = (i) => {
-      const prc = i.kind === "issue" && i.linkedPrs?.length ? i.linkedPrs.map((x) => `<span class="lk${items.get(x.key) && failing(items.get(x.key)) ? " st bad" : ""}">${iconOf(items.get(x.key) ?? { kind: "pr", state: x.state })}${esc(refOfKey(x.key))} · ${esc(x.state)}</span>`).join(" ") : i.kind === "pr" ? checksText(i) : "";
+      const prc = prCell(i);
       const mid = p.kind === "project" ? fields.map((f) => `<span class="cs">${esc(i.fields?.[f.name] ?? "")}</span>`).join("") : `<span class="cs">${(i.labels ?? []).map((l) => `<span class="chip">${esc(l)}</span>`).join("")}</span>`;
       return `<div class="tr${i.key === state.sel ? " sel" : ""}${state.checked.has(i.key) ? " checked" : ""}${state.lit.has(i.key) ? " lit" : ""}" data-key="${esc(i.key)}"><button class="cb${state.checked.has(i.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? "—" : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${pins.has(i.key) ? `<span class="pin">${pins.get(i.key)}</span>` : ""}</span>${mid}<span class="who">${i.assignees?.[0] ? avatar(i.assignees[0]) : ""}</span><span class="prc">${prc}</span><span class="age">${esc(ago(i.updatedAt))}</span></div>`;
     };
@@ -604,9 +613,119 @@ async function showProject(id) {
       (state.checked.size ? `<div class="selbar"><b>${esc(t("{n} selected", { n: state.checked.size }))}</b><span class="sepr"></span><button class="comment-these"><kbd>C</kbd>${esc(t("Comment on these"))}</button><span class="sp"></span><button class="clear"><kbd>Esc</kbd>${esc(t("Clear"))}</button></div>` : "");
   }
 
+  // People: a block a person. What is theirs, its stage and the sums are the server's (views.mjs's people),
+  // asked again when the filter, the sum or the project changes; the page only draws them.
+  const STAGE_WORD = { "in review": () => t("In review"), "in work": () => t("In work"), "not started": () => t("Not started") };
+  const stageWord = (s, d) => (s === null ? t("No {field}", { field: d.status ?? "Status" }) : d.status ? s : STAGE_WORD[s]?.() ?? s);
+  // The stages' colors, in their order (the furthest along first); the last one is gray.
+  const STAGE_COLORS = ["s4", "s3", "s2", "s5", "s6"];
+  const stageClass = (s, d) => {
+    const at = d.stages.indexOf(s);
+    return d.stages.length > 1 && at === d.stages.length - 1 ? "s1" : STAGE_COLORS[at] ?? "s1";
+  };
+  const num = (n) => String(Math.round(n * 100) / 100);
+  const peopleSig = () => JSON.stringify([p.rev, serverFilter(), state.sum]);
+  let peopleTimer = null;
+  function askPeople() {
+    const sig = peopleSig();
+    if (state.people?.sig === sig) return;
+    const had = state.people?.data ?? null;
+    state.people = { sig, data: had, error: null };
+    clearTimeout(peopleTimer);
+    // While the filter is being typed, asked once it stops.
+    peopleTimer = setTimeout(async () => {
+      try {
+        const data = await api.people(id, { ...serverFilter(), sum: state.sum });
+        if (state.people?.sig !== sig) return;
+        state.people = { sig, data, error: null };
+      } catch (e) {
+        if (state.people?.sig !== sig) return;
+        // The field it summed is gone from the Project: back to the project's own choice.
+        if (state.sum !== null && e.code === "Invalid") {
+          state.sum = null;
+          state.people = null;
+        } else state.people = { sig, data: null, error: e.message };
+      }
+      if (state.view === "people") renderMain();
+    }, had ? 150 : 0);
+  }
+  function renderPeople() {
+    if (whole()) {
+      main.className = "main";
+      main.innerHTML = `<article class="read" aria-label="${esc(t("The chosen item"))}"></article>`;
+      return renderDetail(main.querySelector(".read"), true);
+    }
+    askPeople();
+    const d = state.people?.data;
+    main.className = "main";
+    if (!d) {
+      state.order = [];
+      main.innerHTML = `<div class="lhead"><b class="h">${esc(t("People"))}</b>${filterChips()}</div>` + banner() + `<div class="empty">${esc(state.people?.error ? t("GitHub could not be read: {why}", { why: state.people.error }) : t("Reading GitHub…"))}</div>`;
+      return;
+    }
+    const pins = pinsOf();
+    const personPins = new Map();
+    for (const x of openThreads()) if (x.anchor?.group?.view === "people") personPins.set(x.anchor.group.who ?? null, x.n);
+    const it = p.kind === "project" ? (p.project?.fields ?? []).find((f) => f.type === "iteration")?.name ?? null : null;
+    const cols = [d.field ? "112px 34px" : "112px", it ? "84px" : "", "150px"].filter(Boolean).join(" ");
+    // A bar is full for the person with the largest sum (with no field summed: the most open).
+    const scale = Math.max(1e-9, ...d.people.map((x) => (d.field ? x.sum : x.open)));
+    const order = [];
+    const cells = (i) => `<button class="cb${state.checked.has(i.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? "—" : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${pins.has(i.key) ? `<span class="pin">${pins.get(i.key)}</span>` : ""}</span>`;
+    const trClass = (k) => `tr p${k === state.sel ? " sel" : ""}${state.checked.has(k) ? " checked" : ""}${state.lit.has(k) ? " lit" : ""}`;
+    const rowOf = (r) => {
+      const i = items.get(r.key);
+      if (!i) return "";
+      order.push(r.key);
+      const est = !d.field ? "" : r.estimate === null ? `<span class="est${i.kind !== "pr" ? " none" : " dim"}">–</span>` : `<span class="est">${esc(num(r.estimate))}</span>`;
+      const prc = prCell(i) || (r.quiet ? `<span class="st warn">${esc(t("quiet"))}</span>` : "");
+      return `<div class="${trClass(r.key)}" data-key="${esc(r.key)}">${cells(i)}<span class="stg"><i class="${stageClass(r.stage, d)}"></i><span class="w">${esc(stageWord(r.stage, d))}</span></span>${est}${it ? `<span class="it">${esc(i.fields?.[it] ?? "")}</span>` : ""}<span class="prc">${prc}</span><span class="age${r.quiet ? " quiet" : ""}"${r.quiet ? ` title="${esc(t("quiet for 14 days"))}"` : ""}>${esc(ago(i.updatedAt))}</span></div>`;
+    };
+    const askedOf = (r) => {
+      const i = items.get(r.key);
+      if (!i) return "";
+      order.push(r.key);
+      return `<div class="${trClass(r.key)}" data-key="${esc(r.key)}">${cells(i)}<span class="stg dim"><span class="w">${esc(t("by {who}", { who: r.author }))}</span></span>${d.field ? `<span class="est"></span>` : ""}${it ? `<span class="it"></span>` : ""}<span class="prc${r.long ? " st warn" : ""}">${esc(t("waiting {ago}", { ago: ago(r.since) }))}</span><span class="age">${esc(ago(i.updatedAt))}</span></div>`;
+    };
+    const block = (x) => {
+      const key = x.login ?? "";
+      const none = x.login === null;
+      const limit = state.peopleShow.get(key) ?? (none ? 0 : 12);
+      const sel = state.group?.group.view === "people" && (state.group.group.who ?? null) === x.login;
+      const flags = [...(d.field && x.noEstimate ? [t("{n} without an estimate", { n: x.noEstimate })] : []), ...(x.quiet ? [t("{n} quiet", { n: x.quiet })] : [])];
+      const stages = x.stages.map((s) => `<span><i class="${stageClass(s.stage, d)}"></i><b>${esc(stageWord(s.stage, d))}</b> ${s.count}${d.field ? ` · ${s.sum ? esc(num(s.sum)) : "–"}` : ""}</span>`).join("");
+      const asked = x.reviews.length ? `<span class="ask"><b>${esc(t("Review asked of them"))}</b> ${x.reviews.length}</span>` : "";
+      const bar = none
+        ? x.open
+          ? `<button class="unfold" data-more="" data-to="${limit ? 0 : 12}">${esc(limit ? t("Show less") : t("Show {n}", { n: x.open }))}</button>`
+          : ""
+        : `<div class="lb">${x.stages.map((s) => ((d.field ? s.sum : s.count) > 0 ? `<i class="${stageClass(s.stage, d)}" style="width:${(((d.field ? s.sum : s.count) / scale) * 100).toFixed(2)}%"></i>` : "")).join("")}</div>`;
+      const pin = personPins.has(x.login) ? `<span class="pin">${personPins.get(x.login)}</span>` : "";
+      let html =
+        `<section class="pp" aria-label="${esc(none ? t("No one") : x.login)}"><div class="ph${sel ? " sel" : ""}${pin ? " pinned" : ""}${none ? " none" : ""}" data-person="${esc(key)}">` +
+        `${none ? `<span class="av">–</span>` : avatar(x.login)}<div class="who"><b>${esc(none ? t("No one") : x.login)}</b>${x.you ? `<span class="you">${esc(t("you"))}</span>` : ""}<span class="tot">${esc(t("{n} open", { n: x.open }))}${d.field ? ` · ${esc(num(x.sum))} ${esc(d.field)}` : ""}</span>${flags.map((f) => `<span class="flag">${esc(f)}</span>`).join("")}${pin}</div>` +
+        `<div class="load">${bar}</div><div class="st">${stages}${asked}${sel ? `<span class="hint-c">${esc(t("C · comment on this group"))}</span>` : ""}</div></div>`;
+      html += x.rows.slice(0, limit).map(rowOf).join("");
+      if (limit > 0 && x.rows.length > 12) html += `<button class="more" data-more="${esc(key)}" data-to="${limit < x.rows.length ? "all" : 12}">${esc(limit < x.rows.length ? t("Show {n} more", { n: x.rows.length - limit }) : t("Show less"))}</button>`;
+      if (x.reviews.length) html += `<div class="sub">${esc(t("Review asked of them"))}</div>` + x.reviews.map(askedOf).join("");
+      return html + `</section>`;
+    };
+    const blocks = [...d.people, ...(d.none.open ? [d.none] : [])].map(block).join("");
+    state.order = [...new Set(order)];
+    if (state.sel && !state.order.includes(state.sel)) state.sel = null;
+    const sum = d.fields.length ? `<label class="pick"><small>${esc(t("Sum"))}</small><select class="sum">${[...d.fields.map((f) => [f, f]), ["none", t("Count only")]].map(([v, l]) => `<option value="${esc(v)}"${(d.field ?? "none") === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` : "";
+    const legend = d.stages.map((s) => `<span class="lg"><i class="${stageClass(s, d)}"></i>${esc(stageWord(s, d))}</span>`).join("");
+    const totals = [t("{n} people", { n: d.total.people }), t("{n} open", { n: d.total.open }), ...(d.field ? [`${num(d.total.sum)} ${d.field}`] : [])].join(" · ");
+    main.innerHTML =
+      `<div class="lhead"><b class="h">${esc(t("People"))}</b>${sum}${filterChips()}<span class="sp"></span>${legend}<span class="dim tot">${esc(totals)}</span></div>` +
+      banner() +
+      `<div class="ppl" style="--pcols:${cols};--pnarrow:${d.field ? "10px 28px" : "10px"};--no:${many() ? "minmax(64px, 13ch)" : "46px"}">${blocks || `<div class="empty">${esc(p.syncedAt ? t("Nobody has anything open here.") : t("Reading GitHub…"))}</div>`}</div>`;
+  }
+
   function renderMain() {
-    const keep = [...main.querySelectorAll(".rows, .tbl, .read")].map((el) => [el.className, el.scrollTop]);
+    const keep = [...main.querySelectorAll(".rows, .tbl, .read, .ppl")].map((el) => [el.className, el.scrollTop]);
     if (state.view === "now") renderNow();
+    else if (state.view === "people") renderPeople();
     else renderList();
     for (const [cls, top] of keep) {
       const el = main.querySelector(`.${cls.split(" ")[0]}`);
@@ -651,6 +770,21 @@ async function showProject(id) {
       state.part = { key: part.dataset.key, kind: part.dataset.part, name: part.dataset.name };
       return void startComment();
     }
+    const more = e.target.closest("[data-more]");
+    if (more) {
+      state.peopleShow.set(more.dataset.more, more.dataset.to === "all" ? Infinity : Number(more.dataset.to));
+      return void renderMain();
+    }
+    const ph = e.target.closest(".ph[data-person]");
+    if (ph) {
+      // A person's block: their items, as the server counts them, become the comment's when it is sent.
+      const who = ph.dataset.person || null;
+      const d = state.people?.data;
+      const x = who === null ? d?.none : d?.people.find((y) => y.login === who);
+      const same = state.group?.group.view === "people" && (state.group.group.who ?? null) === who;
+      state.group = same || !x ? null : { group: { view: "people", who, filter: serverFilter() }, label: `${who ?? t("No one")} · ${t("{n} open", { n: x.open })}`, items: x.items };
+      return void renderMain();
+    }
     const grp = e.target.closest(".grp[data-group]");
     if (grp) {
       const g = nowGroups().find((x) => x.id === grp.dataset.group);
@@ -673,13 +807,14 @@ async function showProject(id) {
     }
     if (tr) {
       state.part = null;
-      if (state.view === "list" ? state.sel === tr.dataset.key || e.target.closest(".t") : NARROW.matches) state.open = tr.dataset.key;
+      if (state.view === "list" || state.view === "people" ? state.sel === tr.dataset.key || e.target.closest(".t") : NARROW.matches) state.open = tr.dataset.key;
       choose(tr.dataset.key);
     }
   });
   main.addEventListener("change", (e) => {
     if (e.target.matches(".groupby")) state.groupBy = e.target.value;
     if (e.target.matches(".show")) state.show = e.target.value;
+    if (e.target.matches(".sum")) state.sum = e.target.value;
     state.group = null;
     renderMain();
   });
@@ -745,7 +880,7 @@ async function showProject(id) {
       return `<div class="ln${pins.has(k) ? " pinned" : ""}" data-part="${esc(kind)}" data-name="${esc(name)}" data-key="${esc(key)}"${extra}>${inner}<span class="hint">${esc(t("C · comment on this"))}</span>${pins.has(k) ? `<span class="pin">${pins.get(k)}</span>` : ""}</div>`;
     };
     const refLine = (r) => `<div class="ln">${iconOf({ kind: r.key?.includes("#") && items.get(r.key)?.kind === "pr" ? "pr" : "issue", state: r.state })}<span>${esc(refOfKey(r.key))} ${esc(r.title ?? "")}</span><span class="r">${esc(r.state ?? "")}</span></div>`;
-    let html = inList ? `<div class="backline"><button class="back-to-list">‹ ${esc(state.view === "now" ? t("Now") : t("List"))}</button><span>${esc(t("Esc"))}</span></div>` : "";
+    let html = inList ? `<div class="backline"><button class="back-to-list">‹ ${esc(state.view === "now" ? t("Now") : state.view === "people" ? t("People") : t("List"))}</button><span>${esc(t("Esc"))}</span></div>` : "";
     html += `<div class="kind"><span class="state ${esc(st)}">${iconOf(x)}${esc((STATE_WORD[st] ?? (() => st))())}</span><code>${esc(x.kind === "draft" ? t("Draft item") : `${x.repo.split("/")[1]} #${x.number}`)}</code><span class="sp"></span>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">GitHub <i class="ic out" aria-hidden="true"></i></a>` : ""}</div>`;
     html += `<h1>${esc(x.title)}</h1>`;
     html += `<div class="by">${x.kind === "pr" ? esc(t("{who} · {head} → {base} · updated {ago} ago", { who: x.author, head: x.head ?? "", base: x.base ?? "", ago: ago(x.updatedAt) })) : esc(t("{who} · opened {ago} ago · updated {ago2} ago", { who: x.author, ago: ago(x.createdAt), ago2: ago(x.updatedAt) }))}</div>`;
@@ -1114,7 +1249,7 @@ async function showProject(id) {
         layout();
       }
       if (keys.length === 1) {
-        if (state.view === "list" || NARROW.matches) state.open = keys[0];
+        if (state.view === "list" || state.view === "people" || NARROW.matches) state.open = keys[0];
         else if (!state.order.includes(keys[0])) {
           state.view = "list";
           state.open = keys[0];
@@ -1157,7 +1292,7 @@ async function showProject(id) {
       if (i?.url) window.open(i.url, "_blank", "noopener,noreferrer");
     } else if (k === "r") syncNow();
     else if (k === "/") rail.querySelector("input")?.focus();
-    else if (k === "enter" && state.view === "list" && state.sel) {
+    else if (k === "enter" && (state.view === "list" || state.view === "people") && state.sel) {
       state.open = state.sel;
       renderMain();
     } else if (k === "escape") {
