@@ -334,7 +334,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 /* Board: a column a stage the facts give, or an option of a Project's field; a card an item */
 .lhead .say { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .cols { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: flex-start; gap: 10px; padding: 12px; background: var(--bg); }
-.col { flex: 1 0 200px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.col { flex: 1 0 180px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .col.folded { flex: 0 0 40px; }
 .colh { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
 .colh:hover { background: var(--wash); }
@@ -358,7 +358,8 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .card .t { margin: 3px 0 5px; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
 .card .f { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
 .card .x { display: flex; flex-wrap: wrap; gap: 3px 8px; align-items: center; font-size: 12px; color: var(--dim); }
-.card .lk { display: inline-flex; align-items: center; gap: 4px; }
+.card .lk { display: inline; line-height: 1.5; }
+.card .lk > .ic { vertical-align: -3px; margin-right: 4px; }
 .card.sel { border-color: var(--sel); box-shadow: 0 0 0 2px var(--sel-wash); }
 .card.checked { background: var(--sel-wash); }
 .card.lit { border-color: var(--pin); box-shadow: 0 0 0 3px var(--pin-wash); }
