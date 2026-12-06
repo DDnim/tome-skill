@@ -28,7 +28,8 @@ import { apply, Changes, noteWorkflows, undo } from "./apply.mjs";
 import { byQueue, Comments, describeThread, threadState } from "./comments.mjs";
 import { assignable, dropMark, marksForAgent, marksView, moveThese, sendMarks, setMarks } from "./marks.mjs";
 import { leave, newIssues, noteMade, ownFacts, ownProposal, Proposals, proposalsList, proposalsView, startSend } from "./proposals.mjs";
-import { GhError, repoOf, SCOPE_FIX, SCOPE_TEXT } from "./gh.mjs";
+import { DOTCOM, GhError, logins, repoOf, SCOPE_TEXT, scopeFix } from "./gh.mjs";
+import { activeLogin, checkLogin, hostsKnown, withAccount } from "./host.mjs";
 import { PageServer, refuse } from "./page-server.mjs";
 import { detail } from "./show.mjs";
 import { Fail, findItem, homeDir, loadSnapshot, parseSpec, Projects, revOf, STATUS, syncing, titleOf } from "./store.mjs";
@@ -286,7 +287,7 @@ export async function handle(ctx, req) {
       const k = `${entry.id}|${item.key}`;
       const got = details.get(k);
       if (got && req.query.get("fresh") !== "1" && Date.now() - got.at < DETAIL_MS && got.updatedAt === item.updatedAt) return json(200, got.value);
-      const value = await detail(item, { projectId: snap.project?.id ?? null });
+      const value = await withAccount(entry, () => detail(item, { projectId: snap.project?.id ?? null }), ctx.projects);
       details.set(k, { at: Date.now(), updatedAt: item.updatedAt, value });
       if (details.size > 200) details.delete(details.keys().next().value);
       return json(200, value);
@@ -312,7 +313,7 @@ export async function handle(ctx, req) {
       if (!entry) return bad("id");
       const repo = req.query.get("repo") ?? "";
       if (!loadSnapshot(entry.id).repos?.[repo]) return bad("repo");
-      return json(200, { users: await assignable(repo, (req.query.get("q") ?? "").slice(0, 40)) });
+      return json(200, { users: await withAccount(entry, () => assignable(repo, (req.query.get("q") ?? "").slice(0, 40)), ctx.projects) });
     }
     if (req.path.startsWith("/api/proposals/") || req.path.startsWith("/api/marks/")) {
       // Writes to GitHub in the person's name: only a POST of a JSON object, from the page itself. Beyond the
@@ -554,7 +555,7 @@ async function main(argv) {
       const v = value(a);
       if (!/^\d+$/.test(v)) fail("--port is a number");
       port = Number(v);
-    } else if (["--needs", "--milestone", "--label", "--assignee", "--repo", "--field", "--state", "--kind", "--rule", "--item", "--project", "--who", "--sum", "--by", "--columns"].includes(a)) opt[a.slice(2)] = value(a);
+    } else if (["--needs", "--milestone", "--label", "--assignee", "--repo", "--field", "--state", "--kind", "--rule", "--item", "--project", "--who", "--sum", "--by", "--columns", "--as", "--view"].includes(a)) opt[a.slice(2)] = value(a);
     else if (a.startsWith("--")) fail(`unknown option ${a}`);
     else words.push(a);
   }
@@ -591,11 +592,15 @@ async function main(argv) {
       let spec = null;
       if (words.length) spec = parseSpec(words);
       else {
-        const repo = await repoOf(process.cwd());
-        if (!repo) fail("this folder is not a GitHub repo gh knows: name the repos (owner/name) or a Project's address");
-        spec = parseSpec([repo]);
+        const here = await repoOf(process.cwd());
+        if (!here) fail("this folder is not a GitHub repo gh knows: name the repos (owner/name) or a Project's address");
+        spec = parseSpec([here.host === DOTCOM ? here.repo : `${here.host}/${here.repo}`]);
       }
-      const entry = projects.add(spec);
+      // The login its calls go as: --as, else the one it went as before, else gh's current account on that host.
+      const before = projects.entries().find((x) => x.key === spec.key);
+      const login = opt.as !== undefined ? await checkLogin(spec.host, opt.as) : before?.login ?? (await activeLogin(spec.host));
+      const entry = projects.add(spec, { login });
+      const changed = before?.login && before.login !== login ? { account: `${titleOf(before)} goes as ${login} on ${spec.host} from now on (it went as ${before.login})` } : {};
       const snap = await fresh(entry);
       const state = await shell.ensure(port);
       let item = null;
@@ -614,7 +619,8 @@ async function main(argv) {
         waiting: now.reduce((n, g) => n + g.items.length, 0),
         findings: review(snap).length,
         ...problem(snap),
-        ...(snap.error?.kind === "scope" ? { note: `${SCOPE_TEXT} ${SCOPE_FIX} — the person runs it; repos open as usual meanwhile` } : {}),
+        ...(snap.error?.kind === "scope" ? { note: `${SCOPE_TEXT} ${scopeFix(e.host)} — the person runs it; repos open as usual meanwhile` } : {}),
+        ...changed,
         stop: `node ${JSON.stringify(ME)} stop`,
         wait: `node ${JSON.stringify(ME)} comments ${JSON.stringify(e.id)} --wait${port !== DEFAULT_PORT ? ` --port ${port}` : ""}`,
       }));
@@ -761,7 +767,7 @@ async function main(argv) {
       if (!words.length) fail("show needs an item (#12, name#12, owner/name#12)");
       const snap = await fresh(e);
       const item = findItem(snap, words[0]) ?? fail(`no item ${words[0]} in ${titleOf(e)} (sync, or open its repo)`);
-      return print(await detail(item, { projectId: snap.project?.id ?? null }));
+      return print(await withAccount(e, () => detail(item, { projectId: snap.project?.id ?? null }), projects));
     }
     if (command === "review") {
       const e = chosen();

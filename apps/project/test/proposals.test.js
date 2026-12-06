@@ -331,7 +331,7 @@ test("a lost answer is never sent twice: looked for on GitHub first, found or se
   assert.equal(p1.state, "sent", JSON.stringify(p1));
   assert.equal(p1.sent.found, true, "found on GitHub after the answer was lost");
   assert.equal(issueOf(gh.get(), 71).thread.filter((c) => c.body === "Made, but the answer was lost.").length, 1);
-  assert.deepEqual(since().slice(0, 3).map((c) => c.op), ["ItemText", "AddComment", "LookComments"], "read again, sent, and its answer lost: looked for");
+  assert.deepEqual(since().filter((c) => c.graphql).slice(0, 3).map((c) => c.op), ["ItemText", "AddComment", "LookComments"], "read again, sent, and its answer lost: looked for");
   // Not made: unsure, and said; Apply again looks first, then sends it once.
   gh.change((w) => (w.lose = [{ field: "addComment", made: false }]));
   await apply(entry, snap(), new Comments(), { for: "chat", ops: [{ do: "comment", item: "#71", body: "Lost before it was made." }] });
@@ -342,7 +342,7 @@ test("a lost answer is never sent twice: looked for on GitHub first, found or se
   assert.equal(issueOf(gh.get(), 71).thread.filter((c) => c.body === "Lost before it was made.").length, 0);
   const again = recorder();
   await send(ctx, entry, ["p2"]);
-  assert.deepEqual(again().slice(0, 4).map((c) => c.op), ["ItemText", "LookComments", "ItemText", "AddComment"], "looked for first, then read again and sent");
+  assert.deepEqual(again().filter((c) => c.graphql).slice(0, 4).map((c) => c.op), ["ItemText", "LookComments", "ItemText", "AddComment"], "looked for first, then read again and sent");
   assert.equal(kept(entry, "p2").state, "sent");
   assert.equal(issueOf(gh.get(), 71).thread.filter((c) => c.body === "Lost before it was made.").length, 1, "one, not two");
   // A new issue, made, its answer lost: found among the person's newest issues, one issue.

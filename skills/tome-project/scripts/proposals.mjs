@@ -39,6 +39,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { Changes, idOf, KINDS, mutate, repoIds, sendDirect, userId } from "./apply.mjs";
 import { change as ghChange, GhError, graphql, pace } from "./gh.mjs";
+import { withAccount } from "./host.mjs";
 import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, loadSnapshot, now, readJson, saveSnapshot, shortHash, shortRef, withLock } from "./store.mjs";
 import { FIELD_VALUES, fieldsOf } from "./sync.mjs";
 import { NO_UNDO, OWN, OWN_KINDS, OWN_WHY } from "./own.mjs";
@@ -966,7 +967,7 @@ export function startSend(entry, picks, { by = "page", store = new Proposals(ent
       QUEUED.add(mark(store.file, p.id));
     }
     const queue = order.map((p) => ({ id: p.id, rev: p.queued.rev, ...(own ? { own } : {}) }));
-    return { started: queue.map((q) => q.id), refused, run: () => sendQueued(entry, store, queue, { by }) };
+    return { started: queue.map((q) => q.id), refused, run: () => withAccount(entry, () => sendQueued(entry, store, queue, { by })) };
   });
 }
 
@@ -1170,6 +1171,9 @@ const factsShown = ({ id, refId, repoId, ...f }) => f;
  * with `own`).
  */
 export async function ownFacts(entry, id) {
+  return withAccount(entry, () => ownFactsAs(entry, id));
+}
+async function ownFactsAs(entry, id) {
   const p = new Proposals(entry.id).get(id);
   if (!OWN[p.do]) throw new Fail("Invalid", `${id} is sent with Apply, not with a button of its own`);
   const c = { snap: loadSnapshot(entry.id), repoIds: new Map(), users: new Map() };
@@ -1182,6 +1186,9 @@ export async function ownFacts(entry, id) {
  * merge it (or the one that waits already), which its button sends as any.
  */
 export async function ownProposal(entry, snap, op) {
+  return withAccount(entry, () => ownProposalAs(entry, snap, op));
+}
+async function ownProposalAs(entry, snap, op) {
   if (op?.do !== "merge") throw new Fail("Invalid", "only a merge starts from an item's page");
   const item = findItem(snap, String(op.item ?? ""));
   if (!item || item.kind !== "pr") throw new Fail("Invalid", "not a pull request of this project");

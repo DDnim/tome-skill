@@ -252,9 +252,9 @@ test("items: the filters, and one line an item with the title quoted", async () 
 
 test("show: a pull request's checks with the failing job's log, reviews, open threads and files; an issue's sub-issues and parent; marked as data", async () => {
   setup();
-  const { snap } = await openRepos();
+  const { snap, entry } = await openRepos();
   const s = snap();
-  const pr = await detail(s.items[K(65)]);
+  const pr = await detail(s.items[K(65)], { entry });
   assert.equal(pr.detail.note, DATA_NOTE);
   const checks = pr.detail.checks;
   assert.deepEqual(checks.slice(0, 3).map((c) => c.state), ["failure", "failure", "failure"], "the failing ones first");
@@ -267,17 +267,17 @@ test("show: a pull request's checks with the failing job's log, reviews, open th
   assert.ok(calls().some((c) => c.runView === "9001" && c.repo === "octo-org/app" && c.failed));
   assert.ok(checks.some((c) => c.name === "preview/deploy" && c.state === "success"));
   assert.deepEqual(pr.detail.files.map((f) => f.path), ["skills/tome-slides/scripts/page/present.js", "apps/slides/test/slides.test.js"]);
-  const conflict = await detail(s.items[K(64)]);
+  const conflict = await detail(s.items[K(64)], { entry });
   assert.equal(conflict.detail.reviews[0].state, "CHANGES_REQUESTED");
   assert.equal(conflict.detail.threads[0].path, "skills/tome-design/scripts/page/canvas.js");
   assert.equal(conflict.detail.threads[0].line, 88);
   assert.equal(conflict.detail.mergeState, "DIRTY");
-  const parent = await detail(s.items[K(52)]);
+  const parent = await detail(s.items[K(52)], { entry });
   assert.deepEqual(parent.detail.subIssues.map((x) => `${x.key} ${x.state}`), [`${K(53)} closed`, `${K(54)} open`]);
-  const child = await detail(s.items[K(54)]);
+  const child = await detail(s.items[K(54)], { entry });
   assert.equal(child.detail.parent.key, K(52));
   assert.deepEqual(child.detail.blockedBy.map((x) => x.key), [K(49)]);
-  const i62 = await detail(s.items[K(62)]);
+  const i62 = await detail(s.items[K(62)], { entry });
   assert.deepEqual(i62.detail.pullRequests.map((x) => x.key), [K(64)]);
   assert.equal(i62.detail.comments[0].text, "I have a fix in #64.");
 });
@@ -531,9 +531,9 @@ test("a Project opens from its address: its fields, its items with their values,
   assert.ok(!off.includes(K(44)), "an archived item is on the Project, not off it");
   assert.ok(!pick(s, {}).some((x) => x.item.key === K(44)), "and out of the views");
   assert.deepEqual(expandGroup(s, { view: "list", by: "field:Status", value: "Ready", show: "all", filter: {} }), [K(61)]);
-  const d = await detail(s.items["draft:PVTI_d1"]);
+  const d = await detail(s.items["draft:PVTI_d1"], { entry });
   assert.equal(d.detail.body, "brew install … for every skill at once.");
-  const i52 = await detail(s.items[K(52)], { projectId: s.project.id });
+  const i52 = await detail(s.items[K(52)], { projectId: s.project.id, entry });
   assert.equal(i52.fields.Priority, "P1");
   assert.deepEqual(i52.projects, [{ title: "Tome skills roadmap", number: 7, url: PROJECT_URL }], "with a Project open, the Projects it is in");
 });
@@ -826,7 +826,8 @@ test("without the project scope: one sentence and the command for the person; re
   const cli = spawnSync(process.execPath, [path.join(scripts, "project.mjs"), "sync", entry.id], { env: process.env, encoding: "utf8" });
   assert.equal(cli.status, 1);
   assert.equal(JSON.parse(cli.stdout).run, "gh auth refresh -s project");
-  assert.ok(since().every((c) => c.graphql === "query"), "no auth command was run");
+  // gh is only asked for the login's token (`auth token`), never to change its login.
+  assert.ok(since().every((c) => c.graphql === "query" || c.auth === "token" || c.auth === "status"), "no auth command was run");
 });
 
 // ---- the server ----
@@ -884,7 +885,7 @@ test("without the project scope (gh's default login), repos work fully: show, th
   assert.deepEqual(gh.get().scopes, ["repo"]);
   const { entry, snap } = await openRepos();
   const since = recorder();
-  const pr = await detail(snap().items[K(65)]);
+  const pr = await detail(snap().items[K(65)], { entry });
   assert.equal(pr.detail.checks[0].state, "failure");
   assert.equal(pr.projects, undefined, "no Project is asked about");
   const cli = (args, input) => spawnSync(process.execPath, [path.join(scripts, "project.mjs"), ...args], { env: process.env, input, encoding: "utf8" });

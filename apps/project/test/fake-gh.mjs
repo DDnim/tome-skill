@@ -36,15 +36,45 @@
 // LookComments, LookDrafts) come a page at a time, the page's size as the
 // query asks, with offsets for cursors.
 
+//
+// Hosts and accounts, as gh 2.83 does them (measured): `world.accounts`
+// {host: [{login, token, active, broken}]} are gh's logins (default: the
+// viewer on github.com, active); `world.hosts` {host: a world of its own,
+// with `lacks`: [capability…] what that GitHub Enterprise Server has not}.
+// A call goes to `--hostname H` (else $GH_HOST, else github.com) with the
+// token gh would take: on github.com and *.ghe.com GH_TOKEN, then
+// GITHUB_TOKEN; on a GitHub Enterprise Server GH_ENTERPRISE_TOKEN, then
+// GITHUB_ENTERPRISE_TOKEN (GH_TOKEN is not read there); else the host's
+// active login. A host with no login is still asked, with no token (gh does
+// so when it is logged in elsewhere), and answers 401. The viewer is the
+// token's login. Logged: the host and the login, never a token. A query
+// naming what the host lacks is turned down whole, as GitHub's validation
+// does. `auth token --hostname H --user U` and `auth status --json hosts`
+// answer as gh does (exit 1 with no token; status exit 0, with {} for a
+// host it has no login on).
+
 import fs from "node:fs";
 
 const WORLD = process.env.FAKE_GH_WORLD;
 const LOG = process.env.FAKE_GH_LOG;
 const args = process.argv.slice(2);
 const stdin = fs.readFileSync(0, "utf8");
-const world = JSON.parse(fs.readFileSync(WORLD, "utf8"));
-const save = () => fs.writeFileSync(WORLD, JSON.stringify(world, null, 2));
-const log = (entry) => LOG && fs.appendFileSync(LOG, JSON.stringify(entry) + "\n");
+const root = JSON.parse(fs.readFileSync(WORLD, "utf8"));
+/** The host this call goes to. */
+const HOST = String(args.includes("--hostname") ? args[args.indexOf("--hostname") + 1] : process.env.GH_HOST || "github.com").toLowerCase();
+const WEB = `https://${HOST}`;
+const SERVER = HOST !== "github.com" && !HOST.endsWith(".ghe.com");
+/** The world of that host: github.com's is the root. A host the world has no GitHub at answers nothing. */
+const world = HOST === "github.com" ? root : root.hosts?.[HOST] ?? { repos: {}, projects: {}, unknownHost: true };
+const accounts = root.accounts ?? (root.loggedOut ? {} : { "github.com": [{ login: root.viewer, token: root.token ?? "gho_fakeTokenOfMonalisa0000000001", active: true }] });
+const keptViewer = world.viewer;
+const save = () => {
+  const now = world.viewer;
+  world.viewer = keptViewer;
+  if (!world.unknownHost) fs.writeFileSync(WORLD, JSON.stringify(root, null, 2));
+  world.viewer = now;
+};
+const log = (entry) => LOG && fs.appendFileSync(LOG, JSON.stringify(HOST === "github.com" || !entry || typeof entry !== "object" ? entry : { ...entry, host: HOST }) + "\n");
 const nowIso = () => new Date().toISOString();
 
 /** Answers and ends; the world is kept as it is now (the rate left, what a change made). */
@@ -97,7 +127,7 @@ function milestone(repo, title) {
 const ref = (repo, n) => {
   const i = world.repos[repo]?.issues.find((x) => x.number === n) ?? world.repos[repo]?.pulls.find((x) => x.number === n);
   const isPr = Boolean(world.repos[repo]?.pulls.find((x) => x.number === n));
-  return i ? { id: (isPr ? ID.pr : ID.issue)(repo, n), number: n, title: i.title, state: i.state ?? "OPEN", url: `https://github.com/${repo}/${isPr ? "pull" : "issues"}/${n}`, repository: { nameWithOwner: repo } } : null;
+  return i ? { id: (isPr ? ID.pr : ID.issue)(repo, n), number: n, title: i.title, state: i.state ?? "OPEN", url: `${WEB}/${repo}/${isPr ? "pull" : "issues"}/${n}`, repository: { nameWithOwner: repo } } : null;
 };
 const said = (c) => ({ author: author(c.by), createdAt: c.at, body: c.body, url: null });
 
@@ -118,7 +148,7 @@ function parentRef(repo, i) {
   const k = parentKey(repo, i);
   if (!k) return null;
   const [r, n] = [k.slice(0, k.lastIndexOf("#")), Number(k.slice(k.lastIndexOf("#") + 1))];
-  return ref(r, n) ?? { id: ID.issue(r, n), number: n, title: i.parent.title ?? "", state: "OPEN", url: `https://github.com/${r}/issues/${n}`, repository: { nameWithOwner: r } };
+  return ref(r, n) ?? { id: ID.issue(r, n), number: n, title: i.parent.title ?? "", state: "OPEN", url: `${WEB}/${r}/issues/${n}`, repository: { nameWithOwner: r } };
 }
 
 function issueNode(repo, i) {
@@ -133,7 +163,7 @@ function issueNode(repo, i) {
     id: i.nodeId ?? ID.issue(repo, i.number),
     number: i.number,
     title: i.title,
-    url: `https://github.com/${repo}/issues/${i.number}`,
+    url: `${WEB}/${repo}/issues/${i.number}`,
     state: i.state ?? "OPEN",
     stateReason: i.stateReason ?? null,
     createdAt: i.createdAt,
@@ -148,7 +178,7 @@ function issueNode(repo, i) {
     parent: parentRef(repo, i),
     subIssuesSummary: { total: children.length, completed: children.filter((x) => x.state === "CLOSED").length },
     issueDependenciesSummary: { blockedBy: (i.blockedBy ?? []).length, blocking: r.issues.filter((x) => (x.blockedBy ?? []).includes(i.number)).length },
-    closedByPullRequestsReferences: { nodes: prs.map((p) => ({ number: p.number, state: p.state ?? "OPEN", url: `https://github.com/${repo}/pull/${p.number}`, title: p.title, repository: { nameWithOwner: repo } })) },
+    closedByPullRequestsReferences: { nodes: prs.map((p) => ({ number: p.number, state: p.state ?? "OPEN", url: `${WEB}/${repo}/pull/${p.number}`, title: p.title, repository: { nameWithOwner: repo } })) },
     repository: { nameWithOwner: repo },
     // What one item's whole view asks (aliases of ItemDetail and ItemNow).
     body: i.body ?? "",
@@ -201,7 +231,7 @@ function prNode(repo, p) {
     id: ID.pr(repo, p.number),
     number: p.number,
     title: p.title,
-    url: `https://github.com/${repo}/pull/${p.number}`,
+    url: `${WEB}/${repo}/pull/${p.number}`,
     state: p.state ?? "OPEN",
     isDraft: p.isDraft === true,
     createdAt: p.createdAt,
@@ -241,7 +271,7 @@ function prNode(repo, p) {
 
 // ---- Projects ----
 
-const projectUrl = (p) => `https://github.com/${p.ownerType === "org" ? "orgs" : "users"}/${p.owner}/projects/${p.number}`;
+const projectUrl = (p) => `${WEB}/${p.ownerType === "org" ? "orgs" : "users"}/${p.owner}/projects/${p.number}`;
 function valuesOf(p, it) {
   const nodes = [];
   // As GitHub does: the item's title is a value too, of the field Title (TITLE).
@@ -321,11 +351,11 @@ function query(op, v, text) {
     const repo = `${v.owner}/${v.name}`;
     const r = world.repos[repo];
     if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { rateLimit: rate(), viewer: { login: world.viewer }, repository: null });
-    const repository = { nameWithOwner: repo, url: `https://github.com/${repo}`, isArchived: r.archived === true, isPrivate: r.private === true, viewerPermission: r.archived ? "READ" : "ADMIN" };
+    const repository = { nameWithOwner: repo, url: `${WEB}/${repo}`, isArchived: r.archived === true, isPrivate: r.private === true, viewerPermission: r.archived ? "READ" : "ADMIN" };
     if (v.withMeta) {
       repository.defaultBranchRef = { name: r.defaultBranch ?? "main", target: { statusCheckRollup: r.mainChecks ? { state: r.mainChecks } : null } };
       repository.latestRelease = r.release ?? null;
-      repository.milestones = { nodes: (r.milestones ?? []).filter((m) => (m.state ?? "OPEN") === "OPEN").map((m) => { const all = [...r.issues, ...r.pulls].filter((i) => i.milestone === m.title); const closed = all.filter((i) => i.state && i.state !== "OPEN").length; return { number: m.number, title: m.title, dueOn: m.dueOn ?? null, url: `https://github.com/${repo}/milestone/${m.number}`, progressPercentage: all.length ? (closed / all.length) * 100 : 0, open: { totalCount: all.length - closed }, closed: { totalCount: closed } }; }) };
+      repository.milestones = { nodes: (r.milestones ?? []).filter((m) => (m.state ?? "OPEN") === "OPEN").map((m) => { const all = [...r.issues, ...r.pulls].filter((i) => i.milestone === m.title); const closed = all.filter((i) => i.state && i.state !== "OPEN").length; return { number: m.number, title: m.title, dueOn: m.dueOn ?? null, url: `${WEB}/${repo}/milestone/${m.number}`, progressPercentage: all.length ? (closed / all.length) * 100 : 0, open: { totalCount: all.length - closed }, closed: { totalCount: closed } }; }) };
       repository.labels = { nodes: (r.labels ?? []).map((l) => ({ name: l.name, color: l.color })) };
     }
     const newest = (a, b) => (a.updatedAt < b.updatedAt ? 1 : -1);
@@ -406,7 +436,7 @@ function query(op, v, text) {
     const size = Number(/issues\(first: (\d+)/.exec(text)?.[1] ?? 10);
     const from = v.cursor ? Number(v.cursor) : 0;
     const mine = all.slice(from, from + size);
-    return out({ data: { repository: { issues: { pageInfo: { hasNextPage: from + size < all.length, endCursor: String(from + size) }, nodes: mine.map((i) => ({ id: ID.issue(repo, i.number), number: i.number, url: `https://github.com/${repo}/issues/${i.number}`, title: i.title, body: i.body ?? "", createdAt: i.createdAt, author: { login: i.author } })) } } } });
+    return out({ data: { repository: { issues: { pageInfo: { hasNextPage: from + size < all.length, endCursor: String(from + size) }, nodes: mine.map((i) => ({ id: ID.issue(repo, i.number), number: i.number, url: `${WEB}/${repo}/issues/${i.number}`, title: i.title, body: i.body ?? "", createdAt: i.createdAt, author: { login: i.author } })) } } } });
   }
   if (op === "LookComments" || op === "CommentNow") {
     if (op === "CommentNow") {
@@ -503,7 +533,7 @@ function query(op, v, text) {
   if (op === "IssueWhere") {
     const t = byId(v.id);
     if (!t || t.kind !== "issue") return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", path: ["node"], message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: Could not resolve to a node\n" });
-    return out({ data: { node: { id: v.id, number: t.item.number, url: `https://github.com/${t.repo}/issues/${t.item.number}`, repository: { nameWithOwner: t.repo } } } });
+    return out({ data: { node: { id: v.id, number: t.item.number, url: `${WEB}/${t.repo}/issues/${t.item.number}`, repository: { nameWithOwner: t.repo } } } });
   }
   if (op === "RepoTo") {
     const repo = `${v.owner}/${v.name}`;
@@ -701,7 +731,7 @@ function mutation(field, input) {
         if (!parent || !p.workflows?.autoAddSubIssues) continue;
         if (p.items.some((it) => it.content?.repo === parent.repo && it.content?.number === parent.item.number)) later({ do: "add", project: projectKeyOf(p), repo, number });
       }
-      return done({ issue: { id: ID.issue(repo, number), number, url: `https://github.com/${repo}/issues/${number}`, title: issue.title } });
+      return done({ issue: { id: ID.issue(repo, number), number, url: `${WEB}/${repo}/issues/${number}`, title: issue.title } });
     }
     case "addComment": {
       const t = target(input.subjectId);
@@ -711,7 +741,7 @@ function mutation(field, input) {
       const c = { id: `IC_new${world.nextComment}`, by: world.viewer, at: nowIso(), body: input.body };
       (t.item.thread ??= []).push(c);
       touch(t.item);
-      return done({ commentEdge: { node: { id: c.id, url: `https://github.com/${t.repo}/issues/${t.item.number}#issuecomment-${world.nextComment}`, body: c.body, createdAt: c.at } } });
+      return done({ commentEdge: { node: { id: c.id, url: `${WEB}/${t.repo}/issues/${t.item.number}#issuecomment-${world.nextComment}`, body: c.body, createdAt: c.at } } });
     }
     case "deleteIssueComment": {
       const got = findComment(input.id);
@@ -788,7 +818,7 @@ function mutation(field, input) {
       delete got.it.draft;
       got.it.content = { repo, number };
       got.it.updatedAt = nowIso();
-      return done({ item: { id: got.it.id, content: { id: ID.issue(repo, number), number, url: `https://github.com/${repo}/issues/${number}` } } });
+      return done({ item: { id: got.it.id, content: { id: ID.issue(repo, number), number, url: `${WEB}/${repo}/issues/${number}` } } });
     }
     case "mergePullRequest": {
       const t = target(input.pullRequestId);
@@ -833,7 +863,7 @@ function mutation(field, input) {
       touch(moved);
       r.issues.push(moved);
       (world.moved ??= {})[id] = { repo: to, number };
-      return { issue: { id, number, url: `https://github.com/${to}/issues/${number}`, repository: { nameWithOwner: to } } };
+      return { issue: { id, number, url: `${WEB}/${to}/issues/${number}`, repository: { nameWithOwner: to } } };
     }
     case "deleteIssue": {
       const t = target(input.issueId);
@@ -852,7 +882,7 @@ function mutation(field, input) {
       const review = { id: `PRR_${t.item.number}_${list.length}`, by: world.viewer, state, at: nowIso(), body: input.body ?? "", commit: input.commitOID ?? t.item.headOid ?? "0".repeat(40) };
       list.push(review);
       touch(t.item);
-      return { pullRequestReview: { id: review.id, url: `https://github.com/${t.repo}/pull/${t.item.number}#pullrequestreview-${list.length}`, state, submittedAt: review.at } };
+      return { pullRequestReview: { id: review.id, url: `${WEB}/${t.repo}/pull/${t.item.number}#pullrequestreview-${list.length}`, state, submittedAt: review.at } };
     }
     case "deleteProjectV2Item": {
       const { p, it } = projectItem();
@@ -908,7 +938,109 @@ function mutations(text, variables) {
 
 // ---- gh's words ----
 
-if (world.loggedOut) out(undefined, { code: 4, err: "To get started with GitHub CLI, please run:  gh auth login\n" });
+let asWho = null;
+/** What a log line says of who asked: the login on github.com when it is not the viewer of old; the host and the token's variable elsewhere. */
+const whoLog = () => (asWho ? { as: asWho.login, ...(asWho.from !== "keyring" ? { tokenVar: asWho.from } : {}) } : {});
+
+// ---- gh's logins ----
+
+const opt = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+const loggedAnywhere = Object.values(accounts).some((list) => list.length);
+/** The token gh would send to HOST, and where it took it from; null: none. */
+function tokenFor() {
+  const vars = SERVER ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : ["GH_TOKEN", "GITHUB_TOKEN"];
+  for (const v of vars) if (process.env[v]) return { token: process.env[v], from: v };
+  const active = (accounts[HOST] ?? []).find((a) => a.active && !a.broken);
+  return active ? { token: active.token, from: "keyring" } : null;
+}
+if (args[0] === "auth" && args[1] === "token") {
+  // As gh: --user picks one of the host's logins; without it, the token variable first, then the active login.
+  const user = opt("--user");
+  const list = accounts[HOST] ?? [];
+  log({ auth: "token", host: HOST, user });
+  const vars = SERVER ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : ["GH_TOKEN", "GITHUB_TOKEN"];
+  const env = !user && vars.map((v) => process.env[v]).find(Boolean);
+  const a = user ? list.find((x) => x.login.toLowerCase() === user.toLowerCase() && !x.broken) : list.find((x) => x.active && !x.broken);
+  if (env) out(env + "\n");
+  if (!a) out(undefined, { code: 1, err: user ? `no oauth token found for ${HOST} account ${user}\n` : `no oauth token found for ${HOST}\n` });
+  out(a.token + "\n");
+}
+if (args[0] === "auth" && args[1] === "status") {
+  // Always exit 0 with --json; a host it has no login on: {} and a line on stderr. A token variable shows as one
+  // more account, active (why tome-project asks without them).
+  const only = opt("--hostname")?.toLowerCase() ?? null;
+  const hosts = {};
+  for (const [h, list] of Object.entries(accounts)) {
+    if (only && h !== only) continue;
+    const server = h !== "github.com" && !h.endsWith(".ghe.com");
+    const envVar = (server ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : ["GH_TOKEN", "GITHUB_TOKEN"]).find((v) => process.env[v]);
+    const fromEnv = envVar ? Object.values(accounts).flat().find((a) => a.token === process.env[envVar]) : null;
+    const rows = list.map((a) => (a.broken ? { state: "error", error: "failed to authenticate", active: a.active === true && !envVar, host: h, login: "", tokenSource: "keyring" } : { state: "success", active: a.active === true && !envVar, host: h, login: a.login, tokenSource: "keyring", scopes: "gist, read:org, repo", gitProtocol: "https" }));
+    if (envVar) rows.unshift({ state: "success", active: true, host: h, login: fromEnv?.login ?? "", tokenSource: envVar, scopes: "", gitProtocol: "https" });
+    hosts[h] = args.includes("--active") ? rows.filter((r) => r.active) : rows;
+  }
+  log({ auth: "status", host: only });
+  const none = only ? !hosts[only] : !Object.keys(hosts).length;
+  out(JSON.stringify({ hosts }) + "\n", none ? { err: only ? `You are not logged into any accounts on ${only}\n` : "You are not logged into any GitHub hosts. To log in, run: gh auth login\n" } : {});
+}
+
+/** Who a call to GitHub goes as: the login whose token came. No token: as no one (401); a token of no login: 401. */
+function caller() {
+  const t = tokenFor();
+  if (!t) {
+    log({ unauthenticated: true, host: HOST, args: args.filter((a) => !a.startsWith("--")).slice(0, 2) });
+    if (!loggedAnywhere) out(undefined, { code: 4, err: "To get started with GitHub CLI, please run:  gh auth login\n" });
+    out(JSON.stringify({ message: "Requires authentication", documentation_url: "https://docs.github.com/graphql" }), { code: 1, err: "gh: Requires authentication (HTTP 401)\n" });
+  }
+  const a = (accounts[HOST] ?? []).find((x) => x.token === t.token && !x.broken);
+  if (!a) {
+    log({ badToken: true, host: HOST, from: t.from });
+    out(JSON.stringify({ message: "Bad credentials", documentation_url: "https://docs.github.com/graphql" }), { code: 1, err: "gh: Bad credentials (HTTP 401)\n" });
+  }
+  return { login: a.login, from: t.from };
+}
+const LACK_MARKS = {
+  subIssues: /\bsubIssues\b|\bparent\s*\{|subIssuesSummary|SubIssue\(/,
+  issueTypes: /\bissueTypes?\b|IssueIssueType/,
+  blockedBy: /\bblockedBy\(|\bblocking\(|issueDependenciesSummary|BlockedBy\(/,
+  duplicate: /enableDuplicate|duplicateIssueId/,
+  closedByPrs: /closedByPullRequestsReferences/,
+  itemsQuery: /items\([^)]*\bquery:/,
+  archivedStates: /archivedStates/,
+  statusUpdates: /statusUpdates|StatusUpdate\(/,
+  viewFields: /sortByFields|groupByFields|verticalGroupByFields/,
+};
+/** As GitHub's validation: a query naming a field its version has not is turned down whole, nothing run. */
+function validate(op, text) {
+  if (op === "Capabilities") return;
+  for (const cap of world.lacks ?? []) {
+    const m = LACK_MARKS[cap]?.exec(text);
+    if (m) out({ errors: [{ path: ["query"], extensions: { code: "undefinedField", typeName: "Query", fieldName: m[0] }, locations: [{ line: 1, column: 1 }], message: `Field '${m[0]}' doesn't exist on type '${cap}'` }] }, { code: 1, err: `gh: Field '${m[0]}' doesn't exist\n` });
+  }
+}
+/** What the Capabilities query answers on this host. */
+function capabilities() {
+  const lacks = new Set(world.lacks ?? []);
+  const has = (c) => !lacks.has(c);
+  const f = (name, args = []) => ({ name, args: args.map((a) => ({ name: a })) });
+  const issue = [f("id"), f("number"), f("title"), f("stateReason", has("duplicate") ? ["enableDuplicate"] : []), f("labels", ["first"]), ...(has("subIssues") ? [f("subIssues", ["first"]), f("parent"), f("subIssuesSummary")] : []), ...(has("issueTypes") ? [f("issueType")] : []), ...(has("blockedBy") ? [f("blockedBy", ["first"]), f("blocking", ["first"]), f("issueDependenciesSummary")] : []), ...(has("closedByPrs") ? [f("closedByPullRequestsReferences", ["first", "includeClosedPrs"])] : [])];
+  const project = [f("id"), f("title"), f("items", ["first", "after", "last", "before", "orderBy", ...(has("itemsQuery") ? ["query"] : []), ...(has("archivedStates") ? ["archivedStates"] : [])]), f("views", ["first"]), ...(has("statusUpdates") ? [f("statusUpdates", ["first", "orderBy"])] : [])];
+  return {
+    rateLimit: rate(),
+    issue: { fields: issue },
+    project: world.noProjects ? null : { fields: project },
+    reason: { enumValues: ["COMPLETED", "NOT_PLANNED", "REOPENED", ...(has("duplicate") ? ["DUPLICATE"] : [])].map((name) => ({ name })) },
+    closeIssue: { inputFields: ["issueId", "stateReason", "clientMutationId", ...(has("duplicate") ? ["duplicateIssueId"] : [])].map((name) => ({ name })) },
+    statusUpdate: has("statusUpdates") ? { name: "ProjectV2StatusUpdate" } : null,
+    viewSort: has("viewFields") ? { name: "ProjectV2SortByField" } : null,
+  };
+}
+
+if (args[0] === "api" || (args[0] === "run" && args[1] === "view")) {
+  const who = caller();
+  world.viewer = who.login;
+  asWho = { host: HOST, login: who.login, from: who.from };
+}
 
 if (args[0] === "api" && args[1] === "graphql") {
   const { query: text, variables } = JSON.parse(stdin);
@@ -919,11 +1051,14 @@ if (args[0] === "api" && args[1] === "graphql") {
   settlePending();
   if (m?.[1] === "mutation") {
     const fields = [...text.matchAll(/(\w+)\(input:/g)].map((x) => x[1]);
-    log({ graphql: "mutation", op, field: fields[0], fields, input: variables.input, project, at: Date.now() });
+    log({ graphql: "mutation", op, field: fields[0], fields, input: variables.input, project, at: Date.now(), ...whoLog() });
+    validate(op, text);
     if (project) needScope();
     mutations(text, variables);
   } else {
-    log({ graphql: "query", op, variables, project });
+    log({ graphql: "query", op, variables, project, ...whoLog() });
+    validate(op, text);
+    if (op === "Capabilities") out({ data: capabilities() });
     if (project) needScope();
     if ((world.failQueries ?? []).includes(op)) out({ data: null, errors: [{ message: "Something went wrong while executing your query." }] }, { code: 1, err: "gh: Something went wrong while executing your query.\n" });
     query(op, variables, text);
@@ -946,9 +1081,12 @@ if (args[0] === "api" && args[1] === "graphql") {
   if (!text) out(undefined, { code: 1, err: "failed to get run log: log not found\n" });
   out(text.split("\n").map((l, i) => `test\tRun the tests\t${i === 0 ? "\ufeff" : ""}${l.replace(/\u001b/g, "^[")}`).join("\n") + "\n");
 } else if (args[0] === "repo" && args[1] === "view") {
+  // `--json nameWithOwner,url`: the folder's repo (`cwdRepo`, "owner/name" or "host/owner/name").
   log({ repoView: true });
-  if (world.cwdRepo) out(world.cwdRepo + "\n");
-  out(undefined, { code: 1, err: "no git remotes found\n" });
+  if (!root.cwdRepo) out(undefined, { code: 1, err: "no git remotes found\n" });
+  const parts = root.cwdRepo.split("/");
+  const [host, name] = parts.length === 3 ? [parts[0], parts.slice(1).join("/")] : ["github.com", root.cwdRepo];
+  out(JSON.stringify({ nameWithOwner: name, url: `https://${host}/${name}` }) + "\n");
 } else {
   log({ unknown: args });
   out(undefined, { code: 1, err: `the fake gh does not know: ${args.join(" ")}\n` });

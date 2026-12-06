@@ -23,6 +23,7 @@
 
 import path from "node:path";
 import { change as ghChange, graphql, GhError } from "./gh.mjs";
+import { withAccount } from "./host.mjs";
 import { OWN_KINDS, OWN_WHY, propose, PERSON, PERSON_MAX, Proposals, refsIn, undoSaid } from "./proposals.mjs";
 import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, saveSnapshot, shortRef, withLock } from "./store.mjs";
 import { VALUE_TYPES } from "./sync.mjs";
@@ -676,7 +677,10 @@ export async function sendDirect(c, entry, item, kind, rawOp, { by, for: forWhat
  * `refused` what was neither and why, `failed` what GitHub turned down.
  * `by`: "agent" or "page".
  */
-export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) {
+export async function apply(entry, snap, comments, plan, opts = {}) {
+  return withAccount(entry, () => applyAs(entry, snap, comments, plan, opts));
+}
+async function applyAs(entry, snap, comments, plan, { by = "agent" } = {}) {
   if (!plan || typeof plan !== "object" || !Array.isArray(plan.ops)) throw new Fail("Invalid", 'the batch is {"for": …, "ops": [{"do": …, "item": …}, …]}');
   if (plan.ops.length > MAX_OPS) throw new Fail("Invalid", `at most ${MAX_OPS} ops at once`);
   const out = { done: [], waiting: [], refused: [], failed: [], undo: [] };
@@ -780,7 +784,10 @@ const undoingNow = (change, file) => Boolean(change.undoing) && (change.undoing.
  * same change at once, from any processes, only the one that claimed it
  * does it; the other is refused.
  */
-export async function undo(entry, snap, id, { by = "agent" } = {}) {
+export async function undo(entry, snap, id, opts = {}) {
+  return withAccount(entry, () => undoAs(entry, snap, id, opts));
+}
+async function undoAs(entry, snap, id, { by = "agent" } = {}) {
   const log = new Changes(entry.id);
   const mark = `${log.file}|${id}`;
   const claim = log.change((v) => {

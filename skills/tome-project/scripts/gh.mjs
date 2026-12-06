@@ -3,10 +3,19 @@
 // person can act on (no login, no `project` scope, the rate limit, a repo
 // that is not there). It never stores or prints a token.
 //
+// Each call goes as a project's account (`as`): a host and a login gh has.
+// Right before it, `gh auth token --hostname H --user L` gives that login's
+// token, which is put in that one call's environment only (GH_TOKEN, or
+// GH_ENTERPRISE_TOKEN on a GitHub Enterprise Server) with `--hostname H`;
+// gh's own current account is never switched. No token: nothing is sent,
+// and the person is told what to run. A call with no account is not sent.
+//
 // `$TOME_PROJECT_GH` names another gh (the tests' fake one): an executable,
 // or a `.mjs` / `.js` file run with this Node.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
+import { declared, fit } from "./caps.mjs";
 
 const RUN_MS = 90 * 1000;
 
@@ -23,19 +32,67 @@ export class GhError extends Error {
 export const SCOPE_FIX = "gh auth refresh -s project";
 export const SCOPE_TEXT = "Reading a GitHub Project needs the project scope, which gh's login does not have yet. Run it once in a terminal:";
 
+export const DOTCOM = "github.com";
+/** github.com, GitHub Enterprise Cloud with data residency (`*.ghe.com`), or a GitHub Enterprise Server ("server"). */
+export const hostKind = (host) => (host === DOTCOM ? "dotcom" : /\.ghe\.com$/i.test(host) ? "ghe-cloud" : "server");
+/** The variable gh reads a host's token from: GitHub Enterprise Server has its own. */
+export const tokenVar = (host) => (hostKind(host) === "server" ? "GH_ENTERPRISE_TOKEN" : "GH_TOKEN");
+/** What the person runs to log gh in on a host (they run it, never this script). */
+export const loginFix = (host) => (!host || host === DOTCOM ? "gh auth login" : `gh auth login --hostname ${host}`);
+/** What the person runs for the project scope: gh refreshes the host's active account. */
+export const scopeFix = (host) => (!host || host === DOTCOM ? SCOPE_FIX : `gh auth refresh -s project --hostname ${host}`);
+
+const ACCOUNT = new AsyncLocalStorage();
+/** Runs `fn` as this account ({host, login, caps}): every gh call made in it goes to that host as that login. */
+export const as = (account, fn) => ACCOUNT.run(account, fn);
+/** The account the calls made here go as, or null. */
+export const current = () => ACCOUNT.getStore() ?? null;
+
+/** gh's variables that pick a token, a host or a repo, or print requests: never passed on, so a call goes only as its account. */
+const PICKS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GH_DEBUG", "DEBUG"];
+function cleanEnv() {
+  const env = { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1", GH_NO_UPDATE_NOTIFIER: "1" };
+  for (const k of PICKS) delete env[k];
+  return env;
+}
+
 function command() {
   const v = process.env.TOME_PROJECT_GH;
   if (!v) return ["gh"];
   return /\.(m?js)$/.test(v) ? [process.execPath, v] : [v];
 }
 
-/** Runs gh with these words: {code, stdout, stderr}. */
-export function run(args, { input = null, cwd = undefined, ms = RUN_MS } = {}) {
+/**
+ * Runs gh with these words: {code, stdout, stderr}. Inside `as`, it goes
+ * as that account; `bare`, as gh is (only gh's own questions about its
+ * logins, and the repo of a folder); with neither, nothing is run.
+ */
+export async function run(args, { input = null, cwd = undefined, ms = RUN_MS, bare = false } = {}) {
+  const env = cleanEnv();
+  if (bare) return start(args, { input, cwd, ms, env });
+  const acct = current();
+  if (!acct?.host || !acct?.login) throw new GhError("gh", "A call to GitHub had no account to go as: nothing was sent.");
+  const token = await tokenOf(acct, env);
+  const call = args[0] === "api" ? [...args, "--hostname", acct.host] : args;
+  const r = await start(call, { input, cwd, ms, env: { ...env, GH_HOST: acct.host, [tokenVar(acct.host)]: token } });
+  // Never kept anywhere: if gh ever said it back, it is cut out here.
+  return { ...r, stdout: r.stdout.split(token).join("[token]"), stderr: r.stderr.split(token).join("[token]") };
+}
+
+/** The login's token on its host, for one call: nothing else holds it. None: a GhError, and nothing is sent. */
+async function tokenOf(acct, env) {
+  const r = await start(["auth", "token", "--hostname", acct.host, "--user", acct.login], { ms: 20 * 1000, env });
+  const token = r.code === 0 ? r.stdout.trim() : "";
+  if (!token || /\s/.test(token)) throw new GhError("auth", `gh has no login as ${acct.login} on ${acct.host}: nothing was sent. Run it once in a terminal:`, { fix: loginFix(acct.host), detail: { login: acct.login, host: acct.host } });
+  return token;
+}
+
+function start(args, { input, cwd, ms, env }) {
   const [bin, ...pre] = command();
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(bin, [...pre, ...args], { cwd, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1", GH_NO_UPDATE_NOTIFIER: "1" } });
+      child = spawn(bin, [...pre, ...args], { cwd, stdio: ["pipe", "pipe", "pipe"], env });
     } catch (e) {
       return reject(new GhError("nogh", `gh could not be started: ${e.message}`));
     }
@@ -65,12 +122,26 @@ export function run(args, { input = null, cwd = undefined, ms = RUN_MS } = {}) {
 export function failure(stderr, errors = []) {
   const types = errors.map((e) => e?.type);
   const said = [stderr, ...errors.map((e) => e?.message ?? "")].join("\n");
-  if (types.includes("INSUFFICIENT_SCOPES") || /read:project|required scopes.*project|scopes: \['?project/i.test(said)) return new GhError("scope", SCOPE_TEXT, { fix: SCOPE_FIX });
+  const host = current()?.host ?? DOTCOM;
+  if (types.includes("INSUFFICIENT_SCOPES") || /read:project|required scopes.*project|scopes: \['?project/i.test(said)) return new GhError("scope", SCOPE_TEXT, { fix: scopeFix(host) });
   if (types.includes("RATE_LIMITED") || /rate limit/i.test(said)) return new GhError("rate", "GitHub's rate limit for this hour is used up: it waits until it resets.");
-  if (/gh auth login|not logged in|authentication required|HTTP 401|Bad credentials/i.test(said)) return new GhError("auth", "gh is not logged in to GitHub. Run it once in a terminal:", { fix: "gh auth login" });
+  if (/gh auth login|not logged in|authentication required|HTTP 401|Bad credentials/i.test(said)) return new GhError("auth", "gh is not logged in to GitHub. Run it once in a terminal:", { fix: loginFix(host) });
   if (types.includes("NOT_FOUND") || /Could not resolve to a|HTTP 404|Not Found/i.test(said)) return new GhError("notfound", (errors.find((e) => e?.type === "NOT_FOUND")?.message ?? said.trim().split("\n")[0]) || "not found");
   const first = errors[0]?.message ?? said.trim().split("\n").find((l) => l.trim()) ?? "gh failed";
   return new GhError("gh", first.replace(/^gh: /, ""), { detail: said.trim().slice(0, 2000) });
+}
+
+/**
+ * The query as the account's host takes it (`caps.fit`): on a host that
+ * lacks something, its fields are cut, and the variables only they used are
+ * not sent. On github.com, the very query and variables given.
+ */
+function fitted(query, variables) {
+  const caps = current()?.caps;
+  const q = caps ? fit(query, caps) : query;
+  if (q === query) return { query, variables };
+  const keep = declared(q);
+  return { query: q, variables: Object.fromEntries(Object.entries(variables).filter(([k]) => keep.has(k))) };
 }
 
 /**
@@ -79,7 +150,7 @@ export function failure(stderr, errors = []) {
  * `data.__errors`; an answer with no data throws a GhError.
  */
 export async function graphql(query, variables = {}) {
-  const r = await run(["api", "graphql", "--input", "-"], { input: JSON.stringify({ query, variables }) });
+  const r = await run(["api", "graphql", "--input", "-"], { input: JSON.stringify(fitted(query, variables)) });
   let v = null;
   try {
     v = JSON.parse(r.stdout);
@@ -128,7 +199,7 @@ export async function change(query, variables = {}) {
   if (pace.gap > 0 && wait > 0) await new Promise((r) => setTimeout(r, wait));
   let r;
   try {
-    r = await run(["api", "graphql", "--input", "-"], { input: JSON.stringify({ query, variables }) });
+    r = await run(["api", "graphql", "--input", "-"], { input: JSON.stringify(fitted(query, variables)) });
   } finally {
     pace.last = Date.now();
   }
@@ -164,7 +235,8 @@ export async function change(query, variables = {}) {
  * --allow-escape-sequences, older gh has no such flag).
  */
 export async function jobLog(repo, jobId) {
-  const failed = await run(["run", "view", "--repo", repo, "--job", String(jobId), "--log-failed"], { ms: 60 * 1000 });
+  const host = current()?.host ?? DOTCOM;
+  const failed = await run(["run", "view", "--repo", host === DOTCOM ? repo : `${host}/${repo}`, "--job", String(jobId), "--log-failed"], { ms: 60 * 1000 });
   if (failed.code === 0 && failed.stdout.trim()) {
     return failed.stdout
       .split(/\r?\n/)
@@ -182,13 +254,36 @@ export async function jobLog(repo, jobId) {
   return null;
 }
 
-/** The GitHub repo of a folder as gh sees it (`owner/name`), or null. */
+/** The GitHub repo of a folder as gh sees it: {host, repo: `owner/name`}, or null. */
 export async function repoOf(cwd) {
   try {
-    const r = await run(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { cwd, ms: 30 * 1000 });
-    const name = r.stdout.trim();
-    return r.code === 0 && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(name) ? name : null;
+    const r = await run(["repo", "view", "--json", "nameWithOwner,url"], { cwd, ms: 30 * 1000, bare: true });
+    const v = r.code === 0 ? JSON.parse(r.stdout) : null;
+    const name = v?.nameWithOwner;
+    const host = /^https?:\/\/([^/]+)\//.exec(v?.url ?? "")?.[1]?.toLowerCase() ?? DOTCOM;
+    return typeof name === "string" && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(name) ? { host, repo: name } : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * gh's logins, as `gh auth status --json hosts` tells them (never a token):
+ * {host: [{login, active, ok}]}. Asked without the token variables, so only
+ * what gh keeps is told. `host`: that host only.
+ */
+export async function logins(host = null) {
+  const r = await run(["auth", "status", "--json", "hosts", ...(host ? ["--hostname", host] : [])], { ms: 30 * 1000, bare: true });
+  let v = null;
+  try {
+    v = JSON.parse(r.stdout);
+  } catch {
+    v = null;
+  }
+  const out = {};
+  for (const [h, list] of Object.entries(v?.hosts ?? {})) {
+    if (!Array.isArray(list)) continue;
+    out[h.toLowerCase()] = list.filter((a) => typeof a?.login === "string" && a.login).map((a) => ({ login: a.login, active: a.active === true, ok: a.state === "success" }));
+  }
+  return out;
 }

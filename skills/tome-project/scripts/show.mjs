@@ -5,6 +5,7 @@
 // field values. Everything people wrote there is kept apart as data.
 
 import { graphql, GhError, jobLog } from "./gh.mjs";
+import { withAccount } from "./host.mjs";
 import { Fail, keyOf } from "./store.mjs";
 import { fieldsOf, ISSUE_FACTS, issueOf, PR_FACTS, prOf } from "./sync.mjs";
 
@@ -112,7 +113,9 @@ export function logTail(text, lines = LOG_LINES) {
  * `projectId`: the opened GitHub Project's, whose field values are shown,
  * with the Projects the item is in; none (repos): no Project is asked about.
  */
-export async function detail(item, { projectId = null } = {}) {
+export async function detail(item, { projectId = null, entry = null } = {}) {
+  // As the project's account (a caller that runs in it already need not say which).
+  if (entry) return withAccount(entry, () => detail(item, { projectId }));
   if (item.kind === "draft") {
     const d = await graphql(DRAFT_QUERY, { id: item.key.slice("draft:".length) });
     const n = d.node;

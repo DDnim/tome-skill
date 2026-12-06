@@ -12,7 +12,11 @@
 //   servers/                   the page's process (the shared page server)
 //
 // A project is one or more repos (`owner/name`), or one GitHub Project
-// (`https://github.com/users/<login>/projects/<n>`, or `orgs/…`).
+// (`https://github.com/users/<login>/projects/<n>`, or `orgs/…`), on one
+// GitHub (github.com, or `https://<host>/…` for another), read as one of
+// gh's logins there.
+//
+//   hosts.json                 what each GitHub other than github.com has, asked once a day
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -57,40 +61,61 @@ export function readJson(file) {
 
 // ---- what is opened ----
 
+export const DOTCOM = "github.com";
 const REPO = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/;
-const PROJECT_URL = /^https?:\/\/github\.com\/(users|orgs)\/([A-Za-z0-9-]{1,39})\/projects\/(\d{1,9})(?:\/.*)?$/i;
-const REPO_URL = /^https?:\/\/github\.com\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?(?:\/.*)?$/i;
+/** A host: a name with a dot in it (an owner's name never has one). */
+const HOST = "([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)";
+const PROJECT_URL = new RegExp(`^(?:https?:\\/\\/)?${HOST}\\/(users|orgs|enterprises)\\/([A-Za-z0-9_-]{1,39})\\/projects\\/(\\d{1,9})(?:\\/.*)?$`, "i");
+const REPO_URL = new RegExp(`^(?:https?:\\/\\/)?${HOST}\\/([A-Za-z0-9_-]{1,39})\\/([A-Za-z0-9._-]{1,100}?)(?:\\.git)?(?:\\/.*)?$`, "i");
+/** A login gh may have: on GitHub Enterprise one may have `_` (managed users). */
+export const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38}[A-Za-z0-9_])?$/;
 
-/** One word of `open` as a repo ({repo}) or a Project ({project: {ownerType, owner, number, url}}), or null. */
+/** A host as it is kept: lower case, and github.com for its other names. */
+export const hostOf = (h) => {
+  const v = String(h ?? DOTCOM).toLowerCase();
+  return v === "www.github.com" || v === "api.github.com" ? DOTCOM : v;
+};
+/** Where a host's pages are: https://github.com, https://ghe.example.com. */
+export const webOf = (host) => `https://${hostOf(host)}`;
+
+/** One word of `open` as a repo ({host, repo}) or a Project ({host, project: {ownerType, owner, number, url}}), or null. No host: github.com. */
 export function parseWord(word) {
   const w = String(word ?? "").trim();
   let m = PROJECT_URL.exec(w);
   if (m) {
-    const ownerType = m[1].toLowerCase() === "orgs" ? "org" : "user";
-    return { project: { ownerType, owner: m[2], number: Number(m[3]), url: `https://github.com/${m[1].toLowerCase()}/${m[2]}/projects/${m[3]}` } };
+    const host = hostOf(m[1]);
+    const kind = m[2].toLowerCase();
+    if (kind === "enterprises") return null;
+    const ownerType = kind === "orgs" ? "org" : "user";
+    return { host, project: { ownerType, owner: m[3], number: Number(m[4]), url: `${webOf(host)}/${kind}/${m[3]}/projects/${m[4]}` } };
   }
   m = REPO_URL.exec(w);
-  if (m && !["users", "orgs"].includes(m[1].toLowerCase())) return { repo: `${m[1]}/${m[2]}` };
+  if (m && !["users", "orgs", "enterprises"].includes(m[2].toLowerCase())) return { host: hostOf(m[1]), repo: `${m[2]}/${m[3]}` };
   m = REPO.exec(w.replace(/\.git$/, ""));
-  return m ? { repo: `${m[1]}/${m[2]}` } : null;
+  return m ? { host: DOTCOM, repo: `${m[1]}/${m[2]}` } : null;
 }
 
-/** What `open` was given, as a project: {key, kind, repos, project}. Throws on words that are neither. */
+/** A project's key: as before on github.com (its id stays), the host first on any other. */
+const keyOn = (host, key) => (host === DOTCOM ? key : `host:${host}:${key}`);
+
+/** What `open` was given, as a project: {key, kind, host, repos, project}. Throws on words that are neither. */
 export function parseSpec(words) {
   const parsed = words.map((w) => [w, parseWord(w)]);
   const bad = parsed.filter(([, p]) => !p).map(([w]) => w);
-  if (bad.length) throw new Fail("Invalid", `not a repo (owner/name) or a GitHub Project's address: ${bad.join(", ")}`);
-  const projects = parsed.filter(([, p]) => p.project).map(([, p]) => p.project);
+  if (bad.length) throw new Fail("Invalid", `not a repo (owner/name, or host/owner/name) or a GitHub Project's address: ${bad.join(", ")}`);
+  const projects = parsed.filter(([, p]) => p.project).map(([, p]) => p);
   if (projects.length > 1 || (projects.length && parsed.length > 1)) throw new Fail("Invalid", "a GitHub Project is opened alone: give its address and nothing else");
   if (projects.length) {
-    const p = projects[0];
-    return { key: `project:${p.ownerType}:${p.owner.toLowerCase()}:${p.number}`, kind: "project", repos: [], project: p };
+    const { host, project: p } = projects[0];
+    return { key: keyOn(host, `project:${p.ownerType}:${p.owner.toLowerCase()}:${p.number}`), kind: "project", host, repos: [], project: p };
   }
+  const hosts = [...new Set(parsed.map(([, p]) => p.host))];
+  if (hosts.length > 1) throw new Fail("Invalid", `the repos of one project are on one GitHub: these are on ${hosts.join(" and ")} (open them as two projects)`);
   const repos = [];
   for (const [, p] of parsed) if (!repos.some((r) => r.toLowerCase() === p.repo.toLowerCase())) repos.push(p.repo);
   if (!repos.length) throw new Fail("Invalid", "no repo given");
   if (repos.length > 20) throw new Fail("Invalid", "at most 20 repos in one project");
-  return { key: `repos:${repos.map((r) => r.toLowerCase()).sort().join(",")}`, kind: "repos", repos, project: null };
+  return { key: keyOn(hosts[0], `repos:${repos.map((r) => r.toLowerCase()).sort().join(",")}`), kind: "repos", host: hosts[0], repos, project: null };
 }
 
 export class Projects {
@@ -103,25 +128,31 @@ export class Projects {
     return Array.isArray(v) ? v.filter((e) => e && typeof e.key === "string" && typeof e.id === "string") : [];
   }
 
-  add(spec) {
+  /** Opens it (again): its host, and the login its calls go as. Read, changed and written under the file's lock. */
+  add(spec, { login = null } = {}) {
     const id = shortHash(spec.key);
-    const old = this.entries().find((e) => e.id === id);
-    const entry = { id, key: spec.key, kind: spec.kind, repos: spec.repos, project: spec.project, openedAt: now(), title: old?.title ?? null };
-    atomicWrite(this.note, JSON.stringify([entry, ...this.entries().filter((e) => e.id !== id)], null, 2));
-    return entry;
+    return withLock(this.note, () => {
+      const list = this.entries();
+      const old = list.find((e) => e.id === id);
+      const entry = { id, key: spec.key, kind: spec.kind, host: spec.host ?? DOTCOM, login: login ?? old?.login ?? null, repos: spec.repos, project: spec.project, openedAt: now(), title: old?.title ?? null };
+      atomicWrite(this.note, JSON.stringify([entry, ...list.filter((e) => e.id !== id)], null, 2));
+      return entry;
+    });
   }
 
-  /** Remembers what GitHub calls the project (a Project's title, the repos it links). */
+  /** Remembers what GitHub calls the project (a Project's title, the repos it links), or the login it goes as. */
   update(id, fields) {
-    const list = this.entries();
-    const e = list.find((x) => x.id === id);
-    if (!e) return;
-    Object.assign(e, fields);
-    atomicWrite(this.note, JSON.stringify(list, null, 2));
+    withLock(this.note, () => {
+      const list = this.entries();
+      const e = list.find((x) => x.id === id);
+      if (!e) return;
+      Object.assign(e, fields);
+      atomicWrite(this.note, JSON.stringify(list, null, 2));
+    });
   }
 
   remove(id) {
-    atomicWrite(this.note, JSON.stringify(this.entries().filter((e) => e.id !== id), null, 2));
+    withLock(this.note, () => atomicWrite(this.note, JSON.stringify(this.entries().filter((e) => e.id !== id), null, 2)));
   }
 
   get(id) {
@@ -146,8 +177,9 @@ export class Projects {
     if (byId) return byId;
     const spec = parseWord(w);
     const hits = list.filter((e) => {
-      if (spec?.project) return e.project && e.key === `project:${spec.project.ownerType}:${spec.project.owner.toLowerCase()}:${spec.project.number}`;
+      if (spec?.project) return e.project && e.key === keyOn(spec.host, `project:${spec.project.ownerType}:${spec.project.owner.toLowerCase()}:${spec.project.number}`);
       const repos = [...(e.repos ?? []), ...(e.linked ?? [])].map((r) => r.toLowerCase());
+      if (spec?.repo && /^[^/]+\.[^/]+\//.test(w.replace(/^https?:\/\//, ""))) return hostOf(e.host) === spec.host && repos.includes(spec.repo.toLowerCase());
       if (spec?.repo) return repos.includes(spec.repo.toLowerCase());
       return repos.some((r) => r.split("/")[1] === lower) || (e.title ?? "").toLowerCase() === lower;
     });
@@ -348,7 +380,7 @@ export function findItem(snap, word) {
   const w = String(word ?? "").trim();
   const items = snap.items ?? {};
   if (Object.hasOwn(items, w)) return items[w];
-  const url = /^https?:\/\/github\.com\/([^/]+\/[^/]+)\/(?:issues|pull)\/(\d+)/i.exec(w);
+  const url = /^https?:\/\/[A-Za-z0-9.-]+\/([^/]+\/[^/]+)\/(?:issues|pull)\/(\d+)/i.exec(w);
   const full = url ? [null, url[1], url[2]] : /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#(\d+)$/.exec(w);
   if (full) return Object.values(items).find((i) => i.repo?.toLowerCase() === full[1].toLowerCase() && i.number === Number(full[2])) ?? null;
   const named = /^([A-Za-z0-9._-]+)#(\d+)$/.exec(w);
@@ -370,7 +402,7 @@ export function findItem(snap, word) {
 /** The items a person's text names (`#71`, `name#71`, `owner/name#71`, a GitHub address), as keys found in the snapshot. */
 export function namedIn(snap, text) {
   const out = [];
-  const re = /https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:issues|pull)\/\d+|(?:[A-Za-z0-9-]+\/)?[A-Za-z0-9._-]*#\d+/g;
+  const re = /https?:\/\/[A-Za-z0-9.-]+\/[^/\s]+\/[^/\s]+\/(?:issues|pull)\/\d+|(?:[A-Za-z0-9-]+\/)?[A-Za-z0-9._-]*#\d+/g;
   for (const m of String(text ?? "").matchAll(re)) {
     const hit = findItem(snap, m[0]);
     if (hit && !out.includes(hit.key)) out.push(hit.key);

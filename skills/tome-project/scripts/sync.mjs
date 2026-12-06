@@ -10,7 +10,9 @@
 // open there and not in it. Every answer says how much of the hour's rate is
 // left; below MIN_RATE nothing is read until it resets.
 
-import { graphql, GhError } from "./gh.mjs";
+import { lacking } from "./caps.mjs";
+import { current, graphql, GhError } from "./gh.mjs";
+import { withAccount } from "./host.mjs";
 import { keyOf, loadSnapshot, lock, now, saveSnapshot } from "./store.mjs";
 import { CLOSED_DAYS } from "./views.mjs";
 
@@ -27,6 +29,10 @@ const OVERLAP_MS = 5 * 60 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
 const KEEP_CLOSED_MS = 30 * DAY_MS;
 const LINKED_REPOS = 10;
+/** The status updates read: the newest few (GitHub gives them newest first). */
+export const UPDATES = 5;
+/** The saved views read. */
+export const VIEWS = 20;
 
 // ---- the queries ----
 
@@ -109,6 +115,11 @@ export const PROJECT_FACTS = `fragment ProjectFacts on ProjectV2 {
     ... on ProjectV2FieldCommon { id name dataType }
     ... on ProjectV2SingleSelectField { options { id name color } }
     ... on ProjectV2IterationField { configuration { iterations { id title startDate duration } completedIterations { id title startDate duration } } } } }
+  statusUpdates(first: ${UPDATES}) @include(if: $withMeta) { totalCount nodes { id status body startDate targetDate createdAt updatedAt creator { login } } }
+  views(first: ${VIEWS}) @include(if: $withMeta) { nodes { id number name layout filter
+    sortByFields(first: 5) { nodes { direction field { ... on ProjectV2FieldCommon { name dataType } } } }
+    groupByFields(first: 3) { nodes { ... on ProjectV2FieldCommon { name dataType } } }
+    verticalGroupByFields(first: 1) { nodes { ... on ProjectV2FieldCommon { name dataType } } } } }
   archived: items(first: 100, archivedStates: [ARCHIVED]) @include(if: $withMeta) { nodes { id type
     ${FIELD_VALUES.replace("fieldValues(first: 20)", "fieldValues(first: 20) @include(if: $withArchived)")}
     content { __typename
@@ -275,6 +286,35 @@ function fieldDef(f) {
 const keepProject = (old) => (old ? { inProject: old.inProject, projectItem: old.projectItem, archived: old.archived, fields: old.fields } : {});
 const strip = (v) => Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined));
 
+/** A status update as kept: {id, status (on-track, at-risk…, or null), body, start, target, at, updatedAt, by}. */
+export function updateOf(n) {
+  return {
+    id: n.id,
+    status: typeof n.status === "string" ? n.status.toLowerCase().replace(/_/g, "-") : null,
+    body: typeof n.body === "string" ? n.body : "",
+    start: n.startDate ?? null,
+    target: n.targetDate ?? null,
+    at: n.createdAt ?? null,
+    updatedAt: n.updatedAt ?? n.createdAt ?? null,
+    by: n.creator?.login ?? "ghost",
+  };
+}
+const fieldOf = (f) => (f?.name ? { name: f.name, type: f.dataType ?? null } : null);
+/** A saved view as kept: {id, number, name, layout (board, table, roadmap), filter, sort, group, columns}. The filter is GitHub's text, never read here. */
+export function viewOf(n) {
+  const layout = String(n.layout ?? "").replace(/_LAYOUT$/, "").toLowerCase() || "table";
+  return {
+    id: n.id,
+    number: n.number,
+    name: typeof n.name === "string" ? n.name : `View ${n.number}`,
+    layout,
+    filter: typeof n.filter === "string" ? n.filter : "",
+    sort: n.sortByFields ? (n.sortByFields.nodes ?? []).map((x) => (fieldOf(x?.field) ? { ...fieldOf(x.field), desc: x.direction === "DESC" } : null)).filter(Boolean) : null,
+    group: n.groupByFields ? (n.groupByFields.nodes ?? []).map(fieldOf).filter(Boolean) : null,
+    columns: n.verticalGroupByFields ? fieldOf((n.verticalGroupByFields.nodes ?? [])[0]) : null,
+  };
+}
+
 function noteRate(snap, data) {
   const r = data?.rateLimit;
   if (!r) return;
@@ -416,6 +456,8 @@ export async function syncProject(snap, entry, started) {
   // The archived items' facts (who has them, their field values) the first time; after, what the snapshot holds of
   // them stays, and their state is read every time.
   const withArchived = !snap.project?.archivedRead;
+  // The items' order on the board, as GitHub lists them: what a saved view sorts by when it sorts by no one field.
+  let position = 0;
   for (;;) {
     const data = await graphql(PROJECT_QUERY[p.ownerType], { login: p.owner, number: p.number, after, withMeta: pages === 0, withArchived });
     noteRate(snap, data);
@@ -431,7 +473,7 @@ export async function syncProject(snap, entry, started) {
       else if (kind === "Issue" && c.repository) item = issueOf(c, c.repository.nameWithOwner);
       else if (kind === "PullRequest" && c.repository) item = prOf(c, c.repository.nameWithOwner);
       else continue;
-      Object.assign(item, { inProject: true, projectItem: node.id, archived: node.isArchived === true, fields: fieldsOf(node.fieldValues) });
+      Object.assign(item, { inProject: true, projectItem: node.id, archived: node.isArchived === true, fields: fieldsOf(node.fieldValues), position: position++ });
       seen.add(item.key);
       snap.items[item.key] = strip(item);
     }
@@ -481,6 +523,11 @@ export async function syncProject(snap, entry, started) {
     repos: (meta.repositories?.nodes ?? []).map((r) => r.nameWithOwner),
     // Whether its archived items were read whole once (see withArchived).
     archivedRead: true,
+    // Its status updates, newest first (null: its GitHub has none to read), and how many it has in all.
+    updates: meta.statusUpdates ? (meta.statusUpdates.nodes ?? []).filter((n) => n?.id).map(updateOf) : null,
+    updatesTotal: meta.statusUpdates?.totalCount ?? 0,
+    // Its saved views, as GitHub keeps them.
+    views: (meta.views?.nodes ?? []).filter((n) => n?.id && Number.isInteger(n.number)).map(viewOf),
   };
   // What left the Project since: a draft is gone; an issue or a pull request stays as a repo's.
   for (const item of Object.values(snap.items)) {
@@ -549,23 +596,32 @@ export async function sync(entry, { projects = null } = {}) {
     const started = now();
     if (snap.rate) snap.rate.used = 0;
     try {
-      if (entry.kind === "project") {
-        const got = await syncProject(snap, entry, started);
-        projects?.update(entry.id, { title: got.title, linked: got.linked });
-      } else {
-        for (const repo of entry.repos) {
-          try {
-            await syncRepo(snap, repo, started);
-          } catch (e) {
-            if (!(e instanceof GhError) || e.kind !== "notfound" || entry.repos.length === 1) throw e;
-            snap.repos[repo] = { ...(snap.repos[repo] ?? {}), error: e.message };
+      // As the project's account, on its host: who "me" is, and what that GitHub has.
+      await withAccount(
+        entry,
+        async () => {
+          const acct = current();
+          snap.host = { name: acct.host, login: acct.login, lacks: lacking(acct.caps) };
+          if (entry.kind === "project") {
+            const got = await syncProject(snap, entry, started);
+            projects?.update(entry.id, { title: got.title, linked: got.linked });
+          } else {
+            for (const repo of entry.repos) {
+              try {
+                await syncRepo(snap, repo, started);
+              } catch (e) {
+                if (!(e instanceof GhError) || e.kind !== "notfound" || entry.repos.length === 1) throw e;
+                snap.repos[repo] = { ...(snap.repos[repo] ?? {}), error: e.message };
+              }
+            }
           }
-        }
-      }
+        },
+        projects ?? undefined,
+      );
       snap.error = null;
     } catch (e) {
       if (!(e instanceof GhError)) throw e;
-      snap.error = { kind: e.kind, message: e.message, fix: e.fix, at: started };
+      snap.error = { kind: e.kind, message: e.message, fix: e.fix, at: started, ...(e.detail && typeof e.detail === "object" ? { who: e.detail } : {}) };
       saveSnapshot(entry.id, snap);
       return { error: snap.error };
     }
