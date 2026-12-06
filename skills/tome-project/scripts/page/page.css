@@ -272,7 +272,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .gh small { color: var(--dim); font-size: 12px; }
 .gh.sel { background: var(--pin-wash); box-shadow: inset 0 0 0 1px var(--pin); }
 .selbar { flex: none; margin: 0 12px 12px; height: 40px; border-radius: 8px; background: var(--text); color: var(--bg); display: flex; align-items: center; gap: 14px; padding: 0 14px; font-size: 12px; }
-.selbar b { font-size: 13px; }
+.selbar b { font-size: 13px; white-space: nowrap; flex: none; }
 .selbar kbd { background: transparent; border-color: currentColor; color: inherit; margin-right: 4px; }
 .selbar .sepr { width: 1px; height: 18px; background: currentColor; opacity: 0.3; }
 .selbar button { border: 0; background: none; color: inherit; padding: 0; font-size: 12px; white-space: nowrap; flex: none; }

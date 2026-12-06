@@ -319,7 +319,7 @@ export function ownFacts(x, f, { t }) {
     const refs = (ns) => ns.map((n) => `#${n}`).join(", ");
     row(t("Branch"), f.branch ?? "");
     if (f.tipOid) row(t("Its last commit"), short(f.tipOid), Boolean(f.prHeadOid && f.tipOid !== f.prHeadOid));
-    row(t("Pull request"), f.state === "merged" ? t("merged") : f.state === "closed" ? t("closed") : t("open"));
+    row(t("Its pull request"), f.state === "merged" ? t("merged") : f.state === "closed" ? t("closed") : t("open"));
     if (f.headOf?.length) row(t("Open pull requests from it"), t("{refs} (closed with it)", { refs: refs(f.headOf) }), true);
     if (f.baseOf?.length) row(t("Open pull requests into it"), refs(f.baseOf), true);
   } else if (x.do === "transfer") {

@@ -165,7 +165,7 @@ test("what is sent is what was shown: a review's facts give its words (read with
   assert.deepEqual(page.ownFacts(br, fb, { t }).map((r) => [r.k, r.v, r.bad]), [
     ["Branch", "topic-63", false],
     ["Its last commit", "eeeeeee", true],
-    ["Pull request", "merged", false],
+    ["Its pull request", "merged", false],
     ["Open pull requests from it", "#72 (closed with it)", true],
     ["Open pull requests into it", "#64, #66", true],
   ]);
@@ -190,7 +190,7 @@ test("the page's own words for what cannot be taken back and Move these: no Engl
       said.push(page.ownOpenWord(x, ref), page.ownSendWord(x, { base: "main", method: "squash", branch: "topic-60", to: "octo-org/web", event: "approve" }, ref));
     }
     for (const m of ["merge", "squash", "rebase"]) said.push(page.methodWord(m, tl));
-    for (const w of ["Review the pull request", "Move these {n}", "Move these, from Review"]) said.push(tl(w, { n: 2 }));
+    for (const w of ["Review the pull request", "Move these {n}", "Move these, from Review", "merge proposed", "branch deletion proposed", "move proposed", "deletion proposed", "review proposed"]) said.push(tl(w, { n: 2 }));
     for (const w of said) assert.doesNotMatch(w, english, `${lang}: ${w}`);
   }
 });
@@ -200,5 +200,6 @@ test("on a narrow screen, or a phone with no keys, the bar under the checked ite
   const narrow = css.split("\n").filter((l) => l.startsWith("@media") && l.includes(".selbar"));
   assert.ok(narrow.length, "a rule for the bar when narrow");
   for (const l of narrow) assert.doesNotMatch(l, /\.selbar \.w \{ display: none/, l);
+  assert.match(css, /\.selbar b \{[^}]*white-space: nowrap/, "the count is not broken into lines");
   assert.ok(narrow.some((l) => /max-width: 899px/.test(l) && /\(hover: none\)/.test(l) && /\.selbar kbd \{ display: none; \}/.test(l)), narrow.join("\n"));
 });
