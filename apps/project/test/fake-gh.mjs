@@ -373,13 +373,20 @@ function query(op, v, text) {
     const content = got.it.draft ? { __typename: "DraftIssue", id: got.it.draft.id, title: got.it.draft.title, body: got.it.draft.body ?? "" } : n.content ? { __typename: n.content.__typename, id: n.content.id, number: n.content.number, url: n.content.url, repository: n.content.repository } : null;
     return out({ data: { node: { id: n.id, type: n.type, content } } });
   }
+  if (op === "DraftWhole") {
+    needScope();
+    const got = projectByItem(v.id);
+    if (!got) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
+    const n = itemNode(got.p, got.it);
+    return out({ data: { node: { id: n.id, content: n.content, fieldValues: n.fieldValues } } });
+  }
   if (op === "LookIssues") {
     // As GitHub does: the newest first, the ones this login opened (found at once, unlike search).
     const repo = `${v.owner}/${v.name}`;
     const r = world.repos[repo];
     if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
     const mine = r.issues.filter((i) => i.author === v.login).sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.number - a.number)).slice(0, 10);
-    return out({ data: { repository: { issues: { nodes: mine.map((i) => ({ id: ID.issue(repo, i.number), number: i.number, url: `https://github.com/${repo}/issues/${i.number}`, title: i.title, body: i.body ?? "", createdAt: i.createdAt })) } } } });
+    return out({ data: { repository: { issues: { nodes: mine.map((i) => ({ id: ID.issue(repo, i.number), number: i.number, url: `https://github.com/${repo}/issues/${i.number}`, title: i.title, body: i.body ?? "", createdAt: i.createdAt, author: { login: i.author } })) } } } });
   }
   if (op === "LookComments" || op === "CommentNow") {
     if (op === "CommentNow") {
@@ -396,7 +403,7 @@ function query(op, v, text) {
     needScope();
     const p = projectById(v.id);
     if (!p) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
-    const nodes = p.items.slice(-30).map((it) => ({ id: it.id, type: it.draft ? "DRAFT_ISSUE" : "ISSUE", content: it.draft ? { __typename: "DraftIssue", id: it.draft.id, title: it.draft.title, body: it.draft.body ?? "", createdAt: it.draft.createdAt, creator: { login: it.draft.creator } } : { __typename: "Issue" } }));
+    const nodes = p.items.slice(-30).map((it) => ({ id: it.id, type: it.draft ? "DRAFT_ISSUE" : "ISSUE", content: it.draft ? { __typename: "DraftIssue", id: it.draft.id, title: it.draft.title, body: it.draft.body ?? "", createdAt: it.draft.createdAt ?? null, creator: it.draft.creator ? { login: it.draft.creator } : null } : { __typename: "Issue" } }));
     return out({ data: { node: { items: { nodes } } } });
   }
   if (op === "DraftNow" || op === "DraftDetail") {
@@ -698,8 +705,12 @@ function mutation(field, input) {
  * Answers a request of mutations as GitHub does: each (an alias each, when
  * there are more) on its own; one turned down is null with its error, and
  * the others are made all the same, with nothing taken back. `world.refuse`
- * [{field, message}] turns one down; `world.lose` [{field, made}] loses the
- * answer once (made: true, it was made first): no answer at all, gh ends 1.
+ * [{field, message, type}] turns one down (type FORBIDDEN unless given;
+ * `type: null`, an error with no type, as GitHub's "Something went wrong";
+ * `made: true`, it was made all the same and the answer is the error, as
+ * a timeout after the write; `once: true`, only the next time). `world.lose`
+ * [{field, made}] loses the answer once (made: true, it was made first): no
+ * answer at all, gh ends 1.
  */
 function mutations(text, variables) {
   const parts = [...text.matchAll(/(?:(\w+)\s*:\s*)?(\w+)\(input:\s*\$(\w+)\)/g)].map((m) => ({ alias: m[1] ?? m[2], field: m[2], input: variables[m[3]] }));
@@ -708,9 +719,14 @@ function mutations(text, variables) {
   let lost = null;
   for (const part of parts) {
     const lose = (world.lose ?? []).findIndex((x) => x.field === part.field);
-    const turn = (world.refuse ?? []).find((x) => x.field === part.field);
+    const at = (world.refuse ?? []).findIndex((x) => x.field === part.field);
+    const turn = at >= 0 ? world.refuse[at] : null;
+    if (turn?.once) world.refuse.splice(at, 1);
     try {
-      if (turn) throw new No(turn.message ?? "turned down", turn.type ?? "FORBIDDEN");
+      if (turn) {
+        if (turn.made) mutation(part.field, part.input);
+        throw new No(turn.message ?? "turned down", turn.type === undefined ? "FORBIDDEN" : turn.type);
+      }
       if (lose >= 0) {
         lost = world.lose.splice(lose, 1)[0];
         if (!lost.made) break;

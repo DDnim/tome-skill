@@ -80,10 +80,10 @@ async function openProject() {
 const issueOf = (w, n, repo = "octo-org/app") => w.repos[repo].issues.find((i) => i.number === n) ?? w.repos[repo].pulls.find((i) => i.number === n);
 const draftOf = (w, id) => w.projects["org:octo-org:7"].items.find((it) => it.id === id);
 
-/** A request as the page sends it: its Host, its write header, a JSON body. */
+/** A request as the page's fetch sends it: its Host, Origin and Sec-Fetch-Site, its write header, a JSON body. */
 function req(method, target, body, headers = {}) {
   const url = new URL(target, "http://x");
-  const h = { host: "127.0.0.1:4840", ...(method !== "GET" ? { "x-tome-project": "1", "content-type": "application/json" } : {}), ...headers };
+  const h = { host: "127.0.0.1:4840", ...(method !== "GET" ? { origin: `http://${headers.host ?? "127.0.0.1:4840"}`, "sec-fetch-site": "same-origin", "x-tome-project": "1", "content-type": "application/json" } : {}), ...headers };
   for (const k of Object.keys(h)) if (h[k] === null) delete h[k];
   return { method, path: decodeURIComponent(url.pathname), query: url.searchParams, headers: h, body: Buffer.from(body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body)), hosts: headers.hosts ?? [] };
 }
