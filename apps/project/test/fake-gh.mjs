@@ -11,7 +11,9 @@
 // repos: {"owner/name": {labels, milestones, issueTypes, defaultBranch,
 //   mainChecks, release, issues: [...], pulls: [...]}},
 // projects: {"org:owner:7": {id, number, title, closed, repos, fields, items,
-//   workflows: {itemClosed, autoClose}}}}.
+//   workflows: {itemClosed, autoClose}}}}. An issue's `parent`: a number (of
+// its repo), "owner/name#n" (another repo's), or {repo, number, title} (an
+// issue of a repo this world does not hold).
 //
 // As GitHub does: without "project" in `scopes`, a query that names a
 // Project's object is turned down whole (errors only, no data, exit 1).
@@ -87,9 +89,20 @@ function projectItemsOf(repo, number) {
   return { nodes };
 }
 
+/** An issue's parent as "owner/name#n", or null. */
+const parentKey = (repo, i) => (typeof i.parent === "number" ? `${repo}#${i.parent}` : typeof i.parent === "string" ? i.parent : i.parent ? `${i.parent.repo}#${i.parent.number}` : null);
+function parentRef(repo, i) {
+  const k = parentKey(repo, i);
+  if (!k) return null;
+  const [r, n] = [k.slice(0, k.lastIndexOf("#")), Number(k.slice(k.lastIndexOf("#") + 1))];
+  return ref(r, n) ?? { id: ID.issue(r, n), number: n, title: i.parent.title ?? "", state: "OPEN", url: `https://github.com/${r}/issues/${n}`, repository: { nameWithOwner: r } };
+}
+
 function issueNode(repo, i) {
   const r = world.repos[repo];
-  const children = r.issues.filter((x) => x.parent === i.number);
+  // Its sub-issues, of any repo of the world.
+  const kids = Object.entries(world.repos).flatMap(([name, x]) => x.issues.filter((c) => parentKey(name, c) === `${repo}#${i.number}`).map((c) => ({ repo: name, c })));
+  const children = kids.map((x) => x.c);
   const prs = r.pulls.filter((p) => (p.closes ?? []).includes(i.number));
   const type = i.type ? (r.issueTypes ?? []).find((t) => t.name === i.type) : null;
   return {
@@ -109,7 +122,7 @@ function issueNode(repo, i) {
     milestone: milestone(repo, i.milestone),
     issueType: type ? { id: ID.type(type.name), name: type.name } : null,
     comments: { totalCount: (i.thread ?? []).length },
-    parent: i.parent ? ref(repo, i.parent) : null,
+    parent: parentRef(repo, i),
     subIssuesSummary: { total: children.length, completed: children.filter((x) => x.state === "CLOSED").length },
     issueDependenciesSummary: { blockedBy: (i.blockedBy ?? []).length, blocking: r.issues.filter((x) => (x.blockedBy ?? []).includes(i.number)).length },
     closedByPullRequestsReferences: { nodes: prs.map((p) => ({ number: p.number, state: p.state ?? "OPEN", url: `https://github.com/${repo}/pull/${p.number}`, title: p.title, repository: { nameWithOwner: repo } })) },
@@ -117,8 +130,8 @@ function issueNode(repo, i) {
     // What one item's whole view asks (aliases of ItemDetail and ItemNow).
     body: i.body ?? "",
     thread: { totalCount: (i.thread ?? []).length, nodes: (i.thread ?? []).map(said) },
-    subs: { nodes: children.map((x) => ref(repo, x.number)) },
-    parentIssue: i.parent ? ref(repo, i.parent) : null,
+    subs: { nodes: kids.map((x) => ref(x.repo, x.c.number)) },
+    parentIssue: parentRef(repo, i),
     blockers: { nodes: (i.blockedBy ?? []).map((n) => ref(repo, n)).filter(Boolean) },
     blockedBy: { nodes: (i.blockedBy ?? []).map((n) => ref(repo, n)).filter(Boolean) },
     blocks: { nodes: r.issues.filter((x) => (x.blockedBy ?? []).includes(i.number)).map((x) => ref(repo, x.number)) },

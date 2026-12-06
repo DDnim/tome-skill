@@ -789,7 +789,8 @@ export function tree(snap, f = {}) {
     const kids = (shownKids.get(key) ?? []).sort(byNumber);
     const closed = (kidsOf.get(key) ?? []).filter((c) => !open(c) && !shown.has(c.key) && pass(c)).map((c) => c.key).sort(byNumber);
     const known = kidsOf.get(key) ?? [];
-    const progress = i?.subIssues ? { completed: i.subIssues.completed, total: i.subIssues.total } : known.length ? { completed: known.filter((c) => !open(c)).length, total: known.length } : null;
+    // A parent not in this project is only its number and title.
+    const progress = !i ? null : i.subIssues ? { completed: i.subIssues.completed, total: i.subIssues.total } : known.length ? { completed: known.filter((c) => !open(c)).length, total: known.length } : null;
     const row = { key, depth: Math.min(depth, TREE_DEPTH), parent, context: shown.get(key) === true, kids: kids.length, closed, progress };
     if (!i) Object.assign(row, { external: true, ...external(key) });
     rows.push(row);
