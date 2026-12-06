@@ -1392,8 +1392,8 @@ test("the page asks People with its split; the project's items hold what was don
 // ---- the page's words ----
 
 test("the page has every word it shows in Chinese and Japanese", async () => {
-  // The page and what its Changes panel works out apart from it.
-  const page = ["page.js", "changes.js"].map((f) => fs.readFileSync(path.join(scripts, "page", f), "utf8")).join("\n");
+  // The page, and what its Changes panel and its marks work out apart from it.
+  const page = ["page.js", "changes.js", "marks.js"].map((f) => fs.readFileSync(path.join(scripts, "page", f), "utf8")).join("\n");
   const keys = new Set([...page.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)));
   assert.ok(keys.size > 150, `${keys.size} words`);
   const { tables } = await import(path.join(scripts, "page/words.js"));

@@ -12,11 +12,18 @@
 // dashed until the person checks it and presses Apply; what was sent, with
 // Undo). The person points at an item, the checked ones, a group, a finding,
 // a part of an item (a check, a review thread, a file) or a proposal and
-// comments; an agent answers. The page writes to GitHub (through its server)
-// only what the person clicks: Apply of the proposals they checked, each
-// exactly as shown here, and Undo.
+// comments; an agent answers. The person marks items with keys too (L
+// labels, M a milestone, A assignees, E close or reopen; in a Project S the
+// Status, ⇧S another field): dashed on the rows and in Comments' "Not sent
+// yet" until they send them; this page's server sends them, never an agent.
+// The page writes to GitHub (through its server) only what the person
+// clicks: Apply of the proposals they checked, each exactly as shown here,
+// their marks, Undo, and, on this computer only, what cannot be taken back
+// (a merge, a branch or an issue deleted, an issue moved, a review), each
+// with its own button and a second one after its facts are read again.
 
 import { appliesOnKeys, arrive, canSend, checked, freshness, groupHead, lookAt, problemText, proposalBody, proposalHead, reasonText, retryIn, setChecked } from "./changes.js";
+import { OPEN as MARK_OPEN, filterOptions, markProblem, markRefused, markRequest, markWords, marksOn, methodWord, noteText, noUndoWord, ownFacts as factRows, ownOpenWord, ownSendWord, ownWhy, pendingEntries, pickerFor, sendableMarks, targetsOf, undoText, waitIn } from "./marks.js";
 import { tables } from "./words.js";
 
 const language = navigator.language || "en";
@@ -61,6 +68,16 @@ const api = {
   // The proposals the person checked, with the rev of what they saw: sent by the server's process, one by one.
   apply: (id, picks) => call("/api/proposals/send?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ picks }) }),
   leave: (id, proposal) => call("/api/proposals/leave?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ proposal }) }),
+  // The person's own marks: kept on the server until they send them; this page's server sends them.
+  markSet: (id, body) => call("/api/marks/set?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
+  markDrop: (id, mark) => call("/api/marks/drop?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ mark }) }),
+  markSend: (id, picks) => call("/api/marks/send?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ picks }) }),
+  markMove: (id, moves) => call("/api/marks/move?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ moves }) }),
+  assignable: (id, repo, text) => call("/api/assignable?" + q({ id, repo, q: text })),
+  // What cannot be taken back (this computer only): its facts read now, a merge asked from a pull request, the second click.
+  facts: (id, proposal) => call("/api/proposals/facts?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ proposal }) }),
+  own: (id, body) => call("/api/proposals/own?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
+  confirm: (id, body) => call("/api/proposals/confirm?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
 };
 
 // ---- small things ----
@@ -87,6 +104,8 @@ const initials = (login) => String(login ?? "?").replace(/\[bot\]$/, "").replace
 const hue = (s) => [...String(s)].reduce((n, c) => n + c.charCodeAt(0), 0) % 4 + 1;
 const avatar = (login) => `<span class="av c${hue(login)}" title="${esc(login)}">${esc(initials(login))}</span>`;
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+/** The page opened on this computer (not shared over Tailscale): only here is what cannot be taken back sent. */
+const LOCAL = /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
 /** The keys: send one, keep it pending, send everything pending. */
 const KEY = MAC ? { send: "⌘↵", pend: "⌥↵", all: "⇧⌘↵" } : { send: "Ctrl+↵", pend: "Alt+↵", all: "Ctrl+Shift+↵" };
 function keyAction(e) {
@@ -260,6 +279,11 @@ async function showProject(id) {
     propOrder: [], // Changes: the proposals as they are shown
     propSaid: {}, // what the server said of a proposal it did not send, by its id ("_": of the whole Apply)
     applying: false,
+    picker: null, // a key's picker: {kind, field, keys, filter, cur, extra, looking, said}
+    markSaid: {}, // why the server did not send an item's marks, by the item's key
+    ownOpen: null, // Changes: the one that cannot be taken back whose facts are open
+    ownFacts: {}, // its facts as GitHub had them when it was opened, by the proposal: {loading, data, error, method, sending}
+    ownSaid: {}, // why it was not sent, by the proposal
   };
   // People's split and sum are remembered for this project in this browser (none when it keeps nothing).
   const KEPT = `tome-project:people:${id}`;
@@ -377,7 +401,9 @@ async function showProject(id) {
   const proposals = () => p.proposals?.list ?? [];
   const OPEN_STATES = ["waiting", "queued", "sending", "failed", "unsure"];
   const SENDABLE = ["waiting", "failed", "unsure"];
-  const waitingProps = () => proposals().filter((x) => OPEN_STATES.includes(x.state));
+  // What cannot be taken back is not among them: each has its own button, never Apply.
+  const waitingProps = () => proposals().filter((x) => OPEN_STATES.includes(x.state) && !x.own);
+  const ownProps = () => proposals().filter((x) => OPEN_STATES.includes(x.state) && x.own);
   // Checked only at the rev the person saw: one that came while Changes was open, or that the agent changed since, waits for their check.
   const isChecked = (x) => checked(x, { check: state.propCheck, seen: state.propSeen });
   const SEEN = `tome-project:seen:${id}`;
@@ -409,8 +435,15 @@ async function showProject(id) {
   /** The proposals on an item, as a dashed tag of its row or card. */
   function propTags(key) {
     const marks = p.proposals?.marks?.[key] ?? [];
-    if (!marks.length) return "";
-    return `<span class="chip ghost prop-tag" data-prop="${esc(marks[0].id)}" title="${esc(marks.map((m) => m.what).join("\n"))}">${esc(markText(marks[0]))}${marks.length > 1 ? ` +${marks.length - 1}` : ""}</span>`;
+    let out = marks.length ? `<span class="chip ghost prop-tag" data-prop="${esc(marks[0].id)}" title="${esc(marks.map((m) => m.what).join("\n"))}">${esc(markText(marks[0]))}${marks.length > 1 ? ` +${marks.length - 1}` : ""}</span>` : "";
+    // The person's own marks, not sent yet: "+ bug", "→ v0.3", "close · duplicate of #41".
+    const mine = marksOn(p.marks, key).flatMap((m) => markWords(m, { t, refOf: refOfKey }).map((w) => ({ w, bad: Boolean(m.warn || m.problem) })));
+    if (mine.length) {
+      const tip = esc(t("Your marks, not sent yet"));
+      out += mine.slice(0, 3).map((x) => `<span class="chip mark-tag${x.bad ? " warn" : ""}" data-mark-item="${esc(key)}" title="${tip}">${esc(x.w)}</span>`).join("");
+      if (mine.length > 3) out += `<span class="chip mark-tag" data-mark-item="${esc(key)}" title="${tip}">+${mine.length - 3}</span>`;
+    }
+    return out;
   }
   /** Changes, with the keys on one proposal (a dashed tag, a Tree's new row). */
   function focusProposal(pid) {
@@ -418,6 +451,14 @@ async function showProject(id) {
     state.side = "changes";
     state.sideOpen = true;
     state.railOpen = false;
+    if (proposals().find((y) => y.id === pid)?.own) {
+      // One that cannot be taken back: its own button, not the keys of Apply.
+      state.propFocus = false;
+      layout();
+      renderTop();
+      renderChanges();
+      return void side.querySelector(`[data-own="${CSS.escape(pid)}"]`)?.scrollIntoView({ block: "nearest" });
+    }
     state.propCur = pid;
     state.propFocus = true;
     lightProposal();
@@ -442,7 +483,7 @@ async function showProject(id) {
     const syncWord = p.syncing ? t("Syncing…") : p.syncedAt ? t("Synced {time}", { time: clock(p.syncedAt) }) : t("Not read yet");
     const rate = p.rate ? t("GitHub's rate: {n} of {m} left this hour", { n: p.rate.remaining, m: p.rate.limit }) : "";
     const queued = inState("queued").length;
-    const pending = inState("pending").length;
+    const pending = inState("pending").length + (p.marks ?? []).filter((m) => MARK_OPEN.includes(m.state)).length;
     const pill = state.listening ? `<span class="agentpill on" title="${esc(t("Agent Online"))}"><i></i><span class="w">${esc(t("Agent Online"))}</span></span>` : `<span class="agentpill${queued ? " queued" : ""}" title="${esc(t("Agent Offline"))}"><i></i>${queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b><span class="w"> · </span>` : ""}<span class="w">${esc(t("Agent Offline"))}</span></span>`;
     const findings = p.review?.length ?? 0;
     const shown = (x) => state.side === x && (!MID.matches || state.sideOpen);
@@ -1118,7 +1159,11 @@ async function showProject(id) {
   }
 
   /** The bar under Board, List, Tree and People while items are checked: comment on them, or clear. */
-  const selbar = () => (state.checked.size ? `<div class="selbar"><b>${esc(t("{n} selected", { n: state.checked.size }))}</b><span class="sepr"></span><button class="comment-these"><kbd>C</kbd>${esc(t("Comment on these"))}</button><span class="sp"></span><button class="clear"><kbd>Esc</kbd>${esc(t("Clear"))}</button></div>` : "");
+  const markKeys = () =>
+    [["L", "label", t("Label")], ["M", "milestone", t("Milestone")], ["A", "assignee", t("Assignee")], ["E", "close", t("Close or reopen")], ...(statusField() ? [["S", "status", statusField()]] : [])]
+      .map(([k, kind, w]) => `<button data-mk="${kind}"><kbd>${k}</kbd><span class="w">${esc(w)}</span></button>`)
+      .join("");
+  const selbar = () => (state.checked.size ? `<div class="selbar"><b>${esc(t("{n} selected", { n: state.checked.size }))}</b><span class="sepr"></span><button class="comment-these"><kbd>C</kbd><span class="w">${esc(t("Comment on these"))}</span></button>${markKeys()}<span class="sp"></span><button class="clear"><kbd>Esc</kbd><span class="w">${esc(t("Clear"))}</span></button></div>` : "");
 
   function renderMain() {
     const keep = [...main.querySelectorAll(".rows, .tbl, .read, .ppl, .cols")].map((el) => [el.className, el.scrollTop, el.scrollLeft]);
@@ -1139,6 +1184,12 @@ async function showProject(id) {
   main.addEventListener("click", (e) => {
     const proposed = e.target.closest(".prop-tag, .tn.proposed, .prop-ln");
     if (proposed) return void focusProposal(proposed.dataset.prop);
+    const marked = e.target.closest(".mark-tag[data-mark-item]");
+    if (marked) return void showMarks(marked.dataset.markItem);
+    const mk = e.target.closest("[data-mk]");
+    if (mk) return void openPicker(mk.dataset.mk === "status" ? "field" : mk.dataset.mk, mk.dataset.mk === "status" ? statusField() : null);
+    const merge = e.target.closest("[data-own-merge]");
+    if (merge) return void ownFromItem(merge.dataset.ownMerge);
     const copy = e.target.closest(".copy");
     if (copy) return void navigator.clipboard?.writeText(copy.dataset.copy).catch(() => {});
     const clear = e.target.closest("[data-clear]");
@@ -1375,7 +1426,10 @@ async function showProject(id) {
     const refLine = (r) => `<div class="ln">${iconOf({ kind: r.key?.includes("#") && items.get(r.key)?.kind === "pr" ? "pr" : "issue", state: r.state })}<span>${esc(refOfKey(r.key))} ${esc(r.title ?? "")}</span><span class="r">${esc(r.state ?? "")}</span></div>`;
     const back = { now: () => t("Now"), board: () => t("Board"), tree: () => t("Tree"), people: () => t("People") }[state.view]?.() ?? t("List");
     let html = inList ? `<div class="backline"><button class="back-to-list">‹ ${esc(back)}</button><span>${esc(t("Esc"))}</span></div>` : "";
-    html += `<div class="kind"><span class="state ${esc(st)}">${iconOf(x)}${esc((STATE_WORD[st] ?? (() => st))())}</span><code>${esc(x.kind === "draft" ? t("Draft item") : `${x.repo.split("/")[1]} #${x.number}`)}</code><span class="sp"></span>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">GitHub <i class="ic out" aria-hidden="true"></i></a>` : ""}</div>`;
+    // Merge… on an open pull request that can merge: a proposal of the person's, sent by its own button in Changes (this computer only).
+    const canMerge = x.kind === "pr" && x.state === "open" && !x.draft && x.mergeable !== "CONFLICTING" && !readOnly(i);
+    const mergeBtn = !canMerge ? "" : LOCAL ? `<button class="sbtn own-merge" data-own-merge="${esc(key)}">${esc(t("Merge…"))}</button>` : `<button class="sbtn own-merge" disabled title="${esc(t("Only on this computer: what cannot be taken back is not sent from a shared page."))}">${esc(t("Merge… only on this computer"))}</button>`;
+    html += `<div class="kind"><span class="state ${esc(st)}">${iconOf(x)}${esc((STATE_WORD[st] ?? (() => st))())}</span><code>${esc(x.kind === "draft" ? t("Draft item") : `${x.repo.split("/")[1]} #${x.number}`)}</code><span class="sp"></span>${mergeBtn}${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">GitHub <i class="ic out" aria-hidden="true"></i></a>` : ""}</div>`;
     html += `<h1>${esc(x.title)}</h1>`;
     html += `<div class="by">${x.kind === "pr" ? esc(t("{who} · {head} → {base} · updated {ago} ago", { who: x.author, head: x.head ?? "", base: x.base ?? "", ago: ago(x.updatedAt) })) : esc(t("{who} · opened {ago} ago · updated {ago2} ago", { who: x.author, ago: ago(x.createdAt), ago2: ago(x.updatedAt) }))}</div>`;
     const facts = [];
@@ -1390,6 +1444,8 @@ async function showProject(id) {
     }
     if (p.kind === "project" && i.inProject === false) facts.push(`<span class="chip st warn">${esc(t("not in this project"))}</span>`);
     if (readOnly(i)) facts.push(`<span class="chip st">${esc(t("read-only: the repo is archived"))}</span>`);
+    const tags = propTags(key);
+    if (tags) facts.push(tags);
     html += `<div class="facts">${facts.join("")}</div>`;
     if (d?.error) html += `<div class="banner bad">${esc(t("GitHub could not be read: {why}", { why: d.error }))}</div>`;
     if (!det) {
@@ -1442,7 +1498,7 @@ async function showProject(id) {
     html += sec(t("Description"), long ? `<button class="link fold">${esc(folded ? t("Show all") : t("Show less"))}</button>` : "", det.body ? `<div class="text${folded ? " folded" : ""}">${esc(det.body)}</div>` : `<div class="ln dim">${esc(t("No description."))}</div>`);
     if (det.comments?.length) html += sec(t("Comments"), det.commentsTotal > det.comments.length ? esc(t("the last {n} of {m}", { n: det.comments.length, m: det.commentsTotal })) : "", det.comments.map((c) => `<div class="ln">${avatar(c.by)}<span>${esc(c.by)} · ${esc(ago(c.at))}<span class="said">${esc(c.text)}</span></span></div>`).join(""));
     // What the agent proposed on it: dashed, after the comments; nothing of it is on GitHub yet.
-    const mine = waitingProps().filter((y) => y.target?.key === key);
+    const mine = [...waitingProps(), ...ownProps()].filter((y) => y.target?.key === key);
     if (mine.length)
       html += sec(
         t("Proposed, not on GitHub yet"),
@@ -1476,7 +1532,9 @@ async function showProject(id) {
       const refs = f.items.slice(0, 8).map(refOfKey).join(" ") + (f.items.length > 8 ? ` +${f.items.length - 8}` : "");
       const where = f.repo ? `${f.repo.split("/")[1]}${f.milestone ? ` · ${f.milestone}` : ""}` : "";
       html += `<button class="fr${cur ? " cur" : ""}" data-finding="${idx}"><span class="sym">${f.rule === "looks-duplicate" ? "≈" : "·"}</span><span>${esc(RULE_LABEL[f.rule]?.() ?? f.rule)}</span><span class="c">${f.items.length || ""}</span><span class="refs">${esc([where, refs].filter(Boolean).join(" · "))}</span></button>`;
-      if (cur) html += `<div class="fnote">${f.detail ? esc(f.detail) : ""}${f.items.length ? `<div class="act"><button class="sbtn comment-finding">${esc(t("Comment on them"))} <kbd>C</kbd></button></div>` : ""}</div>`;
+      // The cards whose Status is behind the facts move with one click: each sent from here, in Changes, with Undo.
+      const move = f.rule === "column-behind" && f.moves?.length ? `<button class="sbtn primary move-these">${esc(t("Move these {n}", { n: f.moves.length }))}</button>` : "";
+      if (cur) html += `<div class="fnote">${f.detail ? esc(f.detail) : ""}${f.items.length ? `<div class="act">${move}<button class="sbtn comment-finding">${esc(t("Comment on them"))} <kbd>C</kbd></button></div>` : ""}</div>`;
     });
     html += `</div><div class="keys"><span><kbd>↵</kbd> ${esc(t("Show them"))}</span><span><kbd>C</kbd> ${esc(t("Comment on them"))}</span></div>`;
     side.innerHTML = html;
@@ -1516,9 +1574,107 @@ async function showProject(id) {
       `<div class="pb"><div class="phd">${head}${tags}<span class="sp"></span><span class="pe"><span class="pid">${esc(x.id)}</span>${SENDABLE.includes(x.state) ? `<button class="px" data-leave="${esc(x.id)}" title="${esc(t("Leave it out: it is not sent"))}" aria-label="${esc(t("Leave it out: it is not sent"))}">×</button>` : ""}</span></div>${proposalBody(x, shows())}${lines.join("")}</div></div>`
     );
   }
+  // What cannot be taken back: apart from Apply, no checkbox. Its own button reads its facts from GitHub now; a
+  // second one, which says what it sends, sends it (read again right before, and a merge only of the head shown).
+  const OWN_HEAD = { merge: () => t("Merge"), "delete-branch": () => t("Delete the branch"), transfer: () => t("Move to another repo"), "delete-issue": () => t("Delete the issue"), review: () => t("Review") };
+  function ownProblem(x) {
+    const pr = x.problem;
+    if (x.state === "unsure" || pr?.by === "lost") return retryIn(x) > 0 ? t("No clear answer came from GitHub, and it may still be answering: its button opens again in {n} s, and looks for it first.", { n: retryIn(x) }) : t("No clear answer came from GitHub. Its button looks for it there first, and never sends it twice.");
+    if (pr?.by === "check") return ownWhy(pr.code, t);
+    if (pr?.by === "github" || (x.state === "failed" && x.error)) return t("GitHub turned it down: {words}", { words: x.error ?? "" });
+    if (pr?.by === "changed") return t("It changed after its facts were read: open it again.");
+    return null;
+  }
+  function ownOp(x) {
+    const item = x.content?.item ?? x.target?.key ?? "";
+    const going = ["queued", "sending"].includes(x.state);
+    const f = state.ownOpen === x.id ? state.ownFacts[x.id] : null;
+    const lines = [];
+    if (x.do === "review" && x.content?.body) lines.push(`<blockquote>${esc(x.content.body)}</blockquote>`);
+    if (x.do === "review" && x.content?.event) lines.push(`<div class="pwhy">${esc(ownSendWord(x, { event: x.content.event }, { t, refOf: refOfKey }))}</div>`);
+    const problem = ownProblem(x);
+    if (problem) lines.push(`<div class="${x.state === "unsure" ? "pwarn" : "perr"}">${esc(problem)}</div>`);
+    if (state.ownSaid[x.id]) lines.push(`<div class="perr">${esc(state.ownSaid[x.id])}</div>`);
+    let act = "";
+    if (going) act = `<span class="dim"><i class="ic refresh spin" aria-hidden="true"></i> ${esc(PROP_STATE[x.state]())}</span>`;
+    else if (!LOCAL) act = `<button class="sbtn" disabled title="${esc(t("Only on this computer: what cannot be taken back is not sent from a shared page."))}">${esc(t("Only on this computer"))}</button>`;
+    else if (retryIn(x) > 0) act = `<button class="sbtn" disabled>${esc(ownOpenWord(x, { t, refOf: refOfKey }))}</button>`;
+    else if (!f) act = `<button class="sbtn own-open" data-own-open="${esc(x.id)}">${esc(ownOpenWord(x, { t, refOf: refOfKey }))}</button>`;
+    else if (f.loading) act = `<span class="dim">${esc(t("Reading it from GitHub…"))}</span>`;
+    else if (f.error) act = `<div class="perr">${esc(f.error)}</div><button class="sbtn" data-own-cancel="${esc(x.id)}">${esc(t("Cancel"))}</button>`;
+    else {
+      const facts = f.data.facts;
+      act = `<dl class="ofacts"><dt class="ohead">${esc(t("On GitHub now"))}</dt><dd class="ohead">${esc(clock(new Date().toISOString()))}</dd>${factRows(x, facts, { t }).map((r) => `<dt>${esc(r.k)}</dt><dd${r.bad ? ' class="bad"' : ""}>${esc(r.v)}</dd>`).join("")}</dl>`;
+      if (x.do === "merge" && (facts.methods?.length ?? 0) > 1) act += `<div class="omethod"><small>${esc(t("How"))}</small><span class="seg">${facts.methods.map((m) => `<button class="${m === f.method ? "on" : ""}" data-own-method="${esc(m)}" data-own="${esc(x.id)}">${esc(methodWord(m, t))}</button>`).join("")}</span></div>`;
+      if (!facts.can) act += `<div class="perr">${esc(ownWhy(facts.why, t))}</div><div class="oact"><button class="sbtn" data-own-cancel="${esc(x.id)}">${esc(t("Cancel"))}</button><button class="sbtn" data-own-open="${esc(x.id)}">${esc(t("Read again"))}</button></div>`;
+      else act += `<div class="oact"><button class="sbtn" data-own-cancel="${esc(x.id)}">${esc(t("Cancel"))}</button><button class="sbtn danger own-send" data-own-send="${esc(x.id)}"${f.sending ? " disabled" : ""}>${esc(ownSendWord(x, facts, { t, refOf: refOfKey, method: f.method }))}</button></div><div class="onote">${esc(t("It cannot be taken back: there is no Undo."))}</div>`;
+    }
+    return (
+      `<div class="prop own" data-own="${esc(x.id)}"><div class="op"><span class="cbs"><i class="ic warn" aria-hidden="true"></i></span><div class="pb">` +
+      `<div class="phd"><b>${esc(OWN_HEAD[x.do]?.() ?? x.do)}</b>${item ? `<code>${esc(refOfKey(item))}</code>` : ""}${x.target?.title ? `<span class="pt">${esc(x.target.title)}</span>` : ""}${x.state !== "waiting" ? `<span class="tag st-${esc(x.state)}">${esc(PROP_STATE[x.state]?.() ?? x.state)}</span>` : ""}<span class="sp"></span><span class="pe"><span class="pid">${esc(x.id)}</span>${SENDABLE.includes(x.state) ? `<button class="px" data-leave="${esc(x.id)}" title="${esc(t("Leave it out: it is not sent"))}" aria-label="${esc(t("Leave it out: it is not sent"))}">×</button>` : ""}</span></div>` +
+      `${x.do === "transfer" ? `<div class="pwhy">${esc(t("To {repo}", { repo: x.content?.to ?? "" }))}</div>` : ""}${lines.join("")}<div class="oacts">${act}</div></div></div></div>`
+    );
+  }
+  /** Its own button: the facts as GitHub has them now (nothing is sent). */
+  async function openOwn(pid) {
+    state.ownOpen = pid;
+    state.ownFacts[pid] = { loading: true };
+    delete state.ownSaid[pid];
+    renderChanges();
+    try {
+      const data = await api.facts(id, pid);
+      state.ownFacts[pid] = { data, method: data.facts?.method ?? null };
+    } catch (err) {
+      state.ownFacts[pid] = { error: err.message };
+    }
+    if (state.side === "changes") renderChanges();
+  }
+  /** The second button: sent by this page's server alone, as its facts were read (its rev; a merge, the head commit shown). */
+  async function sendOwn(pid) {
+    const f = state.ownFacts[pid];
+    const x = proposals().find((y) => y.id === pid);
+    if (!f?.data || !x || f.sending) return;
+    f.sending = true;
+    renderChanges();
+    try {
+      const body = { proposal: pid, rev: f.data.rev, ...(f.data.facts.headOid ? { expectedHeadOid: f.data.facts.headOid } : {}), ...(x.do === "merge" && f.method ? { method: f.method } : {}) };
+      const r = await api.confirm(id, body);
+      const no = (r.refused ?? [])[0];
+      if (no) state.ownSaid[pid] = no.changed ? t("It changed after its facts were read: open it again.") : no.wait ? t("Not sent: GitHub may still be answering its last try. Open it again in {n} s.", { n: no.wait }) : t("Not sent now: it is being sent already, or it no longer waits.");
+      else {
+        state.ownOpen = null;
+        delete state.ownFacts[pid];
+      }
+    } catch (err) {
+      state.ownSaid[pid] = err.message;
+    }
+    if (state.ownFacts[pid]) state.ownFacts[pid].sending = false;
+    await refresh();
+    renderChanges();
+  }
+  /** Merge… on a pull request: the person's own proposal (the one that waits, if there is one), opened in Changes. */
+  async function ownFromItem(key) {
+    try {
+      const r = await api.own(id, { do: "merge", item: key });
+      await refresh();
+      if (!changesShown()) openChanges();
+      state.side = "changes";
+      state.sideOpen = true;
+      state.railOpen = false;
+      state.propFocus = false;
+      layout();
+      renderTop();
+      await openOwn(r.proposal.id);
+      side.querySelector(`[data-own="${CSS.escape(r.proposal.id)}"]`)?.scrollIntoView({ block: "nearest" });
+    } catch (err) {
+      say(err.message);
+    }
+  }
   /** The countdown of an unclear one, each second the page looks; when it ends, it can be checked again. */
   function tickRetry() {
+    if (state.side === "comments") return void tickMarks();
     if (state.side !== "changes") return;
+    if (ownProps().some((x) => x.retryAt && Date.parse(x.retryAt) > Date.now() - 3000) && !state.ownOpen) return void renderChanges();
     let ended = false;
     for (const el of side.querySelectorAll("[data-retry]")) {
       const x = proposals().find((y) => y.id === el.dataset.retry);
@@ -1533,8 +1689,9 @@ async function showProject(id) {
     // Drawn again as the agent and GitHub change: where the person had scrolled to stays.
     const was = state.side === "changes" ? side.querySelector(".scroll")?.scrollTop ?? 0 : 0;
     const wait = waitingProps();
+    const own = ownProps();
     const n = checkedProps().length;
-    let html = `<h2>${esc(t("Changes"))} <small>${esc(wait.length ? t("{n} wait for you", { n: wait.length }) : t("sent to GitHub"))}</small><span class="sp"></span>${wait.length ? `<button class="sbtn primary apply"${n && !state.applying ? "" : " disabled"}>${esc(t("Apply {n} checked", { n }))} <kbd>${esc(KEY.all)}</kbd></button>` : ""}<button class="close" aria-label="${esc(t("Close"))}">×</button></h2><div class="scroll">`;
+    let html = `<h2>${esc(t("Changes"))} <small>${esc(wait.length + own.length ? t("{n} wait for you", { n: wait.length + own.length }) : t("sent to GitHub"))}</small><span class="sp"></span>${wait.length ? `<button class="sbtn primary apply"${n && !state.applying ? "" : " disabled"}>${esc(t("Apply {n} checked", { n }))} <kbd>${esc(KEY.all)}</kbd></button>` : ""}<button class="close" aria-label="${esc(t("Close"))}">×</button></h2><div class="scroll">`;
     if (state.propSaid._) html += `<p class="perr-top">${esc(state.propSaid._)}</p>`;
     state.propOrder = [];
     if (wait.length) {
@@ -1551,17 +1708,19 @@ async function showProject(id) {
         state.propOrder.push(...g.map((x) => x.id));
         html += `<div class="prop"><div class="from">${groupHead(g, { esc, t })}</div>${g.map(propOp).join("")}</div>`;
       }
-      html += `<div class="cap">${esc(t("Sent · on GitHub"))}</div>`;
     }
+    if (own.length) html += `<div class="cap never">${esc(t("Cannot be undone"))} <small>${esc(t("each has its own button, never Apply"))}</small></div>` + own.map(ownOp).join("");
+    if (wait.length || own.length) html += `<div class="cap">${esc(t("Sent · on GitHub"))}</div>`;
     if (!list.length) html += `<p class="empty">${esc(t("Nothing was sent from here yet. What an agent sends with apply shows here, with its old value, and Undo."))}</p>`;
     for (const c of list) {
-      const why = c.for === "chat" ? t("said in the chat") : c.for?.undo ? t("undo of {id}", { id: c.for.undo }) : c.for?.n ? t("from comment {n}", { n: c.for.n }) : "";
-      const back = c.undone || c.undoOf ? `<span class="dim">${esc(c.undone ? t("undone") : "")}</span>` : c.noUndo ? `<span class="dim" title="${esc(c.noUndo)}">${esc(t("no undo"))}</span>` : `<button class="u" data-undo="${esc(c.id)}"><i class="ic undo" aria-hidden="true"></i>${esc(t("Undo"))}</button>`;
-      // What Undo could not do (red), or what stays on GitHub after it (an edit's history, a closed issue).
-      const said = state.undoSaid[c.id] ? `<span class="said">${esc(state.undoSaid[c.id])}</span>` : c.also?.length ? `<span class="also">${esc(c.also.join(" "))}</span>` : "";
+      const why = c.for === "chat" ? t("said in the chat") : c.for === "review" ? t("Move these, from Review") : c.for?.undo ? t("undo of {id}", { id: c.for.undo }) : c.for?.n ? t("from comment {n}", { n: c.for.n }) : "";
+      const back = c.undone || c.undoOf ? `<span class="dim">${esc(c.undone ? t("undone") : "")}</span>` : c.noUndo ? `<span class="${c.noUndoCode === "own" ? "never" : "dim"}" title="${esc(undoText({ refused: c.noUndo, code: c.noUndoCode ?? "no-undo" }, t))}">${esc(noUndoWord(c, t))}</span>` : `<button class="u" data-undo="${esc(c.id)}"><i class="ic undo" aria-hidden="true"></i>${esc(t("Undo"))}</button>`;
+      // What Undo could not do (red), or what stays on GitHub after it (an edit's history, a closed issue), in the page's words.
+      const notes = (c.notes ?? []).map((x) => noteText(x, t)).filter(Boolean);
+      const said = state.undoSaid[c.id] ? `<span class="said">${esc(state.undoSaid[c.id])}</span>` : notes.length ? `<span class="also">${esc(notes.join(" "))}</span>` : c.also?.length ? `<span class="also">${esc(c.also.join(" "))}</span>` : "";
       html +=
         `<div class="logln${c.undone ? " undone" : ""}"><time>${esc(clock(c.at))}</time><span class="what"><code>${esc(refOfKey(c.item))}</code>${esc(c.what)}</span>${back}` +
-        `<span class="why">${esc([c.id, c.proposal ? t("proposal {id}", { id: c.proposal }) : "", why, c.by === "page" ? t("by you, on the page") : ""].filter(Boolean).join(" · "))}</span>${said}</div>`;
+        `<span class="why">${esc([c.id, c.proposal ? t("proposal {id}", { id: c.proposal }) : "", c.mark ? t("your mark {id}", { id: c.mark }) : "", why, c.by === "page" ? t("by you, on the page") : ""].filter(Boolean).join(" · "))}</span>${said}</div>`;
     }
     html += `</div>`;
     if (wait.length) html += `<div class="keys"><span><kbd>Space</kbd> ${esc(t("Check or leave out"))}</span><span><kbd>J</kbd> <kbd>K</kbd> ${esc(t("Next"))}</span><span><kbd>C</kbd> ${esc(t("Comment on a proposal"))}</span><span><kbd>${esc(KEY.all)}</kbd> ${esc(t("Apply"))}</span></div>`;
@@ -1677,10 +1836,54 @@ async function showProject(id) {
     const what = d.part || d.group ? "" : keys.length === 1 ? esc(items.get(keys[0])?.title ?? "") : esc(t("{n} items", { n: keys.length }));
     return `<div class="to">${chips}<span>${what}</span><button class="drop" title="${esc(t("Not about this: the whole project"))}">×</button></div>`;
   }
+  /** An item's marks, with what the person wrote on it alone: one entry of "Not sent yet". */
+  function markEntry(en) {
+    const i = items.get(en.key);
+    const rows = en.marks.map((m) => {
+      const going = ["queued", "sending"].includes(m.state);
+      const problem = markProblem(m, t);
+      return (
+        `<div class="mk" data-mark="${esc(m.id)}">${markWords(m, { t, refOf: refOfKey }).map((w) => `<span class="chip mark-tag${problem ? " warn" : ""}">${esc(w)}</span>`).join("")}<span class="sp"></span>` +
+        (going ? `<span class="dim"><i class="ic refresh spin" aria-hidden="true"></i> ${esc(PROP_STATE[m.state]())}</span>` : `<button class="px" data-mark-drop="${esc(m.id)}" title="${esc(t("Take the mark back"))}" aria-label="${esc(t("Take the mark back"))}">×</button>`) +
+        (problem ? `<div class="mprob"${m.state === "unsure" && waitIn(m) > 0 ? ` data-mretry="${esc(m.id)}"` : ""}>${esc(problem)}</div>` : "") +
+        `</div>`
+      );
+    });
+    const can = sendableMarks(en.marks).length + en.threads.length;
+    return (
+      `<div class="thread pending mark-entry" data-mark-item="${esc(en.key)}"><div class="at"><span class="where">${esc(i ? `${refOfKey(en.key)} ${i.title}` : refOfKey(en.key))}</span><span class="stt pending">${esc(t("Pending"))}</span></div>` +
+      `<div class="mks">${rows.join("")}</div>` +
+      (state.markSaid[en.key] ? `<div class="mprob">${esc(state.markSaid[en.key])}</div>` : "") +
+      en.threads.map(card).join("") +
+      `<div class="acts"><span class="dim">${esc(t("Marks are sent by this page, not by the agent"))}</span><span class="sp"></span><button class="sbtn mark-send" data-mark-send="${esc(en.key)}"${can ? "" : " disabled"}>${esc(t("Send this one"))}</button></div></div>`
+    );
+  }
+  /** An unclear mark's countdown in Comments; when it ends it can be sent again. */
+  function tickMarks() {
+    let ended = false;
+    for (const el of side.querySelectorAll("[data-mretry]")) {
+      const m = (p.marks ?? []).find((y) => y.id === el.dataset.mretry);
+      if (m && waitIn(m) > 0) el.textContent = markProblem(m, t);
+      else ended = true;
+    }
+    if (ended) renderComments();
+  }
+  /** Comments, with the keys on an item's marks. */
+  function showMarks(key) {
+    state.side = "comments";
+    state.sideOpen = true;
+    state.railOpen = false;
+    layout();
+    renderTop();
+    renderComments();
+    side.querySelector(`.mark-entry[data-mark-item="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest" });
+  }
   function renderComments() {
     const focused = document.activeElement?.closest?.(".composer")?.dataset.key;
     const caret = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
     const pending = inState("pending").sort(byQueue);
+    const entries = pendingEntries(pending, p.marks);
+    const all = pending.length + sendableMarks(p.marks).length;
     const queued = inState("queued").sort(byQueue);
     const sent = openThreads()
       .filter((x) => ["taken", "answered"].includes(commentState(x)))
@@ -1695,14 +1898,14 @@ async function showProject(id) {
       i = j;
     }
     side.innerHTML =
-      `<h2>${esc(t("Comments"))} <small>${esc(t("{n} open", { n: openThreads().length }))}</small><span class="sp"></span>${pending.length ? `<button class="sbtn primary sendall">${esc(t("Send all {n}", { n: pending.length }))} <kbd>${esc(KEY.all)}</kbd></button>` : ""}<button class="close" aria-label="${esc(t("Close"))}">×</button></h2>` +
+      `<h2>${esc(t("Comments"))} <small>${esc(t("{n} open", { n: openThreads().length }))}</small><span class="sp"></span>${all ? `<button class="sbtn primary sendall">${esc(t("Send all {n}", { n: all }))} <kbd>${esc(KEY.all)}</kbd></button>` : ""}<button class="close" aria-label="${esc(t("Close"))}">×</button></h2>` +
       `<div class="scroll"><div class="agentline${state.listening ? " on" : ""}">${esc(state.listening ? t("An agent is listening. What you send goes to it now.") : t("No agent is listening. What you send waits in line, and it takes them in order next time."))}</div>` +
       composer("new", state.draft ? t("What about it? Ask, or say what to do.") : t("Write about the whole project…"), draftTo()) +
-      (openThreads().length === 0 ? `<p class="empty">${esc(t("No comments yet. Choose an item, a group or a part of one and press C."))}</p>` : "") +
-      (pending.length ? `<div class="cap">${esc(t("Not sent yet"))} <small>${esc(t("only you see these; {key} sends them together", { key: KEY.all }))}</small></div>` + pending.map(card).join("") : "") +
+      (openThreads().length === 0 && !entries.length ? `<p class="empty">${esc(t("No comments yet. Choose an item, a group or a part of one and press C."))}</p>` : "") +
+      (entries.length ? `<div class="cap">${esc(t("Not sent yet"))} <small>${esc(t("only you see these; {key} sends them together", { key: KEY.all }))}</small></div>` + entries.map((en) => (en.thread ? card(en.thread) : markEntry(en))).join("") : "") +
       (queued.length ? `<div class="cap">${esc(t("Queued"))} <small>${esc(t("the agent takes them in order next time it checks"))}</small></div>` + queue : "") +
       (sent.length ? `<div class="cap">${esc(t("Sent"))}</div>` + sent.map(card).join("") : "") +
-      `</div><div class="keys"><span><kbd>J</kbd> <kbd>K</kbd> ${esc(t("Next"))}</span><span><kbd>H</kbd> <kbd>L</kbd> ${esc(t("Next column"))}</span><span><kbd>X</kbd> ${esc(t("Select"))}</span><span><kbd>C</kbd> ${esc(t("Comment"))}</span><span><kbd>O</kbd> ${esc(t("Open on GitHub"))}</span><span><kbd>R</kbd> ${esc(t("Sync"))}</span><span><kbd>/</kbd> ${esc(t("Filter"))}</span></div>`;
+      `</div><div class="keys"><span><kbd>J</kbd> <kbd>K</kbd> ${esc(t("Next"))}</span><span><kbd>←</kbd> <kbd>→</kbd> ${esc(t("Next column"))}</span><span><kbd>X</kbd> ${esc(t("Select"))}</span><span><kbd>C</kbd> ${esc(t("Comment"))}</span><span><kbd>L</kbd> <kbd>M</kbd> <kbd>A</kbd> <kbd>E</kbd>${statusField() ? " <kbd>S</kbd>" : ""} ${esc(t("Mark"))}</span><span><kbd>O</kbd> ${esc(t("Open on GitHub"))}</span><span><kbd>R</kbd> ${esc(t("Sync"))}</span><span><kbd>/</kbd> ${esc(t("Filter"))}</span></div>`;
     if (focused) {
       const again = side.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
       if (again) {
@@ -1794,8 +1997,27 @@ async function showProject(id) {
       renderComments();
     }
   }
+  /** Everything not sent yet: the person's marks (this page's server sends them) and their pending comments (to the agent). */
   async function sendAll() {
+    const picks = sendableMarks(p.marks);
+    if (picks.length) await sendMarks(picks);
     if (inState("pending").length) await act({ op: "send-all" });
+  }
+  /** Sends marks as the person saw them (their revs); why one was not started, in the page's words. */
+  async function sendMarks(picks) {
+    try {
+      const r = await api.markSend(id, picks);
+      const itemOf = (mid) => (p.marks ?? []).find((y) => y.id === mid)?.item;
+      for (const mid of r.started ?? []) delete state.markSaid[itemOf(mid)];
+      for (const x of r.refused ?? []) {
+        const key = itemOf(x.id);
+        if (key) state.markSaid[key] = x.changed ? t("It changed after you looked at it: read it again, then send it.") : x.wait ? t("Not sent: GitHub may still be answering its last try. Send it again in {n} s.", { n: x.wait }) : t("Not sent now: it is being sent already, or it no longer waits.");
+      }
+    } catch (err) {
+      say(err.message);
+    }
+    await refresh();
+    if (state.side === "comments") renderComments();
   }
   async function saveEdit(threadId) {
     const key = "edit:" + threadId;
@@ -1854,6 +2076,56 @@ async function showProject(id) {
       return void renderMain();
     }
     if (e.target.closest(".comment-finding")) return void startComment();
+    const moveThese = e.target.closest(".move-these");
+    if (moveThese) {
+      const f = p.review?.[state.finding];
+      if (!f?.moves?.length) return;
+      moveThese.disabled = true;
+      try {
+        const r = await api.markMove(id, f.moves.map(({ item, from, to }) => ({ item, from, to })));
+        say([r.started?.length ? t("Moving {n}: each is in Changes, with Undo.", { n: r.started.length }) : "", ...(r.refused ?? []).map((x) => `${refOfKey(x.item ?? "")}: ${markRefused(x.code, t)}`)].filter(Boolean).join(" · "));
+      } catch (err) {
+        say(err.message);
+      }
+      return void refresh();
+    }
+    const ownOpen = e.target.closest("[data-own-open]");
+    if (ownOpen) return void openOwn(ownOpen.dataset.ownOpen);
+    const ownCancel = e.target.closest("[data-own-cancel]");
+    if (ownCancel) {
+      state.ownOpen = null;
+      delete state.ownFacts[ownCancel.dataset.ownCancel];
+      return void renderChanges();
+    }
+    const ownMethod = e.target.closest("[data-own-method]");
+    if (ownMethod) {
+      const f = state.ownFacts[ownMethod.dataset.own];
+      if (f?.data) f.method = ownMethod.dataset.ownMethod;
+      return void renderChanges();
+    }
+    const ownSend = e.target.closest("[data-own-send]");
+    if (ownSend) return void sendOwn(ownSend.dataset.ownSend);
+    const dropMark = e.target.closest("[data-mark-drop]");
+    if (dropMark) {
+      dropMark.disabled = true;
+      try {
+        await api.markDrop(id, dropMark.dataset.markDrop);
+      } catch (err) {
+        say(err.message);
+      }
+      await refresh();
+      return void renderComments();
+    }
+    const sendEntry = e.target.closest("[data-mark-send]");
+    if (sendEntry) {
+      const en = pendingEntries(inState("pending"), p.marks).find((x) => x.key === sendEntry.dataset.markSend);
+      if (!en) return;
+      sendEntry.disabled = true;
+      const picks = sendableMarks(en.marks);
+      if (picks.length) await sendMarks(picks);
+      for (const x of en.threads) await api.comment(id, { op: "send", id: x.id }).catch(() => {});
+      return void loadComments(true);
+    }
     if (e.target.closest(".apply")) return void applyChecked();
     const check = e.target.closest("[data-pcheck]");
     if (check) {
@@ -1885,7 +2157,7 @@ async function showProject(id) {
       u.disabled = true;
       try {
         const r = await api.undo(id, u.dataset.undo);
-        state.undoSaid[u.dataset.undo] = r.refused ?? "";
+        state.undoSaid[u.dataset.undo] = r.refused ? undoText(r, t) : "";
       } catch (err) {
         state.undoSaid[u.dataset.undo] = err.message;
       }
@@ -1922,6 +2194,17 @@ async function showProject(id) {
     }
     if (e.target.closest(".save")) return void saveEdit(thread);
     if (e.target.closest("textarea, button")) return;
+    const entry = e.target.closest(".mark-entry");
+    if (entry && !thread && items.has(entry.dataset.markItem)) {
+      const key = entry.dataset.markItem;
+      if (opensWhole() || NARROW.matches) state.open = key;
+      else if (!state.order.includes(key)) {
+        state.view = "list";
+        state.open = key;
+        renderRail();
+      }
+      return void choose(key);
+    }
     if (thread && thread !== state.active) {
       state.active = thread;
       const a = state.threads.find((x) => x.id === thread)?.anchor;
@@ -1944,6 +2227,163 @@ async function showProject(id) {
     }
   });
 
+  // -- the person's marks: a key's picker on the checked items (else the chosen one); nothing is sent until they send it --
+
+  const MARK_KEY = { l: "label", m: "milestone", a: "assignee", e: "close", s: "field" };
+  const pickerEl = document.createElement("div");
+  pickerEl.className = "picker";
+  pickerEl.hidden = true;
+  const toastEl = document.createElement("div");
+  toastEl.className = "toast";
+  toastEl.hidden = true;
+  toastEl.setAttribute("role", "status");
+  app.append(pickerEl, toastEl);
+  let toastTimer = null;
+  /** A line at the bottom for a few seconds: what a key or a button did not do, and why. */
+  function say(text) {
+    toastEl.textContent = text ?? "";
+    toastEl.hidden = !text;
+    clearTimeout(toastTimer);
+    if (text) toastTimer = setTimeout(() => (toastEl.hidden = true), 7000);
+  }
+  /** Opens a key's picker on the checked items, else the chosen one; false when there is none. */
+  function openPicker(kind, field = null) {
+    const keys = targetsOf(state.checked, state.open ?? state.sel).filter((k) => items.has(k));
+    if (!keys.length) return false;
+    if (kind === "field" && p.kind !== "project") {
+      say(t("S and ⇧S set a GitHub Project's fields; these are repos."));
+      return true;
+    }
+    state.picker = { kind, field, keys, filter: "", cur: 0, extra: [], looking: false, said: null };
+    renderPicker(true);
+    pickerEl.querySelector(".pf")?.focus();
+    return true;
+  }
+  function closePicker() {
+    state.picker = null;
+    pickerEl.hidden = true;
+    pickerEl.innerHTML = "";
+  }
+  /** What the picker offers now: from the project as read, with what the person marked. */
+  function pickerNow() {
+    const pk = state.picker;
+    const list = pk.keys.map((k) => items.get(k)).filter(Boolean);
+    const data = pickerFor(pk.kind, { items: list, p, marks: p.marks, t, refOf: refOfKey, field: pk.field, extra: pk.extra });
+    let options = filterOptions(data.options, pk.filter);
+    // A name no one here has: who GitHub lets be assigned in those repos.
+    const name = pk.filter.trim().replace(/^@/, "");
+    if (data.kind === "assignee" && name && !data.options.some((o) => o.value.toLowerCase() === name.toLowerCase())) options = [...options, { lookup: name, label: pk.looking ? t("Looking on GitHub…") : t("Look for {name} on GitHub", { name }) }];
+    return { data, options };
+  }
+  function renderPicker(fresh = false) {
+    const pk = state.picker;
+    if (!pk) return closePicker();
+    const { data, options } = pickerNow();
+    pk.cur = Math.max(0, Math.min(options.length - 1, pk.cur));
+    if (fresh || !pickerEl.querySelector(".pf")) pickerEl.innerHTML = `<div class="ph"></div><input class="pf" autocomplete="off" spellcheck="false"><div class="pl" role="listbox"></div><div class="psaid"></div><div class="pk"></div>`;
+    pickerEl.hidden = false;
+    pickerEl.setAttribute("role", "dialog");
+    pickerEl.setAttribute("aria-label", data.title);
+    const onWhat = pk.keys.length === 1 ? `${refOfKey(pk.keys[0])} ${items.get(pk.keys[0])?.title ?? ""}` : t("{n} items", { n: pk.keys.length });
+    pickerEl.querySelector(".ph").innerHTML = `<b>${esc(data.title)}</b><span class="dim">${esc(onWhat)}</span>`;
+    const input = pickerEl.querySelector(".pf");
+    input.placeholder = t("Type to filter");
+    input.setAttribute("aria-label", t("Type to filter"));
+    if (input.value !== pk.filter) input.value = pk.filter;
+    const tick = (o) => (o.now === "on" ? "✓" : o.now === "mixed" ? "–" : "");
+    const dot = (o) => (/^[0-9a-f]{6}$/i.test(o.color ?? "") ? `<i class="d" style="background:#${o.color}"></i>` : "");
+    pickerEl.querySelector(".pl").innerHTML = options.length
+      ? options.map((o, i) => `<button class="po${i === pk.cur ? " cur" : ""}${o.lookup ? " look" : ""}" data-i="${i}" role="option" aria-selected="${i === pk.cur}" tabindex="-1"><span class="pc">${tick(o)}</span>${dot(o)}<span class="l">${esc(o.label)}</span>${o.sub ? `<small>${esc(o.sub)}</small>` : ""}${o.next ? `<span class="nx">›</span>` : ""}</button>`).join("")
+      : `<div class="pe">${esc(t("Nothing matches."))}</div>`;
+    pickerEl.querySelector(".psaid").textContent = pk.said ?? "";
+    pickerEl.querySelector(".pk").innerHTML = `<span><kbd>↑</kbd> <kbd>↓</kbd></span><span><kbd>↵</kbd> ${esc(data.multi ? t("Mark or take back") : t("Mark"))}</span><span><kbd>Esc</kbd> ${esc(t("Close"))}</span><span class="sp"></span><span>${esc(t("Not sent until you send it"))}</span>`;
+    pickerEl.querySelector(".po.cur")?.scrollIntoView({ block: "nearest" });
+  }
+  /** An option chosen: the mark is kept on the server (not sent); a duplicate's issue or a field's values come next. */
+  async function pickOption(i) {
+    const pk = state.picker;
+    if (!pk) return;
+    const { data, options } = pickerNow();
+    const o = options[i];
+    if (!o) return;
+    if (o.lookup) return void lookUp(o.lookup);
+    const r = markRequest(data, o, pk.keys);
+    if (!r) return;
+    if (r.next) {
+      Object.assign(pk, { kind: r.next.kind, field: r.next.field ?? pk.field, filter: "", cur: 0, said: null });
+      renderPicker(true);
+      return void pickerEl.querySelector(".pf")?.focus();
+    }
+    let said = null;
+    try {
+      const res = await api.markSet(id, r);
+      const no = res.refused ?? [];
+      if (no.length) said = no.map((x) => `${refOfKey(x.item)}: ${markRefused(x.code, t)}`).join(" · ");
+    } catch (err) {
+      said = err.message;
+    }
+    await refresh();
+    if (state.picker !== pk) return;
+    if (!data.multi) {
+      closePicker();
+      if (said) say(said);
+      return;
+    }
+    pk.said = said;
+    renderPicker();
+  }
+  async function lookUp(name) {
+    const pk = state.picker;
+    const repos = [...new Set(pk.keys.map((k) => items.get(k)?.repo).filter(Boolean))];
+    pk.looking = true;
+    renderPicker();
+    try {
+      const found = (await Promise.all(repos.map((r) => api.assignable(id, r, name)))).flatMap((x) => x.users.map((u) => u.login));
+      pk.extra = [...new Set([...pk.extra, ...found])];
+      pk.said = found.length ? null : t("GitHub has no one by that name who can be assigned there.");
+    } catch (err) {
+      pk.said = err.message;
+    }
+    pk.looking = false;
+    if (state.picker === pk) renderPicker();
+  }
+  pickerEl.addEventListener("input", (e) => {
+    if (!state.picker || !e.target.matches(".pf")) return;
+    state.picker.filter = e.target.value;
+    state.picker.cur = 0;
+    renderPicker();
+  });
+  pickerEl.addEventListener("keydown", (e) => {
+    const pk = state.picker;
+    if (!pk || e.isComposing) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      return void closePicker();
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      pk.cur += e.key === "ArrowDown" ? 1 : -1;
+      return void renderPicker();
+    }
+    if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      pickOption(pk.cur);
+    }
+  });
+  // A click on an option keeps the keys in the filter.
+  pickerEl.addEventListener("mousedown", (e) => {
+    if (e.target.closest(".po")) e.preventDefault();
+  });
+  pickerEl.addEventListener("click", (e) => {
+    const o = e.target.closest(".po");
+    if (o) pickOption(Number(o.dataset.i));
+  });
+  document.addEventListener("mousedown", (e) => {
+    if (state.picker && !pickerEl.contains(e.target)) closePicker();
+  });
+
   // -- keys --
 
   document.addEventListener("keydown", (e) => {
@@ -1952,6 +2392,14 @@ async function showProject(id) {
       // With Changes open and no text box taking the keys, the same keys apply the checked proposals; else they send the pending comments.
       if (appliesOnKeys({ inField: Boolean(e.target.closest?.("input, textarea, select, [contenteditable]")), changesOpen: changesShown(), waiting: waitingProps().length })) return void applyChecked();
       return void sendAll();
+    }
+    if (state.picker) {
+      // The picker takes the keys; a key outside it goes back to its filter.
+      if (!pickerEl.contains(e.target)) {
+        if (e.key === "Escape") closePicker();
+        else pickerEl.querySelector(".pf")?.focus();
+      }
+      return;
     }
     if (e.target.closest?.("input, textarea, select") || e.metaKey || e.ctrlKey || e.altKey) {
       if (e.key === "Escape" && e.target.matches?.("input")) e.target.blur();
@@ -1983,9 +2431,14 @@ async function showProject(id) {
       renderMain();
       return void renderChanges();
     }
+    // The person's marks: L labels, M a milestone, A assignees, E close or reopen; S a Project's Status, ⇧S another field.
+    if (MARK_KEY[k] && (!e.shiftKey || k === "s")) {
+      if (openPicker(MARK_KEY[k], k === "s" && !e.shiftKey ? statusField() : null)) e.preventDefault();
+      return;
+    }
     if (k === "j") move(1);
     else if (k === "k") move(-1);
-    else if ((k === "h" || k === "l") && state.view === "board") go(boardStep(k === "l" ? 1 : -1, 0));
+    else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && state.view === "board") go(boardStep(e.key === "ArrowRight" ? 1 : -1, 0));
     else if (k === "x" && state.sel) {
       toggle(state.sel);
       renderMain();
@@ -2040,6 +2493,7 @@ async function showProject(id) {
       const next = await api.project(id, p.rev);
       if (next.same) return;
       const before = items.get(state.detail?.key ?? "")?.updatedAt;
+      const marksBefore = JSON.stringify(p.marks ?? []);
       p = next;
       items = byKey();
       // What comes while Changes is open is new: not checked until the person checks it, also after Changes is closed and opened again.
@@ -2051,6 +2505,8 @@ async function showProject(id) {
       renderRail();
       renderMain();
       if (state.side !== "comments") renderSide();
+      else if (JSON.stringify(p.marks ?? []) !== marksBefore) renderComments();
+      if (state.picker) renderPicker();
       if (state.detail && items.get(state.detail.key)?.updatedAt !== before) loadDetail(state.detail.key, true);
     } catch (e) {
       if (e.code === "NotFound") gone(t("This project was closed."));
