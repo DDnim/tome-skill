@@ -218,6 +218,9 @@ async function showProject(id) {
     seen: "",
     active: null,
     draft: null, // the place of the comment being written, or null (the whole project)
+    moved: null, // the item the person chose since that comment was started
+    touched: false, // the person changed the checks or the chosen group since
+    kept: new Map(), // the words written and not sent, by the place they were written for
     editing: null,
     texts: {},
     undoSaid: {},
@@ -789,12 +792,14 @@ async function showProject(id) {
       const d = state.people?.data;
       const x = who === null ? d?.none : d?.people.find((y) => y.login === who);
       const same = state.group?.group.view === "people" && (state.group.group.who ?? null) === who;
+      state.touched = true;
       state.group = same || !x ? null : { group: { view: "people", who, filter: serverFilter() }, label: `${who ?? t("No one")} · ${t("{n} open", { n: x.open })}`, items: x.items };
       return void renderMain();
     }
     const grp = e.target.closest(".grp[data-group]");
     if (grp) {
       const g = nowGroups().find((x) => x.id === grp.dataset.group);
+      state.touched = true;
       state.group = state.group?.group.id === g.id ? null : { group: { view: "now", who: state.who, id: g.id }, label: NOW_LABEL[state.who][g.id](p), items: g.items };
       return void renderMain();
     }
@@ -803,6 +808,7 @@ async function showProject(id) {
       const value = JSON.parse(gh.dataset.gvalue);
       const g = listGroups(openItems().filter(passes).filter((i) => state.show === "all" || i.kind === state.show)).find((x) => (x.value ?? null) === value);
       const same = state.group?.group.view === "list" && state.group.group.value === value && state.group.group.by === state.groupBy;
+      state.touched = true;
       state.group = same || !g ? null : { group: { view: "list", by: state.groupBy === "none" ? null : state.groupBy, value, show: state.show, filter: serverFilter() }, label: `${g.label} · ${t("{n} open", { n: g.items.length })}`, items: g.items.map((i) => i.key) };
       return void renderMain();
     }
@@ -831,10 +837,12 @@ async function showProject(id) {
   });
 
   function toggle(key) {
+    state.touched = true;
     if (state.checked.has(key)) state.checked.delete(key);
     else state.checked.add(key);
   }
   function choose(key) {
+    state.moved = key;
     state.sel = key;
     renderMain();
     loadDetail(key);
@@ -1096,8 +1104,38 @@ async function showProject(id) {
     }
   }
 
+  const sameKeys = (a, b) => a.length === b.size && a.every((k) => b.has(k));
+  const placeOf = (d) => (!d ? "project" : d.group ? `group:${JSON.stringify(d.group)}` : `${d.part ? `part:${d.part.kind}:${d.part.name}:` : "items:"}${[...(d.items ?? [])].sort().join(" ")}`);
+  /** Points the comment being written at another place. Words written and not sent stay with the place they were written for, and come back with it. */
+  function pointAt(d) {
+    const from = placeOf(state.draft);
+    const to = placeOf(d);
+    if (from !== to) {
+      if ((state.texts.new ?? "").trim()) state.kept.set(from, state.texts.new);
+      else state.kept.delete(from);
+      state.texts.new = state.kept.get(to) ?? "";
+      state.kept.delete(to);
+    }
+    state.draft = d;
+    state.moved = null;
+    state.touched = false;
+  }
   /** Starts a comment on what is chosen: a part of an item, the checked items, a group, a finding, or the chosen item. */
   function startComment() {
+    // A comment that was started and not sent, and the person went on to an item it is not about: the checks or the
+    // group it was started from are let go (unless they changed them since), so this one is about what is chosen now.
+    const old = state.draft;
+    let letGo = false;
+    if (old && state.moved && !state.touched && !(old.items ?? []).includes(state.moved) && !state.part) {
+      if (!old.group && !old.part && state.checked.size && sameKeys(old.items ?? [], state.checked)) {
+        state.checked.clear();
+        letGo = true;
+      }
+      if (old.group && state.group && JSON.stringify(old.group) === JSON.stringify(state.group.group)) {
+        state.group = null;
+        letGo = true;
+      }
+    }
     let d = null;
     const f = state.finding !== null && state.side === "review" ? p.review?.[state.finding] : null;
     if (state.part && items.has(state.part.key)) d = { items: [state.part.key], part: { kind: state.part.kind, name: state.part.name } };
@@ -1105,13 +1143,14 @@ async function showProject(id) {
     else if (f && f.items.length) d = findingGroup(f);
     else if (state.group) d = { ...state.group };
     else if (items.has(state.open ?? state.sel)) d = { items: [state.open ?? state.sel] };
-    state.draft = d;
+    pointAt(d);
     state.part = null;
     state.side = "comments";
     state.sideOpen = true;
     state.railOpen = false;
     layout();
     renderTop();
+    if (letGo) renderMain();
     renderComments();
     side.querySelector('.composer[data-key="new"] textarea')?.focus();
   }
@@ -1220,7 +1259,7 @@ async function showProject(id) {
     if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
     if (e.target.closest(".pend")) return void submit(e.target.closest(".composer").dataset.key, "pend");
     if (e.target.closest(".drop")) {
-      state.draft = null;
+      pointAt(null);
       return void renderComments();
     }
     if (e.target.closest(".resolve")) return void act({ op: "resolve", id: thread });
