@@ -41,6 +41,9 @@ import { Changes, idOf, KINDS, mutate, repoIds, sendDirect, userId } from "./app
 import { change as ghChange, GhError, graphql, pace } from "./gh.mjs";
 import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, loadSnapshot, now, readJson, saveSnapshot, shortHash, shortRef, withLock } from "./store.mjs";
 import { FIELD_VALUES, fieldsOf } from "./sync.mjs";
+import { NO_UNDO, OWN, OWN_KINDS, OWN_WHY } from "./own.mjs";
+
+export { OWN_KINDS, OWN_WHY };
 
 /** What is said in the person's name: always a proposal. */
 export const PERSON = ["comment", "new-issue", "edit", "draft", "draft-edit", "draft-to-issue"];
@@ -81,8 +84,12 @@ export function retryAt(p, at = Date.now()) {
 }
 
 export class Proposals {
-  constructor(id) {
-    this.file = path.join(dataDir(id), "proposals.json");
+  constructor(id, name = "proposals.json") {
+    this.file = path.join(dataDir(id), name);
+  }
+  /** The field of a change in the log that names what it came from. */
+  get field() {
+    return "proposal";
   }
   /** The proposals; one left "sending" by a process that is gone (or that stopped renewing it) is unsure: its answer never came. One queued by a process that is gone waits again. */
   load() {
@@ -158,7 +165,7 @@ function refWord(snap, key) {
 }
 
 /** A change of the kinds DIRECT names, as proposed, in a few words. */
-function directWhat(snap, kind, op) {
+export function directWhat(snap, kind, op) {
   const signs = (add, remove, name = (x) => x) => [...list(add).map((x) => `+ ${name(x)}`), ...list(remove).map((x) => `− ${name(x)}`)].join(", ");
   const ref = (k) => refWord(snap, k);
   switch (kind) {
@@ -364,6 +371,8 @@ async function readDraft(itemId) {
 async function prepare(c, entry, x, ref) {
   const { snap } = c;
   const { kind, op } = x;
+  // What cannot be taken back: kept as a proposal like the rest, sent only by its own button.
+  if (OWN[kind]) return OWN[kind].prepare(c, entry, op);
   const pinned = (v, what) => {
     if (isRef(v)) return ref(v);
     const item = findItem(snap, String(v ?? ""));
@@ -643,13 +652,16 @@ function claimedBy(entry, p) {
     if (p.do === "comment" && ch.do === "comment" && ch.made.commentId) out.add(ch.made.commentId);
     if (p.do === "new-issue" && (ch.do === "new-issue" || ch.do === "draft-to-issue") && ch.made.id) out.add(ch.made.id);
     if (p.do === "draft" && ch.do === "draft" && ch.made.itemId) out.add(ch.made.itemId);
+    if (p.do === "review" && ch.do === "review" && ch.made.reviewId) out.add(ch.made.reviewId);
   }
   return out;
 }
-/** The change this proposal recorded already, if any (its process ended after recording it, before it was marked sent). */
-const recordOf = (entry, id) => new Changes(entry.id).load().list.find((ch) => ch.proposal === id && !ch.undoOf) ?? null;
+/** The change this proposal (or mark: `store.field`) recorded already, if any (its process ended after recording it, before it was marked sent). */
+const recordOf = (entry, store, id) => new Changes(entry.id).load().list.find((ch) => ch[store.field] === id && !ch.undoOf) ?? null;
+/** What sends a kind said in the person's name, or one that cannot be taken back; none for the changes that can be undone. */
+const saidOf = (kind) => SAID[kind] ?? OWN[kind] ?? null;
 /** Looks for what an unclear try of it may have made: made after that try, by the person, not another change's. */
-const lookFor = (c, entry, p, x) => SAID[p.do].look(c, p, x, { from: p.tried.unclear, claimed: claimedBy(entry, p) });
+const lookFor = (c, entry, p, x) => saidOf(p.do).look(c, p, x, { from: p.tried.unclear, claimed: claimedBy(entry, p), login: OWN[p.do] ? me(c) : undefined });
 /** Why a look did not tell: {by: "lost", code: "too-far" | "look-failed"}. */
 const lookProblem = (e) => ({ by: "lost", code: e?.look === "too-far" ? "too-far" : "look-failed" });
 const projectId = (c) => {
@@ -877,10 +889,12 @@ const SAID = {
 /** What was said, in the change log (by the person, from the page): Changes shows it, and Undo takes it back as far as GitHub lets it. */
 function recordSaid(entry, c, p, made, by) {
   const title = p.do === "new-issue" || p.do === "draft" ? p.content.title : p.target?.title ?? c.snap.items[p.content.item]?.title ?? null;
+  // What cannot be taken back: in the log with no Undo, and so marked.
+  if (OWN[p.do]) return new Changes(entry.id).add({ id: null, at: now(), by, for: p.for, item: p.content.item, title, do: p.do, proposal: p.id, what: OWN[p.do].what(c, p, made), made, undone: null, noUndo: NO_UNDO, noUndoCode: "own" });
   const item = made.key ?? p.content.item;
   const what = p.do === "comment" ? `comment on ${refWord(c.snap, p.content.item)}` : p.do === "new-issue" ? `new issue ${refWord(c.snap, made.key)}: "${p.content.title}"` : p.do === "edit" ? `edit ${refWord(c.snap, p.content.item)}: ${Object.keys(made.after).join(" and ")}` : p.do === "draft" ? `new draft: "${p.content.title}"` : p.do === "draft-edit" ? `edit the draft: ${Object.keys(made.after).join(" and ")}` : `the draft became ${refWord(c.snap, made.key)}`;
   const change = { id: null, at: now(), by, for: p.for, item, title, do: p.do, proposal: p.id, what: made.partial ? `${what} (${made.partial})` : what, made, undone: null };
-  if (p.do === "draft-to-issue") change.noUndo = "A draft that became an issue has no way back on GitHub: close the issue (or delete it there) if it should not be.";
+  if (p.do === "draft-to-issue") Object.assign(change, { noUndo: "A draft that became an issue has no way back on GitHub: close the issue (or delete it there) if it should not be.", noUndoCode: "draft-made-issue" });
   return new Changes(entry.id).add(change);
 }
 
@@ -898,10 +912,15 @@ const TOO_SOON = "GitHub may still be answering its last try: it is looked for, 
  * waits for first); `run()` sends them after any batch this process is
  * sending already, one at a time, a second apart. Nothing changes a queued
  * one: `replaces`, `withdraw` and × wait until it is sent.
+ *
+ * `store`: the proposals, or the person's marks (marks.mjs), sent the same
+ * way. What cannot be taken back (OWN) is never sent with the rest: only
+ * `own` sends it, one at a time, with what the person confirmed on its own
+ * button ({expectedHeadOid, method} of a merge).
  */
-export function startSend(entry, picks, { by = "page" } = {}) {
+export function startSend(entry, picks, { by = "page", store = new Proposals(entry.id), own = null } = {}) {
   if (!Array.isArray(picks) || !picks.length || picks.length > 100) throw new Fail("Invalid", "picks: [{id, rev}, …], at most 100");
-  const store = new Proposals(entry.id);
+  if (own && picks.length !== 1) throw new Fail("Invalid", "one that cannot be taken back goes alone");
   return store.change((v) => {
     const refused = [];
     let chosen = [];
@@ -911,6 +930,8 @@ export function startSend(entry, picks, { by = "page" } = {}) {
       if (!p) refused.push({ id, why: "there is no such proposal" });
       else if (p.queued || QUEUED.has(mark(store.file, id)) || p.state === "sending") refused.push({ id, why: "it is being sent already" });
       else if (!SENDABLE.includes(p.state)) refused.push({ id, why: `it is ${p.state}` });
+      else if (!own && OWN[p.do]) refused.push({ id, why: "it cannot be taken back: it is sent only with its own button", own: true });
+      else if (own && !OWN[p.do]) refused.push({ id, why: "it is sent with Apply, not with a button of its own" });
       else if (p.stale) refused.push({ id, why: "it was edited on GitHub after it was proposed: ask the agent to propose it again from the text it has now", stale: true });
       else if (typeof pick.rev !== "string" || pick.rev !== revOf(p)) refused.push({ id, why: CHANGED, changed: true });
       else if (retryAt(p)) refused.push({ id, why: TOO_SOON, wait: Math.ceil((Date.parse(retryAt(p)) - Date.now()) / 1000) });
@@ -943,7 +964,7 @@ export function startSend(entry, picks, { by = "page" } = {}) {
       p.queued = { at, pid: process.pid, rev: revOf(p) };
       QUEUED.add(mark(store.file, p.id));
     }
-    const queue = order.map((p) => ({ id: p.id, rev: p.queued.rev }));
+    const queue = order.map((p) => ({ id: p.id, rev: p.queued.rev, ...(own ? { own } : {}) }));
     return { started: queue.map((q) => q.id), refused, run: () => sendQueued(entry, store, queue, { by }) };
   });
 }
@@ -999,7 +1020,7 @@ const held = (e) => ({ by: "check", code: e.hold ?? "other" });
  * marked sending (on disk, in the same step that checks its rev once more,
  * and renewed while it is sent), and sent: sent, failed or unsure.
  */
-async function sendOne(c, entry, store, { id, rev }, { by }) {
+async function sendOne(c, entry, store, { id, rev, own: confirmed = null }, { by }) {
   let p = store.get(id);
   const set = (fields) => (p = store.update(id, { queued: null, ...fields }));
   if (!SENDABLE.includes(p.state)) {
@@ -1010,10 +1031,10 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
     set({ note: `not sent: ${CHANGED}`, problem: { by: "changed", code: "changed" } });
     return { skipped: "changed" };
   }
-  const own = recordOf(entry, id);
-  if (own) {
-    set({ state: "sent", sending: null, error: null, note: null, problem: null, sent: { at: now(), change: own.id, ...(own.made ? { made: own.made } : {}), found: true } });
-    return { change: own.id };
+  const kept = recordOf(entry, store, id);
+  if (kept) {
+    set({ state: "sent", sending: null, error: null, note: null, problem: null, sent: { at: now(), change: kept.id, ...(kept.made ? { made: kept.made } : {}), found: true } });
+    return { change: kept.id };
   }
   if (retryAt(p)) {
     set({ note: `not sent: ${TOO_SOON}`, problem: { by: "lost", code: "too-soon" } });
@@ -1028,14 +1049,16 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
   let x;
   try {
     x = resolved(c, store, p.content);
+    if (confirmed) x.own = confirmed;
   } catch (e) {
     if (!(e instanceof Fail)) throw e;
     set({ note: `not sent: ${e.message}`, problem: { by: "wait", code: "waits" } });
     return { skipped: "waits" };
   }
-  const said = SAID[p.do];
+  const said = saidOf(p.do);
   const sent = (made, extra = {}) => {
     const change = recordSaid(entry, c, p, made, by);
+    OWN[p.do]?.patch(c.snap, made);
     set({ state: "sent", sending: null, error: null, note: null, problem: null, sent: { at: now(), change: change.id, made, ...extra } });
     return { change: change.id };
   };
@@ -1092,7 +1115,7 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
     if (!said) {
       const item = c.snap.items[x.item] ?? findItem(c.snap, x.item);
       if (!item) throw new Fail("Invalid", `${x.item} is not an item of this project any more`, { hold: "gone" });
-      const got = await sendDirect(c, entry, item, p.do, x.op, { by, for: p.for, proposal: p.id });
+      const got = await sendDirect(c, entry, item, p.do, x.op, { by, for: p.for, [store.field]: p.id });
       if (got.unchanged) {
         set({ state: "sent", sending: null, sent: { at: now(), change: null, unchanged: got.what } });
         return {};
@@ -1116,7 +1139,7 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
         set({ note: err.look ? `not looked for far enough: ${err.message}` : `it could not be looked for on GitHub (${err.message})`, problem: lookProblem(err) });
         return { unsure: true };
       }
-      set({ note: "Not found on GitHub when looked for, so far: it is looked for again before it is sent again.", problem: { by: "lost", code: "not-found" } });
+      set({ note: OWN[p.do] ? "Not found on GitHub when looked for, so far: nothing sends it again by itself; its button looks once more first." : "Not found on GitHub when looked for, so far: it is looked for again before it is sent again.", problem: { by: "lost", code: "not-found" } });
       return { unsure: true };
     }
     if (e instanceof GhError) {
@@ -1134,6 +1157,50 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
     clearInterval(beat);
     ACTIVE.delete(mark(store.file, id));
   }
+}
+
+/** What the page shows of the facts (not GitHub's ids). */
+const factsShown = ({ id, refId, repoId, ...f }) => f;
+
+/**
+ * The facts of one that cannot be taken back, read fresh from GitHub when
+ * the person opens its button: {proposal, rev, state, facts}. Nothing is
+ * written, and nothing is sent: its second button does that (startSend
+ * with `own`).
+ */
+export async function ownFacts(entry, id) {
+  const p = new Proposals(entry.id).get(id);
+  if (!OWN[p.do]) throw new Fail("Invalid", `${id} is sent with Apply, not with a button of its own`);
+  const c = { snap: loadSnapshot(entry.id), repoIds: new Map(), users: new Map() };
+  const facts = await OWN[p.do].facts(c, { ...p.content });
+  return { proposal: p.id, rev: revOf(p), state: p.state, facts: factsShown(facts) };
+}
+
+/**
+ * The person's "Merge…" on a pull request's page: a proposal of their own to
+ * merge it (or the one that waits already), which its button sends as any.
+ */
+export async function ownProposal(entry, snap, op) {
+  if (op?.do !== "merge") throw new Fail("Invalid", "only a merge starts from an item's page");
+  const item = findItem(snap, String(op.item ?? ""));
+  if (!item || item.kind !== "pr") throw new Fail("Invalid", "not a pull request of this project");
+  const store = new Proposals(entry.id);
+  const open = (p) => p.do === "merge" && p.content?.item === item.key && (SENDABLE.includes(p.state) || p.state === "sending");
+  const had = store.load().list.find(open);
+  if (had) return shown(had);
+  const c = { snap, repoIds: new Map(), users: new Map() };
+  const got = await OWN.merge.prepare(c, entry, { item: item.key });
+  return shown(
+    store.change((v) => {
+      const again = v.list.find(open);
+      if (again) return again;
+      const p = { id: `p${v.next}`, at: now(), by: "page", batch: null, for: "page", said: null, do: "merge", content: got.content, needs: [], what: got.what, target: got.target, public: false, mentions: [], why: null, reason: { code: "own" }, state: "waiting" };
+      v.next += 1;
+      v.list.push(p);
+      p.rev = revOf(p);
+      return p;
+    }),
+  );
 }
 
 /** The person's ×: they do not want it. */
@@ -1210,58 +1277,61 @@ export async function undoSaid(entry, snap, change, { by = "agent" } = {}) {
   const c = { snap, repoIds: new Map(), users: new Map() };
   const m = change.made ?? {};
   const id = change.id;
-  const no = (why) => ({ refused: why, change: id });
+  const no = (why, code) => ({ refused: why, code, change: id });
   let words;
   let also = [];
-  if (change.undoOf) return no(`${id} is itself the undo of ${change.undoOf}: an undo is not undone`);
-  if (change.undone) return no(`${id} was put back already (${change.undone.by})`);
-  if (change.noUndo) return no(change.noUndo);
+  let notes = [];
+  if (change.undoOf) return no(`${id} is itself the undo of ${change.undoOf}: an undo is not undone`, "undo-of-undo");
+  if (change.undone) return no(`${id} was put back already (${change.undone.by})`, "undone");
+  if (change.noUndo) return no(change.noUndo, change.noUndoCode ?? "no-undo");
   if (change.do === "comment") {
     const d = await graphql(COMMENT_NOW, { id: m.commentId }).catch((e) => {
       if (e instanceof GhError && e.kind === "notfound") return { node: null };
       throw e;
     });
-    if (!d.node) return no(`the comment on ${refWord(snap, m.subject)} is gone already`);
-    if (!sameText(d.node.body, m.body)) return no(`the comment on ${refWord(snap, m.subject)} was edited since: left as it is`);
+    if (!d.node) return no(`the comment on ${refWord(snap, m.subject)} is gone already`, "gone");
+    if (!sameText(d.node.body, m.body)) return no(`the comment on ${refWord(snap, m.subject)} was edited since: left as it is`, "edited");
     await ghChange("mutation DeleteComment($input: DeleteIssueCommentInput!) { deleteIssueComment(input: $input) { clientMutationId } }", { input: { id: m.commentId } });
     words = "the comment deleted";
   } else if (change.do === "new-issue") {
     const cur = await readText(m.key);
-    if (!cur) return no(`${refWord(snap, m.key)} is not on GitHub any more`);
-    if (cur.state !== "OPEN") return no(`${refWord(snap, m.key)} is closed already: left as it is`);
-    if (!sameText(cur.title, m.title) || !sameText(cur.body, m.body)) return no(`${refWord(snap, m.key)} was edited since: left as it is`);
+    if (!cur) return no(`${refWord(snap, m.key)} is not on GitHub any more`, "gone");
+    if (cur.state !== "OPEN") return no(`${refWord(snap, m.key)} is closed already: left as it is`, "closed");
+    if (!sameText(cur.title, m.title) || !sameText(cur.body, m.body)) return no(`${refWord(snap, m.key)} was edited since: left as it is`, "edited");
     await mutate("closeIssue", { issueId: m.id, stateReason: "NOT_PLANNED" });
     words = `${refWord(snap, m.key)} closed as not planned`;
     also = ["An issue cannot be taken away once it is made: it is closed as not planned, and stays on GitHub."];
+    notes = [{ code: "issue-stays" }];
     if (snap.items[m.key]) Object.assign(snap.items[m.key], { state: "closed", reason: "not_planned", closedAt: now() });
   } else if (change.do === "edit" || change.do === "draft-edit") {
     const cur = change.do === "edit" ? await readText(change.item) : await readDraft(change.item.slice("draft:".length));
-    if (!cur || cur.issue) return no(`${change.do === "edit" ? refWord(snap, change.item) : "the draft"} is not there any more`);
-    if (Object.entries(m.after).some(([k, v]) => !sameText(cur[k], v))) return no(`${change.do === "edit" ? refWord(snap, change.item) : "the draft"} was edited since: left as it is`);
+    if (!cur || cur.issue) return no(`${change.do === "edit" ? refWord(snap, change.item) : "the draft"} is not there any more`, "gone");
+    if (Object.entries(m.after).some(([k, v]) => !sameText(cur[k], v))) return no(`${change.do === "edit" ? refWord(snap, change.item) : "the draft"} was edited since: left as it is`, "edited");
     if (change.do === "edit" && m.kind === "pr") await ghChange("mutation UpdatePullRequestText($input: UpdatePullRequestInput!) { updatePullRequest(input: $input) { pullRequest { id } } }", { input: { pullRequestId: m.id, ...m.before } });
     else if (change.do === "edit") await ghChange("mutation UpdateIssueText($input: UpdateIssueInput!) { updateIssue(input: $input) { issue { id } } }", { input: { id: m.id, ...m.before } });
     else await ghChange("mutation UpdateDraft($input: UpdateProjectV2DraftIssueInput!) { updateProjectV2DraftIssue(input: $input) { draftIssue { id } } }", { input: { draftIssueId: m.draftId, ...m.before } });
     words = `${Object.keys(m.before).join(" and ")} set back`;
     also = ["GitHub keeps the edit history: the words sent stay readable there."];
+    notes = [{ code: "edit-history" }];
     if (change.do === "edit" && snap.items[change.item] && m.before.title !== undefined) snap.items[change.item].title = m.before.title;
   } else if (change.do === "draft") {
     // Deleting a draft cannot be taken back: only one nobody changed since, its words, assignees and fields.
     const cur = await draftNow(m.itemId);
-    if (!cur) return no("the draft is gone already");
-    if (cur.issue) return no(`the draft became ${refWord(snap, cur.issue.key)}: left as it is`);
-    if (!sameText(cur.title, m.title) || !sameText(cur.body, m.body)) return no("the draft was edited since: left as it is");
+    if (!cur) return no("the draft is gone already", "gone");
+    if (cur.issue) return no(`the draft became ${refWord(snap, cur.issue.key)}: left as it is`, "draft-made-issue");
+    if (!sameText(cur.title, m.title) || !sameText(cur.body, m.body)) return no("the draft was edited since: left as it is", "edited");
     const sentTo = [...(m.assignees ?? [])].sort();
-    if (JSON.stringify(cur.assignees) !== JSON.stringify(sentTo)) return no("someone changed the draft's assignees since: deleting it would lose that, so it is left as it is");
+    if (JSON.stringify(cur.assignees) !== JSON.stringify(sentTo)) return no("someone changed the draft's assignees since: deleting it would lose that, so it is left as it is", "draft-touched");
     const status = snap.project?.status;
     const seen = change.seen?.fields;
     const touched = Object.entries(cur.fields).filter(([k, v]) => (seen ? seen[k] !== v : k !== status)).map(([k]) => k);
     if (seen) for (const k of Object.keys(seen)) if (!(k in cur.fields) && !touched.includes(k)) touched.push(k);
-    if (touched.length) return no(`someone set the draft's ${touched.join(", ")} since: deleting it would lose that, so it is left as it is`);
+    if (touched.length) return no(`someone set the draft's ${touched.join(", ")} since: deleting it would lose that, so it is left as it is`, "draft-touched");
     await mutate("deleteProjectV2Item", { projectId: projectId(c), itemId: m.itemId });
     words = "the draft deleted";
     delete snap.items[`draft:${m.itemId}`];
-  } else return no(`${id} has no way back`);
-  const back = { id: null, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, what: `undo ${id}: ${words}`, undone: null, undoOf: id, ...(also.length ? { also } : {}) };
+  } else return no(`${id} has no way back`, "no-undo");
+  const back = { id: null, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, what: `undo ${id}: ${words}`, undone: null, undoOf: id, ...(also.length ? { also, notes } : {}) };
   new Changes(entry.id).change((v) => {
     back.id = `c${v.next}`;
     v.next += 1;
@@ -1270,7 +1340,7 @@ export async function undoSaid(entry, snap, change, { by = "agent" } = {}) {
     first.undone = { at: back.at, by: back.id };
   });
   saveSnapshot(entry.id, snap);
-  return { undone: id, change: back.id, what: back.what, ...(also.length ? { also } : {}) };
+  return { undone: id, change: back.id, what: back.what, ...(also.length ? { also, notes } : {}) };
 }
 
 // ---- for the page and the command ----
@@ -1291,6 +1361,7 @@ const shown = (p) => ({
   public: p.public === true,
   mentions: p.mentions ?? [],
   rev: revOf(p),
+  ...(OWN[p.do] ? { own: true } : {}),
   ...(retryAt(p) ? { retryAt: retryAt(p) } : {}),
   ...(p.reason ? { reason: p.reason } : {}),
   ...(p.revised ? { revised: p.revised } : {}),

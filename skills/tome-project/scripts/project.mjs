@@ -12,7 +12,9 @@
 // the rest that may be made (what is said in the person's name, and changes
 // nobody pointed at) as proposals that wait on the page, and refuses what
 // cannot be taken back (see apply.mjs, proposals.mjs). The page writes only
-// what the person clicks: an Undo, and the proposals they check and Apply.
+// what the person clicks: an Undo, the proposals they check and Apply, the
+// marks they make with a key and send (marks.mjs), and, on this computer
+// only, what cannot be taken back, each with its own button (own.mjs).
 //
 // No dependencies: Node 20+ and a logged-in gh. Its own notes are in
 // `~/.tome-project` (see store.mjs); it writes nothing in a repo and keeps no
@@ -24,7 +26,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { apply, Changes, noteWorkflows, undo } from "./apply.mjs";
 import { byQueue, Comments, describeThread, threadState } from "./comments.mjs";
-import { leave, newIssues, noteMade, Proposals, proposalsList, proposalsView, startSend } from "./proposals.mjs";
+import { assignable, dropMark, marksForAgent, marksView, moveThese, sendMarks, setMarks } from "./marks.mjs";
+import { leave, newIssues, noteMade, ownFacts, ownProposal, Proposals, proposalsList, proposalsView, startSend } from "./proposals.mjs";
 import { GhError, repoOf, SCOPE_FIX, SCOPE_TEXT } from "./gh.mjs";
 import { PageServer, refuse } from "./page-server.mjs";
 import { detail } from "./show.mjs";
@@ -40,6 +43,15 @@ const SCOPE_RETRY_MS = 10 * 60 * 1000;
 const DETAIL_MS = 60 * 1000;
 const MAX_BODY = 256 * 1024;
 const WRITE_HEADER = "x-tome-project";
+/** Set by the server on each request's headers: whether it came from this computer (its socket's address, never a header). */
+export const HERE = Symbol("from this computer");
+const LOOPBACK = /^(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|::1|::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/;
+/** Tags each request the server gets, before it is answered, with where it came from: a shared page's (Tailscale) is not this computer's. */
+export function markHere(server) {
+  server.prependListener("request", (req) => Object.defineProperty(req.headers, HERE, { value: LOOPBACK.test(req.socket?.remoteAddress ?? ""), enumerable: false }));
+}
+/** From this computer, to its own name: what cannot be taken back is sent only so. */
+const fromHere = (req) => req.headers[HERE] === true && /^(127\.0\.0\.1|localhost):\d{1,5}$/.test(req.headers.host ?? "");
 /** A Project's own workflows act a few seconds after a change (a closed issue's card goes to Done): read again after that. */
 const settleMs = () => Number(process.env.TOME_PROJECT_SETTLE_MS ?? 5000);
 /** When another sync of the Project runs at that moment (the page's own): how long to wait for it to end, to read again after it. */
@@ -147,6 +159,8 @@ export function summary(entry, at = Date.now()) {
     changes,
     // What the agent proposed: those that wait for the person (Changes, dashed on the rows) and those that ended lately.
     proposals: proposalsView(entry),
+    // The person's own marks, not sent yet: dashed on the rows, and in Comments' "Not sent yet".
+    marks: marksView(entry, snap),
   };
 }
 
@@ -293,7 +307,14 @@ export async function handle(ctx, req) {
       if (r.undone && entry.kind === "project") settleLater(ctx, entry, [r.change]);
       return json(200, r);
     }
-    if (req.path.startsWith("/api/proposals/")) {
+    if (route === "GET /api/assignable") {
+      // A name not among the people seen: who GitHub lets be assigned in that repo.
+      if (!entry) return bad("id");
+      const repo = req.query.get("repo") ?? "";
+      if (!loadSnapshot(entry.id).repos?.[repo]) return bad("repo");
+      return json(200, { users: await assignable(repo, (req.query.get("q") ?? "").slice(0, 40)) });
+    }
+    if (req.path.startsWith("/api/proposals/") || req.path.startsWith("/api/marks/")) {
       // Writes to GitHub in the person's name: only a POST of a JSON object, from the page itself. Beyond the
       // shell's checks (Host, an Origin if given, Sec-Fetch-Site if given, the write header): a browser's fetch
       // always says both, so both must be there and be this page's. No command or agent has a call here.
@@ -313,6 +334,34 @@ export async function handle(ctx, req) {
         if (typeof b.proposal !== "string") return bad("proposal");
         const p = leave(entry, b.proposal);
         return json(200, { left: p.id });
+      }
+      // The person's marks: made and taken back with keys, sent when they say (as proposals are sent).
+      if (route === "POST /api/marks/set") return json(200, setMarks(entry, loadSnapshot(entry.id), b));
+      if (route === "POST /api/marks/drop") {
+        if (typeof b.mark !== "string") return bad("mark");
+        return json(200, dropMark(entry, b.mark));
+      }
+      if (route === "POST /api/marks/send" || route === "POST /api/marks/move") {
+        // {picks: [{id, rev}]} the marks as the person saw them; or Review's {moves: [{item, from, to}]}.
+        const r = route === "POST /api/marks/send" ? sendMarks(entry, b.picks) : moveThese(entry, loadSnapshot(entry.id), b.moves);
+        if (r.started.length) sendLater(ctx, entry, r.run);
+        return json(200, { started: r.started, refused: r.refused });
+      }
+      // What cannot be taken back: only on this computer, never from a page shared over Tailscale.
+      if (["POST /api/proposals/facts", "POST /api/proposals/confirm", "POST /api/proposals/own"].includes(route) && !fromHere(req)) return text(403, "only on this computer: what cannot be taken back is not sent from a shared page");
+      if (route === "POST /api/proposals/facts") {
+        // Its button opened: the facts as GitHub has them now. Nothing is sent.
+        if (typeof b.proposal !== "string") return bad("proposal");
+        return json(200, await ownFacts(entry, b.proposal));
+      }
+      if (route === "POST /api/proposals/own") return json(200, { proposal: await ownProposal(entry, loadSnapshot(entry.id), b) });
+      if (route === "POST /api/proposals/confirm") {
+        // The second click: {proposal, rev, expectedHeadOid?, method?}, what the person read. Sent alone, by this process.
+        if (typeof b.proposal !== "string") return bad("proposal");
+        const own = { ...(typeof b.expectedHeadOid === "string" ? { expectedHeadOid: b.expectedHeadOid } : {}), ...(typeof b.method === "string" ? { method: b.method.toLowerCase() } : {}) };
+        const r = startSend(entry, [{ id: b.proposal, rev: b.rev }], { by: "page", own });
+        if (r.started.length) sendLater(ctx, entry, r.run);
+        return json(200, { started: r.started, refused: r.refused });
       }
       return text(404, "no such call");
     }
@@ -415,6 +464,8 @@ export function serve(firstPort = DEFAULT_PORT) {
     ctx,
     setup: () => {
       ctx.projects ??= new Projects();
+      // Before any request is answered: where it came from, for what only this computer may send.
+      markHere(shell.servers[0]);
       setInterval(() => tick(ctx), TICK_MS).unref?.();
       return {};
     },
@@ -461,7 +512,8 @@ project.mjs review [P]                the project's troubles: {findings, by, lis
 project.mjs apply [P] FILE|-          a batch of changes: {"for": "<comment id>" | "comment <n>" | "chat", "ops": [...]}; sends the ones
                                       that can be undone on what the person pointed at, keeps the rest that may be made
                                       as proposals (waiting) that the person sends from the page, refuses what cannot be taken back
-project.mjs proposals [P]             what waits for the person on the page (--all: every one, sent, left and withdrawn too)
+project.mjs proposals [P]             what waits for the person on the page (--all: every one, sent, left and withdrawn too);
+                                      what cannot be taken back (own: true) waits for its own button there, on this computer
 project.mjs changes [P]               what apply and the page sent, and undo put back (--all: every one)
 project.mjs undo [P] ID               put a change back (not when the item changed since)
 project.mjs status [P]                no P: whether the page runs, its port and address, the opened projects;
@@ -472,7 +524,8 @@ project.mjs stop                      end the page's process
 project.mjs share                     let devices on your tailnet (Tailscale) open the page, by a link that holds a key; --off ends it
 project.mjs serve                     run the page here, in the foreground
 
-project.mjs comments [P]                the open comments (of that project; none: of every one); --all: resolved too
+project.mjs comments [P]                the open comments (of that project; none: of every one); --all: resolved too; and the
+                                        person's marks not sent yet (marks: true): their drafts, which the page sends, not you
 project.mjs comments [P] --wait         wait until the person sends comments; prints them (the first, and also: the rest) and ends
 project.mjs comment-reply ID TEXT       reply (TEXT "-": stdin); --resolve also closes it
 project.mjs comment-resolve ID          close a comment; --reopen opens it again
@@ -763,6 +816,8 @@ async function main(argv) {
         for (const data of e ? [comments.load(e)] : comments.all()) {
           for (const t of data.threads.slice().sort(byQueue)) if (flags.has("all") || !t.resolved) out.push(described(projects, data, t));
         }
+        // The person's marks not sent yet, as their drafts are: shown, never for the agent to send or apply.
+        for (const x of e ? [e] : projects.entries()) for (const m of marksForAgent(x)) out.push({ ...m, project: { id: x.id, title: titleOf(x) } });
         return print(out);
       }
       const again = `node ${JSON.stringify(ME)} comments${e ? " " + JSON.stringify(e.id) : ""} --wait${port !== DEFAULT_PORT ? ` --port ${port}` : ""}`;

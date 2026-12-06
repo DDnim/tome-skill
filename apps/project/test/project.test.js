@@ -377,7 +377,7 @@ test("undo leaves an item that changed since it was sent, and says what it is no
   assert.equal(issueOf(gh.get(), 71).milestone, "v1.0");
 });
 
-test("apply proposes what is said in the person's name, refuses what cannot be taken back, and sends none of them", async () => {
+test("apply proposes what is said in the person's name, refuses what is not a change made from here or not for that item, and sends none of them", async () => {
   setup();
   const { entry, snap } = await openRepos();
   const since = recorder();
@@ -392,8 +392,12 @@ test("apply proposes what is said in the person's name, refuses what cannot be t
   assert.deepEqual(r.waiting.map((w) => [w.op, w.proposal, w.do]), [[0, "p1", "comment"], [1, "p2", "new-issue"], [2, "p3", "edit"]]);
   assert.equal(r.refused.length, kinds.length);
   for (const x of r.refused) assert.ok(x.why.length > 10, x.why);
-  assert.match(r.refused.find((x) => x.do === "review").why, /in the person's name/);
-  assert.match(r.refused.find((x) => x.do === "merge").why, /cannot be taken back/);
+  // What cannot be taken back is proposed (see proposals-own), but not on an issue, nor without what it needs.
+  assert.match(r.refused.find((x) => x.do === "review").why, /review is for a pull request/);
+  assert.match(r.refused.find((x) => x.do === "merge").why, /merge is for a pull request/);
+  assert.match(r.refused.find((x) => x.do === "transfer").why, /transfer: give to/);
+  assert.match(r.refused.find((x) => x.do === "delete").why, /use "delete-issue"/);
+  assert.match(r.refused.find((x) => x.do === "status-update").why, /in the person's name/);
   assert.match(r.refused.find((x) => x.do === "title").why, /"edit" with "title"/);
   assert.match(r.refused.find((x) => x.do === "sub-issue").why, /"new-issue" with "parent"/);
   assert.match(r.refused.find((x) => x.do === "rename-repo").why, /not a change made from here/);

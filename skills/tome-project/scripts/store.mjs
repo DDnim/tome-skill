@@ -180,11 +180,11 @@ export function saveSnapshot(id, snap) {
   atomicWrite(snapshotFile(id), JSON.stringify(snap));
 }
 
-/** When the snapshot, the change log or the proposals last changed: what the page asks with, to hear "nothing new". */
+/** When the snapshot, the change log, the proposals or the person's marks last changed: what the page asks with, to hear "nothing new". */
 export function revOf(id) {
   const m = (f) => Math.floor(fs.statSync(path.join(dataDir(id), f), { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36);
   const size = (f) => (fs.statSync(path.join(dataDir(id), f), { throwIfNoEntry: false })?.size ?? 0).toString(36);
-  return `${m("snapshot.json")}.${m("changes.json")}.${m("proposals.json")}${size("proposals.json")}.${fs.existsSync(path.join(dataDir(id), "sync.lock")) ? 1 : 0}`;
+  return `${m("snapshot.json")}.${m("changes.json")}.${m("proposals.json")}${size("proposals.json")}.${m("marks.json")}${size("marks.json")}.${fs.existsSync(path.join(dataDir(id), "sync.lock")) ? 1 : 0}`;
 }
 
 // ---- one sync at a time ----

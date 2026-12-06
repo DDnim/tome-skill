@@ -167,7 +167,7 @@ test("a proposal is refused when it is kept if GitHub would not take it, and a b
       { do: "draft", title: "x" },
       { do: "comment", item: "web#41", body: "Still seen?" },
       { do: "new-issue", repo: "web", title: "x", body: "y" },
-      { do: "merge", item: "#67" },
+      { do: "merge", item: "#63" },
     ],
   });
   const why = r.refused.map((x) => x.why);
@@ -183,7 +183,7 @@ test("a proposal is refused when it is kept if GitHub would not take it, and a b
   assert.match(why[8], /repos, not a GitHub Project/);
   assert.match(why[9], /octo-org\/web is archived/);
   assert.match(why[10], /octo-org\/web is archived/);
-  assert.match(why[11], /cannot be taken back/);
+  assert.match(why[11], /is merged: only an open pull request merges/);
   assert.equal(r.waiting, undefined);
   assert.deepEqual(new Proposals(entry.id).load().list, []);
   assert.equal(PERSON_MAX, 30);

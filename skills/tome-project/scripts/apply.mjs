@@ -10,9 +10,12 @@
 //   changes on items nobody pointed at, or more than CHAT_MAX from the chat,
 //   or that wait for something proposed. Nothing is sent: the page shows
 //   them dashed, and the person sends the ones they check from there.
+// - What cannot be taken back (merging a pull request, deleting its branch,
+//   moving or deleting an issue, a review: own.mjs): proposed too, and never
+//   sent with the rest. Only its own button on the page sends it, on this
+//   computer, after the person read its facts fresh from GitHub.
 //
-// What cannot be taken back (merging, deleting, moving) is refused with
-// why: the line is held here, in the script, not left to the agent.
+// The line is held here, in the script, not left to the agent.
 //
 // Before each change it reads the item again from GitHub and keeps the old
 // value beside the new in the change log (`changes.json`); `undo` puts one
@@ -20,23 +23,18 @@
 
 import path from "node:path";
 import { change as ghChange, graphql, GhError } from "./gh.mjs";
-import { propose, PERSON, PERSON_MAX, Proposals, refsIn, undoSaid } from "./proposals.mjs";
+import { OWN_KINDS, OWN_WHY, propose, PERSON, PERSON_MAX, Proposals, refsIn, undoSaid } from "./proposals.mjs";
 import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, saveSnapshot, shortRef, withLock } from "./store.mjs";
 import { VALUE_TYPES } from "./sync.mjs";
 
 export const CHAT_MAX = 5;
 export const MAX_OPS = 50;
 export const DIRECT = ["label", "assignee", "milestone", "type", "parent", "blocked-by", "close", "reopen", "field", "add-to-project", "archive", "unarchive"];
-export { PERSON, PERSON_MAX };
+export { OWN_KINDS, PERSON, PERSON_MAX };
 
-const LATER_WHY = "not sent: in this version only changes that can be undone go out from here. Tell the person what you would send; they send it themselves on GitHub.";
+const LATER_WHY = "not sent: it is not a change made from here. Tell the person what you would send; they send it themselves on GitHub.";
 const NOT_YET = {
-  review: "A pull request review is said in the person's name",
   "status-update": "A Project's status update is said in the person's name",
-  merge: "A merge cannot be taken back",
-  "delete-branch": "A deleted branch cannot be taken back",
-  transfer: "Moving an issue to another repo cannot be taken back",
-  delete: "A deleted issue cannot be taken back",
   lock: "Locking a conversation is not a change of this kind",
 };
 /** Words for a change that has another name here. */
@@ -45,6 +43,7 @@ const OTHER_NAME = {
   title: '"edit" with "title"',
   body: '"edit" with "body"',
   "convert-draft": '"draft-to-issue"',
+  delete: '"delete-issue"',
 };
 
 // ---- reading an item as it is now ----
@@ -167,7 +166,7 @@ export async function repoIds(c, repo) {
 export async function userId(c, login) {
   if (!c.users.has(login)) {
     const d = await graphql(USER_ID, { login });
-    if (!d.user) throw new Fail("Invalid", `no GitHub user ${login}`);
+    if (!d.user) throw new Fail("Invalid", `no GitHub user ${login}`, { hold: "missing" });
     c.users.set(login, d.user.id);
   }
   return c.users.get(login);
@@ -226,7 +225,7 @@ export const KINDS = {
       if (!add.length && !remove.length) throw new Fail("Invalid", "label: give add or remove");
       const ids = await repoIds(c, item.repo);
       const real = (x) => ids.labels.find((l) => ci(l.name, x))?.name;
-      for (const x of add) if (!real(x)) throw new Fail("Invalid", `no label ${x} in ${item.repo} (making a label is not a change made from here)`);
+      for (const x of add) if (!real(x)) throw new Fail("Invalid", `no label ${x} in ${item.repo} (making a label is not a change made from here)`, { hold: "missing" });
       return { do: "label", add: add.map(real), remove: remove.map((x) => real(x) ?? x) };
     },
     names: (op) => [...op.add, ...op.remove],
@@ -267,7 +266,7 @@ export const KINDS = {
       if (op.to === null || op.to === "" || op.to === "none") return { do: "milestone", to: null };
       const ids = await repoIds(c, item.repo);
       const m = ids.milestones.find((x) => ci(x.title, op.to) || String(x.number) === String(op.to));
-      if (!m) throw new Fail("Invalid", `no milestone ${op.to} in ${item.repo}`);
+      if (!m) throw new Fail("Invalid", `no milestone ${op.to} in ${item.repo}`, { hold: "missing" });
       return { do: "milestone", to: m.title };
     },
     value: (n) => n.milestone?.title ?? null,
@@ -287,7 +286,7 @@ export const KINDS = {
       if (!("to" in op)) throw new Fail("Invalid", "type: give to (a type's name, or null)");
       if (op.to === null || op.to === "" || op.to === "none") return { do: "type", to: null };
       const t = (await repoIds(c, item.repo)).types.find((x) => ci(x.name, op.to));
-      if (!t) throw new Fail("Invalid", `no issue type ${op.to} in ${item.repo}`);
+      if (!t) throw new Fail("Invalid", `no issue type ${op.to} in ${item.repo}`, { hold: "missing" });
       return { do: "type", to: t.name };
     },
     value: (n) => n.type?.name ?? null,
@@ -535,30 +534,31 @@ export function noteWorkflows(entry, snap, ids) {
 /**
  * After an undo: the step a Project's workflow took after the change (its
  * `workflow`), put back while the other half is still what the workflow
- * made it. {also: what it did, in words; after: the half as it is left}.
+ * made it. {also: what it did, in words; notes: the same as codes, for the
+ * page to say in its own words; after: the half as it is left}.
  */
 async function putWorkflowBack(c, item, change) {
   const w = change.workflow;
-  if (!w || !HALVES.includes(w.half) || item.kind === "draft") return { also: [] };
+  if (!w || !HALVES.includes(w.half) || item.kind === "draft") return { also: [], notes: [] };
   const words = w.half === "status" ? `${w.field} ${w.to ?? "none"} → ${w.from ?? "none"}` : w.from === "open" ? "reopened" : "closed";
   try {
     const n = await readNow(c, item);
     if (w.half === "status") {
       const f = c.snap.project?.fields.find((x) => x.name === w.field);
       const cur = n.projectItem?.values?.[w.field]?.value ?? null;
-      if (!f || !n.projectItem || cur !== w.to) return { also: [] };
-      if (w.from !== null && f.type === "single" && !f.options.some((o) => o.name === w.from)) return { also: [] };
+      if (!f || !n.projectItem || cur !== w.to) return { also: [], notes: [] };
+      if (w.from !== null && f.type === "single" && !f.options.some((o) => o.name === w.from)) return { also: [], notes: [] };
       await KINDS.field.send(c, n, cur, w.from, item, { field: w.field });
       if (c.snap.items[item.key]) KINDS.field.patch(c.snap.items[item.key], w.from, { field: w.field });
-      return { also: [`${words}, as it was (the Project had moved it)`], after: { half: "status", value: w.from } };
+      return { also: [`${words}, as it was (the Project had moved it)`], notes: [{ code: "workflow-status", field: w.field, from: w.to ?? null, to: w.from ?? null }], after: { half: "status", value: w.from } };
     }
-    if (n.state !== w.to || !["open", "closed"].includes(w.from) || w.from === w.to || n.state === "merged") return { also: [] };
+    if (n.state !== w.to || !["open", "closed"].includes(w.from) || w.from === w.to || n.state === "merged") return { also: [], notes: [] };
     await toState(c, n, { state: w.from });
     if (c.snap.items[item.key]) Object.assign(c.snap.items[item.key], { state: w.from, reason: null, closedAt: w.from === "open" ? null : now() });
-    return { also: [`${words}, as it was (the Project had ${w.from === "open" ? "closed" : "reopened"} it)`], after: { half: "state", value: w.from } };
+    return { also: [`${words}, as it was (the Project had ${w.from === "open" ? "closed" : "reopened"} it)`], notes: [{ code: "workflow-state", to: w.from }], after: { half: "state", value: w.from } };
   } catch (e) {
     if (!(e instanceof GhError || e instanceof Fail)) throw e;
-    return { also: [`${words} not put back: ${e.message}`] };
+    return { also: [`${words} not put back: ${e.message}`], notes: [{ code: "workflow-not-back", half: w.half, ...(w.half === "status" ? { field: w.field, from: w.to ?? null, to: w.from ?? null } : { to: w.from }), words: e.message }] };
   }
 }
 
@@ -637,17 +637,18 @@ const itemWord = (op) => (typeof op?.item === "string" || typeof op?.item === "n
  * again, and when it has what was sent the change is recorded; else a
  * GhError of kind "lost".
  */
-export async function sendDirect(c, entry, item, kind, rawOp, { by, for: forWhat, proposal = null }) {
+export async function sendDirect(c, entry, item, kind, rawOp, { by, for: forWhat, proposal = null, mark = null }) {
   const K = KINDS[kind];
+  if (!K.kinds.includes(item.kind)) throw new Fail("Invalid", `${kind} does not apply to ${item.kind === "draft" ? "a draft" : item.kind === "pr" ? "a pull request" : "an issue"}`, { hold: "not-applicable" });
   const op = await K.prepare(c, rawOp, item);
   const n = await readNow(c, item);
-  if (REPO_SIDE.includes(kind) && n.repoArchived) throw new Fail("Invalid", `${item.repo} is archived: GitHub does not let its issues and pull requests change`);
-  if (["field", "archive", "unarchive"].includes(kind) && !n.projectItem) throw new Fail("Invalid", `${shortRef(item)} is not in the Project`);
+  if (REPO_SIDE.includes(kind) && n.repoArchived) throw new Fail("Invalid", `${item.repo} is archived: GitHub does not let its issues and pull requests change`, { hold: "archived" });
+  if (["field", "archive", "unarchive"].includes(kind) && !n.projectItem) throw new Fail("Invalid", `${shortRef(item)} is not in the Project`, { hold: "not-in-project" });
   if (kind === "add-to-project" && n.projectItem) return { unchanged: true, what: n.projectItem.archived ? "already in the Project, archived (unarchive brings it back)" : "already in the Project" };
   const from = K.value(n, op);
   const to = K.target(op);
   if (same(from, to)) return { unchanged: true, what: `${K.what(from, to, op) || kind}: already so` };
-  const change = { id: null, at: null, by, for: forWhat, item: item.key, title: item.title, do: kind, op, from, to, what: K.what(from, to, op), undone: null, ...(proposal ? { proposal } : {}) };
+  const change = { id: null, at: null, by, for: forWhat, item: item.key, title: item.title, do: kind, op, from, to, what: K.what(from, to, op), undone: null, ...(proposal ? { proposal } : {}), ...(mark ? { mark } : {}) };
   const watch = watchOf(c, n, kind, op);
   if (watch) change.watch = watch;
   try {
@@ -688,8 +689,8 @@ export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) 
     plan.ops.forEach((op, i) => refuse(i, op, scope.refuse));
     return finish();
   }
-  // Said in the person's name: at most PERSON_MAX in one batch, or none of the batch goes.
-  const said = plan.ops.filter((op) => PERSON.includes(op?.do)).length;
+  // Said in the person's name (or not to be taken back): at most PERSON_MAX in one batch, or none of the batch goes.
+  const said = plan.ops.filter((op) => PERSON.includes(op?.do) || OWN_KINDS.includes(op?.do)).length;
   if (said > PERSON_MAX) {
     plan.ops.forEach((op, i) => refuse(i, op, `${said} things said in the person's name in one batch, and at most ${PERSON_MAX} go in one: nothing of this batch was proposed or sent. Ask the person which to propose first, and propose them in smaller batches`));
     return finish();
@@ -713,6 +714,8 @@ export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) 
       if (op.ref !== undefined) refs.set(op.ref, i);
       return proposed.push({ i, op, kind });
     }
+    // What cannot be taken back: kept for the person, whose own button alone sends it.
+    if (OWN_KINDS.includes(kind)) return proposed.push({ i, op, kind, why: OWN_WHY, reason: { code: "own" } });
     if (!DIRECT.includes(kind)) return refuse(i, op, kind ? `"${kind}" is not a change made from here` : 'no "do": each op says what change it is');
     const item = findItem(snap, itemWord(op));
     if (!item) return refuse(i, op, `${itemWord(op) || "no item"} is not an item of this project (sync, or open its repo)`);
@@ -781,14 +784,14 @@ export async function undo(entry, snap, id, { by = "agent" } = {}) {
   const claim = log.change((v) => {
     const change = v.list.find((x) => x.id === id);
     if (!change) throw new Fail("NotFound", `no change ${id}`);
-    if (change.undoOf) return { refused: `${id} is itself the undo of ${change.undoOf}: an undo is not undone (send the change again instead)` };
-    if (change.undone) return { refused: `${id} was put back already (${change.undone.by})` };
-    if (undoingNow(change, log.file)) return { refused: `${id} is being put back already` };
+    if (change.undoOf) return { refused: `${id} is itself the undo of ${change.undoOf}: an undo is not undone (send the change again instead)`, code: "undo-of-undo" };
+    if (change.undone) return { refused: `${id} was put back already (${change.undone.by})`, code: "undone" };
+    if (undoingNow(change, log.file)) return { refused: `${id} is being put back already`, code: "undoing" };
     change.undoing = { at: now(), pid: process.pid };
     UNDOING.add(mark);
     return { change: JSON.parse(JSON.stringify(change)) };
   });
-  if (claim.refused) return { refused: claim.refused, change: id };
+  if (claim.refused) return { refused: claim.refused, code: claim.code, change: id };
   try {
     return await undoClaimed(entry, snap, claim.change, { by });
   } finally {
@@ -813,15 +816,15 @@ async function undoClaimed(entry, snap, change, { by }) {
   // Closed or open is what close and reopen made; GitHub says REOPENED of a reopened issue, which is not what it had.
   const still = ["close", "reopen"].includes(change.do) ? current?.state === change.to?.state : same(current, change.to);
   if (!still) {
-    return { refused: `${shortRef(item)} is no longer what ${id} made it (now ${JSON.stringify(current)}, it sent ${JSON.stringify(change.to)}): left as it is`, change: id, now: current };
+    return { refused: `${shortRef(item)} is no longer what ${id} made it (now ${JSON.stringify(current)}, it sent ${JSON.stringify(change.to)}): left as it is`, code: "changed", change: id, now: current };
   }
-  if (change.do === "add-to-project" && !n.projectItem) return { refused: `${shortRef(item)} is no longer in the Project`, change: id };
+  if (change.do === "add-to-project" && !n.projectItem) return { refused: `${shortRef(item)} is no longer in the Project`, code: "not-in-project", change: id };
   await K.send(c, n, current, change.from, item, change.op, null);
-  const { also, after } = await putWorkflowBack(c, item, change);
+  const { also, notes, after } = await putWorkflowBack(c, item, change);
   // An undo is a change too, which a workflow may answer: what the other half should be after it (after the step put back, if any).
   const watch = watchOf(c, n, change.do, change.op);
   if (watch && after?.half === watch.half) watch.value = after.value;
-  const back = { id: null, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, op: change.op, from: current, to: change.from, what: `undo ${id}: ${K.what(current, change.from, change.op)}${also.length ? ` (also: ${also.join("; ")})` : ""}`, undone: null, undoOf: id, ...(also.length ? { also } : {}), ...(watch ? { watch } : {}) };
+  const back = { id: null, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, op: change.op, from: current, to: change.from, what: `undo ${id}: ${K.what(current, change.from, change.op)}${also.length ? ` (also: ${also.join("; ")})` : ""}`, undone: null, undoOf: id, ...(also.length ? { also, notes } : {}), ...(watch ? { watch } : {}) };
   log.change((v) => {
     back.id = `c${v.next}`;
     v.next += 1;
@@ -833,5 +836,5 @@ async function undoClaimed(entry, snap, change, { by }) {
     K.patch(snap.items[change.item], change.from, change.op, change, current);
     saveSnapshot(entry.id, snap);
   }
-  return { undone: id, change: back.id, what: back.what, ...(also.length ? { also } : {}) };
+  return { undone: id, change: back.id, what: back.what, ...(also.length ? { also, notes } : {}) };
 }
