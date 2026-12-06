@@ -383,6 +383,8 @@ export function people(snap, f = {}, at = Date.now()) {
     field,
     fields: sumFields(snap).fields,
     status,
+    // Every stage there is, in order (a stage keeps its place, and so its color, whatever the filter leaves), and those present.
+    order,
     stages: [...present].sort((a, b) => rank(a) - rank(b)),
     total: { people: list.length, open: all.size, sum: field ? round([...all.values()].reduce((n, r) => n + (r.estimate ?? 0), 0)) : null },
     people: list,

@@ -617,11 +617,15 @@ async function showProject(id) {
   // asked again when the filter, the sum or the project changes; the page only draws them.
   const STAGE_WORD = { "in review": () => t("In review"), "in work": () => t("In work"), "not started": () => t("Not started") };
   const stageWord = (s, d) => (s === null ? t("No {field}", { field: d.status ?? "Status" }) : d.status ? s : STAGE_WORD[s]?.() ?? s);
-  // The stages' colors, in their order (the furthest along first); the last one is gray.
-  const STAGE_COLORS = ["s4", "s3", "s2", "s5", "s6"];
+  // A stage's color is its place among all the project's stages, counted from the least far along (gray), so it
+  // stays the same whatever the filter leaves; no Status is hatched.
   const stageClass = (s, d) => {
-    const at = d.stages.indexOf(s);
-    return d.stages.length > 1 && at === d.stages.length - 1 ? "s1" : STAGE_COLORS[at] ?? "s1";
+    if (s === null) return "s0";
+    const all = (d.order ?? d.stages).filter((x) => x !== null);
+    const at = all.indexOf(s);
+    if (at < 0) return "s1";
+    const from = all.length - 1 - at;
+    return from < 6 ? `s${from + 1}` : `s${2 + ((from - 1) % 5)}`;
   };
   const num = (n) => String(Math.round(n * 100) / 100);
   const peopleSig = () => JSON.stringify([p.rev, serverFilter(), state.sum]);

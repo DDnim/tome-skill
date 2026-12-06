@@ -993,6 +993,8 @@ test("People in a Project: its Status as the stage, from the last option back an
   assert.equal(r.field, "Estimate", "the one named like an estimate, though not the first");
   assert.equal(r.status, "Status");
   assert.deepEqual(r.stages, ["Ready", "In progress", "Todo", null], "Todo, In progress, Ready, Done backwards; no Status last");
+  assert.deepEqual(r.order, ["Done", "Ready", "In progress", "Todo", null], "every stage in order, those nobody has too");
+  assert.deepEqual(people(s, { field: "Status=Todo" }).order, r.order, "the same under a filter: a stage keeps its place");
   assert.deepEqual(r.people.map((x) => x.login), ["monalisa", "octo-user", "octocat"]);
   const [me, octoUser, octocat] = r.people;
   const mine = rowsBy(me);
