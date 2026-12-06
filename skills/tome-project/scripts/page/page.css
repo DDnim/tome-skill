@@ -394,6 +394,51 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .logln .u { color: var(--queue-text); font-size: 12px; display: inline-flex; gap: 4px; align-items: center; border: 0; background: none; padding: 0; }
 .logln.undone .what { text-decoration: line-through; color: var(--dim); }
 .logln .said { grid-column: 2 / 4; color: var(--bad); font-size: 12px; }
+.logln .also { grid-column: 2 / 4; color: var(--dim); font-size: 12px; }
+
+/* Changes: what the agent proposed, dashed until the person applies it (nothing of it is on GitHub yet) */
+.prop { margin: 0 16px 10px; border: 1px dashed var(--pin); border-radius: 8px; padding: 8px 8px 6px; }
+.prop .from { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; margin: 0 2px 4px; min-width: 0; }
+.prop .from .q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.prop .from .pin { min-width: 16px; height: 16px; font-size: 10px; line-height: 16px; }
+.prop .op { display: flex; gap: 8px; align-items: flex-start; padding: 6px 4px; border-radius: 6px; cursor: pointer; }
+.prop .op + .op { border-top: 1px dashed var(--line); border-radius: 0; }
+.prop .op.cur { background: var(--pin-wash); border-radius: 6px; }
+.prop .op.off { color: var(--dim); }
+.prop .op > .cb, .prop .op > .cbs { margin-top: 2px; flex: none; width: 14px; height: 14px; display: inline-flex; }
+.prop .pb { flex: 1; min-width: 0; }
+.prop .phd { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; font-size: 12.5px; }
+.prop .phd code { font: 12px var(--mono); }
+.prop .phd .pt { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 100%; }
+.prop .pid { font: 11px var(--mono); color: var(--dim); }
+.prop .px { border: 0; background: none; color: var(--dim); font-size: 15px; line-height: 1; padding: 0 2px; }
+.prop .px:hover { color: var(--bad); }
+.prop .tag { display: inline-block; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--dim); font: 500 10px/15px -apple-system, sans-serif; white-space: nowrap; }
+.prop .tag.pub { border-color: var(--warn); color: var(--warn); }
+.prop .tag.st-failed, .prop .tag.st-unsure { border-color: var(--bad); color: var(--bad); }
+.prop .tag.st-queued, .prop .tag.st-sending { border-color: var(--queue-text); color: var(--queue-text); }
+.prop blockquote { margin: 6px 0 0; padding: 6px 8px; background: var(--soft); border-radius: 6px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.prop .nt { margin-top: 5px; font-weight: 600; overflow-wrap: anywhere; }
+.prop .pf { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.prop .vs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; margin-top: 6px; }
+.prop .vs small { display: block; color: var(--dim); font-size: 11px; margin-bottom: 2px; }
+.prop .vs .tx { padding: 5px 7px; border-radius: 6px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.prop .vs .pwas .tx { background: var(--bad-wash); }
+.prop .vs .pnew .tx { background: var(--new-wash); }
+.prop .pwhy, .prop .notify, .prop .perr, .prop .pwarn { margin-top: 5px; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+.prop .notify { color: var(--pin-text); }
+.prop .perr { color: var(--bad); }
+.prop .pwarn { color: var(--warn); }
+.side .perr-top { margin: 4px 16px 8px; color: var(--bad); font-size: 12px; }
+/* A proposal on a row, a card, an item; a new issue in the Tree */
+.prop-tag { cursor: pointer; height: 18px; font-size: 11px; flex: none; }
+.tree .tr.tn.proposed { border: 1px dashed var(--pin); border-radius: 6px; margin: 2px 8px 2px 6px; height: 28px; background: rgba(224, 137, 43, 0.04); }
+.tn.proposed .new { font: 600 10px var(--mono); color: var(--pin-text); letter-spacing: 0.04em; flex: none; }
+.tn.proposed .cs { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tn.proposed.sel { background: var(--pin-wash); border-style: solid; }
+.ln.prop-ln { border: 1px dashed var(--pin); border-radius: 6px; margin: 4px; cursor: pointer; }
+.ln.prop-ln + .ln.prop-ln { border-top: 1px dashed var(--pin); }
+@media (max-width: 600px) { .prop .vs { grid-template-columns: minmax(0, 1fr); } }
 
 /* narrower: the side panel opens over the page; narrow (the card's sidebar, a phone): the rail too, and an item opens whole */
 .top .menu, .side .close { display: none; }
