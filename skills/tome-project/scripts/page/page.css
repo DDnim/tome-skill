@@ -410,6 +410,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .prop .phd { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; font-size: 12.5px; }
 .prop .phd code { font: 12px var(--mono); }
 .prop .phd .pt { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 100%; }
+.prop .pe { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; white-space: nowrap; }
 .prop .pid { font: 11px var(--mono); color: var(--dim); }
 .prop .px { border: 0; background: none; color: var(--dim); font-size: 15px; line-height: 1; padding: 0 2px; }
 .prop .px:hover { color: var(--bad); }

@@ -4,20 +4,30 @@
 //
 // A proposal is checked only at the rev the person has seen: one that comes
 // while Changes is open is "new", and one the agent changed since the person
-// saw it is "revised"; neither is checked until the person checks it.
+// saw it is "revised"; neither is checked until the person checks it. A new
+// one stays new when Changes is closed and opened again: only their check
+// makes it seen.
 
 export const SENDABLE = ["waiting", "failed", "unsure"];
 export const canSend = (x) => SENDABLE.includes(x.state) && !x.stale;
 
-/** When Changes opens: what waits and was never seen is seen now, at its rev (and so checked); one seen at another rev stays revised. */
+/** Seen at no rev: it came while Changes was open. No rev is ever this. */
+const NEW = "";
+
+/** When Changes opens: what waits and was never seen is seen now, at its rev (and so checked); one seen at another rev stays revised, and one kept as new stays new. */
 export function lookAt(list, seen) {
   for (const x of list) if (canSend(x) && !seen.has(x.id)) seen.set(x.id, x.rev);
+}
+
+/** While Changes is open: what waits and was never seen came just now. It is kept as new, so that closing Changes and opening it again does not check it. */
+export function arrive(list, seen) {
+  for (const x of list) if (canSend(x) && !seen.has(x.id)) seen.set(x.id, NEW);
 }
 
 /** "new" (came while Changes was open), "revised" (changed since the person saw it), or null. */
 export function freshness(x, seen) {
   if (!canSend(x)) return null;
-  if (!seen.has(x.id)) return "new";
+  if (!seen.has(x.id) || seen.get(x.id) === NEW) return "new";
   return seen.get(x.id) === x.rev ? null : "revised";
 }
 

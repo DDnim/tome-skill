@@ -333,6 +333,17 @@ test("5. Changes checks only what the person saw: one that comes while it is ope
   page.setChecked(b, true, { check, seen });
   assert.equal(page.checked({ ...b, rev: "r3b" }, { check, seen }), false, "checked, then changed: not checked");
   assert.equal(page.checked({ ...a, stale: true }, { check, seen }), false, "a stale edit cannot be checked");
+  // One that came while Changes was open stays new when Changes is closed and opened again: only the person's check makes it seen.
+  const late = { id: "p4", rev: "r4", state: "waiting" };
+  page.arrive([a, late], seen);
+  assert.equal(seen.get("p1"), "r1", "what was seen keeps its rev");
+  assert.equal(page.freshness(late, seen), "new");
+  page.lookAt([a, late], seen);
+  assert.equal(page.freshness(late, seen), "new", "Changes opened again: still new");
+  assert.equal(page.checked(late, { check, seen }), false, "and still not checked");
+  page.setChecked(late, true, { check, seen });
+  assert.equal(page.freshness(late, seen), null);
+  assert.equal(page.checked(late, { check, seen }), true, "checked by the person");
   // ⇧⌘↵ applies only with Changes open and no text box taking the keys.
   assert.equal(page.appliesOnKeys({ inField: false, changesOpen: true, waiting: 2 }), true);
   assert.equal(page.appliesOnKeys({ inField: true, changesOpen: true, waiting: 2 }), false, "in the comment box: the pending comments go");

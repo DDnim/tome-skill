@@ -16,7 +16,7 @@
 // only what the person clicks: Apply of the proposals they checked, each
 // exactly as shown here, and Undo.
 
-import { appliesOnKeys, canSend, checked, diffRows, freshness, groupHead, lineDiff, lookAt, problemText, reasonText, setChecked } from "./changes.js";
+import { appliesOnKeys, arrive, canSend, checked, diffRows, freshness, groupHead, lineDiff, lookAt, problemText, reasonText, setChecked } from "./changes.js";
 import { tables } from "./words.js";
 
 const language = navigator.language || "en";
@@ -1548,7 +1548,7 @@ async function showProject(id) {
     return (
       `<div class="op${on ? " on" : ""}${state.propCur === x.id ? " cur" : ""}${can ? "" : " off"}" data-prop="${esc(x.id)}">` +
       (can ? `<button class="cb${on ? " on" : ""}" data-pcheck="${esc(x.id)}" aria-label="${esc(t("Check or leave out"))}" aria-pressed="${on}"></button>` : `<span class="cbs">${spin}</span>`) +
-      `<div class="pb"><div class="phd">${head}${tags}<span class="sp"></span><span class="pid">${esc(x.id)}</span>${SENDABLE.includes(x.state) ? `<button class="px" data-leave="${esc(x.id)}" title="${esc(t("Leave it out: it is not sent"))}" aria-label="${esc(t("Leave it out: it is not sent"))}">×</button>` : ""}</div>${propBody(x)}${lines.join("")}</div></div>`
+      `<div class="pb"><div class="phd">${head}${tags}<span class="sp"></span><span class="pe"><span class="pid">${esc(x.id)}</span>${SENDABLE.includes(x.state) ? `<button class="px" data-leave="${esc(x.id)}" title="${esc(t("Leave it out: it is not sent"))}" aria-label="${esc(t("Leave it out: it is not sent"))}">×</button>` : ""}</span></div>${propBody(x)}${lines.join("")}</div></div>`
     );
   }
   function renderChanges() {
@@ -2059,6 +2059,11 @@ async function showProject(id) {
       const before = items.get(state.detail?.key ?? "")?.updatedAt;
       p = next;
       items = byKey();
+      // What comes while Changes is open is new: not checked until the person checks it, also after Changes is closed and opened again.
+      if (changesShown()) {
+        arrive(waitingProps(), state.propSeen);
+        keepSeen();
+      }
       renderTop();
       renderRail();
       renderMain();
