@@ -56,16 +56,27 @@ export async function capsOf(host, login) {
   if (host === DOTCOM) return ALL;
   const had = kept(host);
   if (had) return had;
-  const data = await as({ host, login, caps: null }, () => graphql(CAPS_QUERY));
-  const caps = capsFrom(data);
-  withLock(hostsFile(), () => {
-    const all = readJson(hostsFile());
-    const next = all && typeof all === "object" && !Array.isArray(all) ? all : {};
-    next[host] = { at: now(), caps };
-    atomicWrite(hostsFile(), JSON.stringify(next, null, 2));
-  });
-  return caps;
+  // Two projects on one host read at once in this process: one question.
+  const key = `${homeDir()}|${host}`;
+  if (!asking.has(key)) {
+    const q = (async () => {
+      const data = await as({ host, login, caps: null }, () => graphql(CAPS_QUERY));
+      const caps = capsFrom(data);
+      withLock(hostsFile(), () => {
+        const all = readJson(hostsFile());
+        const next = all && typeof all === "object" && !Array.isArray(all) ? all : {};
+        next[host] = { at: now(), caps };
+        atomicWrite(hostsFile(), JSON.stringify(next, null, 2));
+      });
+      return caps;
+    })();
+    asking.set(key, q);
+    q.finally(() => asking.delete(key)).catch(() => {});
+  }
+  return asking.get(key);
 }
+/** The questions of what a host has that are on their way, by home and host. */
+const asking = new Map();
 
 /** What the hosts asked know, for `status`: {host: {at, lacks}}. */
 export function hostsKnown() {

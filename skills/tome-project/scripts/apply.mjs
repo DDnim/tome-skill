@@ -23,7 +23,7 @@
 
 import path from "node:path";
 import { change as ghChange, graphql, GhError } from "./gh.mjs";
-import { withAccount } from "./host.mjs";
+import { need, withAccount } from "./host.mjs";
 import { OWN_KINDS, OWN_WHY, propose, PERSON, PERSON_MAX, Proposals, refsIn, undoSaid } from "./proposals.mjs";
 import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, saveSnapshot, shortRef, withLock } from "./store.mjs";
 import { VALUE_TYPES } from "./sync.mjs";
@@ -35,7 +35,6 @@ export { OWN_KINDS, PERSON, PERSON_MAX };
 
 const LATER_WHY = "not sent: it is not a change made from here. Tell the person what you would send; they send it themselves on GitHub.";
 const NOT_YET = {
-  "status-update": "A Project's status update is said in the person's name",
   lock: "Locking a conversation is not a change of this kind",
 };
 /** Words for a change that has another name here. */
@@ -284,6 +283,7 @@ export const KINDS = {
   type: {
     kinds: ISSUE,
     async prepare(c, op, item) {
+      need("issueTypes");
       if (!("to" in op)) throw new Fail("Invalid", "type: give to (a type's name, or null)");
       if (op.to === null || op.to === "" || op.to === "none") return { do: "type", to: null };
       const t = (await repoIds(c, item.repo)).types.find((x) => ci(x.name, op.to));
@@ -302,6 +302,7 @@ export const KINDS = {
   parent: {
     kinds: ISSUE,
     async prepare(c, op, item) {
+      need("subIssues");
       if (!("to" in op)) throw new Fail("Invalid", "parent: give to (the parent issue, or null)");
       if (op.to === null || op.to === "none") return { do: "parent", to: null };
       const p = findItem(c.snap, op.to);
@@ -321,6 +322,7 @@ export const KINDS = {
   "blocked-by": {
     kinds: ISSUE,
     async prepare(c, op, item) {
+      need("blockedBy");
       const keys = (xs) =>
         list(xs).map((x) => {
           const b = findItem(c.snap, x);
@@ -353,6 +355,7 @@ export const KINDS = {
       if (item.kind === "pr") return { do: "close", reason: null };
       if (!["completed", "not-planned", "duplicate"].includes(reason)) throw new Fail("Invalid", "close: reason is completed, not-planned or duplicate");
       if (reason !== "duplicate") return { do: "close", reason: reason.replace("-", "_") };
+      need("duplicate");
       const d = findItem(c.snap, op.duplicateOf ?? op.of ?? "");
       if (!d || d.kind !== "issue" || d.key === item.key) throw new Fail("Invalid", "close as a duplicate: give duplicateOf, another issue of this project");
       return { do: "close", reason: "duplicate", duplicateOf: d.key };

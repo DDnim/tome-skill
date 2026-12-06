@@ -39,7 +39,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { Changes, idOf, KINDS, mutate, repoIds, sendDirect, userId } from "./apply.mjs";
 import { change as ghChange, GhError, graphql, pace } from "./gh.mjs";
-import { withAccount } from "./host.mjs";
+import { need, withAccount } from "./host.mjs";
 import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, loadSnapshot, now, readJson, saveSnapshot, shortHash, shortRef, withLock } from "./store.mjs";
 import { FIELD_VALUES, fieldsOf } from "./sync.mjs";
 import { NO_UNDO, OWN, OWN_KINDS, OWN_WHY } from "./own.mjs";
@@ -47,7 +47,9 @@ import { NO_UNDO, OWN, OWN_KINDS, OWN_WHY } from "./own.mjs";
 export { OWN_KINDS, OWN_WHY };
 
 /** What is said in the person's name: always a proposal. */
-export const PERSON = ["comment", "new-issue", "edit", "draft", "draft-edit", "draft-to-issue"];
+export const PERSON = ["comment", "new-issue", "edit", "draft", "draft-edit", "draft-to-issue", "status-update"];
+/** A Project's status update: its status, as GitHub's ON_TRACK… are written here. */
+export const UPDATE_STATUS = ["on-track", "at-risk", "off-track", "complete", "inactive"];
 /** At most this many things said in the person's name in one batch: more, and none of it goes. */
 export const PERSON_MAX = 30;
 /** The states a proposal can be sent from. */
@@ -253,6 +255,14 @@ function repoIn(entry, snap, word, what) {
   if (snap.repos?.[hit]?.archived) throw new Fail("Invalid", `${hit} is archived: GitHub lets nothing be written there`);
   return hit;
 }
+/** A day as GitHub's status update takes it (YYYY-MM-DD, a real day), or null when not given. */
+function dayOf(v, what) {
+  if (v === undefined || v === null || v === "") return null;
+  const d = typeof v === "string" ? v.trim() : "";
+  const at = /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(`${d}T00:00:00Z`) : null;
+  if (!at || Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== d) throw new Fail("Invalid", `${what} is a day: YYYY-MM-DD`);
+  return d;
+}
 function needProject(entry, snap, what) {
   if (entry.kind !== "project" || !snap.project?.id) throw new Fail("Invalid", `${what}: this project is repos, not a GitHub Project`);
 }
@@ -299,6 +309,8 @@ export const LOOK_ISSUES = `query LookIssues($owner: String!, $name: String!, $l
 const COMMENTS_PAGE = `comments(last: ${LOOK_PAGE}, before: $cursor) { pageInfo { hasPreviousPage startCursor } nodes { id url body createdAt author { login } } }`;
 export const LOOK_COMMENTS = `query LookComments($id: ID!, $cursor: String) { node(id: $id) { __typename ... on Issue { ${COMMENTS_PAGE} } ... on PullRequest { ${COMMENTS_PAGE} } } }`;
 export const LOOK_DRAFTS = `query LookDrafts($id: ID!, $cursor: String) { node(id: $id) { ... on ProjectV2 { items(last: ${LOOK_PAGE}, before: $cursor) { pageInfo { hasPreviousPage startCursor } nodes { id type createdAt content { __typename ... on DraftIssue { id title body createdAt creator { login } } } } } } } }`;
+export const LOOK_UPDATES = `query LookUpdates($id: ID!, $cursor: String) { node(id: $id) { ... on ProjectV2 { statusUpdates(first: ${LOOK_PAGE}, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { id body status startDate targetDate createdAt creator { login } } } } } }`;
+export const UPDATE_NOW = `query UpdateNow($id: ID!) { node(id: $id) { __typename ... on ProjectV2StatusUpdate { id body status startDate targetDate } } }`;
 export const COMMENT_NOW = `query CommentNow($id: ID!) { node(id: $id) { __typename ... on IssueComment { id body } } }`;
 export const DRAFT_WHOLE = `query DraftWhole($id: ID!) { node(id: $id) { ... on ProjectV2Item { id content { __typename ... on DraftIssue { id title body assignees(first: 20) { nodes { login } } } ... on Issue { id number url repository { nameWithOwner } } } ${FIELD_VALUES} } } }`;
 
@@ -401,12 +413,15 @@ async function prepare(c, entry, x, ref) {
     }
     let type = null;
     if (op.type !== undefined && op.type !== null && op.type !== "") {
+      need("issueTypes");
       const t = ids.types.find((x) => ci(x.name, op.type));
       if (!t) throw new Fail("Invalid", `new-issue: no issue type ${op.type} in ${repo}`);
       type = t.name;
     }
     const parent = op.parent === undefined || op.parent === null || op.parent === "" ? null : pinned(op.parent, "new-issue: parent");
     const blockedBy = list(op.blockedBy ?? op["blocked-by"]).map((b) => pinned(b, "new-issue: blockedBy"));
+    if (parent) need("subIssues");
+    if (blockedBy.length) need("blockedBy");
     const project = op.project === true;
     if (project) needProject(entry, snap, "new-issue: project");
     let fields = null;
@@ -431,6 +446,19 @@ async function prepare(c, entry, x, ref) {
     if (!("title" in content) && !("body" in content)) throw new Fail("Invalid", `${refWord(snap, item.key)}: its title and body are so already`);
     const parts = ["title", "body"].filter((k) => k in content);
     return { content, target: { key: item.key, title: item.title }, what: `edit ${refWord(snap, item.key)}: ${parts.join(" and ")}`, texts: parts.map((k) => content[k]), repo: item.repo };
+  }
+  if (kind === "status-update") {
+    needProject(entry, snap, "status-update");
+    need("statusUpdates");
+    const status = op.status === undefined || op.status === null || op.status === "" ? null : String(op.status).trim().toLowerCase().replace(/[\s_]+/g, "-");
+    if (status !== null && !UPDATE_STATUS.includes(status)) throw new Fail("Invalid", `status-update: status is one of ${UPDATE_STATUS.join(", ")} (or left out)`);
+    const body = bodyOf(op.body, "status-update", true);
+    const start = dayOf(op.start ?? op.startDate, "status-update: start");
+    const target = dayOf(op.target ?? op.targetDate, "status-update: target");
+    // GitHub takes a start after the target (measured); it is not proposed so.
+    if (start && target && start > target) throw new Fail("Invalid", `status-update: start ${start} is after target ${target}`);
+    const content = { status, body, start, target };
+    return { content, target: { title: snap.project.title }, what: `status update${status ? `: ${status.replace(/-/g, " ")}` : ""}`, texts: [body], project: true };
   }
   if (kind === "draft") {
     needProject(entry, snap, "draft");
@@ -470,6 +498,7 @@ async function prepare(c, entry, x, ref) {
     return { content: { item: item.key, op: ready }, target: { key: item.key, title: item.title }, what: `${refWord(snap, item.key)} · ${directWhat(snap, kind, ready)}`, texts: [], repo: item.repo };
   }
   let ready;
+  need({ parent: "subIssues", close: "duplicate", "blocked-by": "blockedBy" }[kind] ?? "");
   if (kind === "parent") {
     if (item.kind !== "issue") throw new Fail("Invalid", "parent does not apply to a pull request");
     ready = { do: "parent", to: ref(op.to) };
@@ -654,6 +683,7 @@ function claimedBy(entry, p) {
     if (p.do === "new-issue" && (ch.do === "new-issue" || ch.do === "draft-to-issue") && ch.made.id) out.add(ch.made.id);
     if (p.do === "draft" && ch.do === "draft" && ch.made.itemId) out.add(ch.made.itemId);
     if (p.do === "review" && ch.do === "review" && ch.made.reviewId) out.add(ch.made.reviewId);
+    if (p.do === "status-update" && ch.do === "status-update" && ch.made.statusId) out.add(ch.made.statusId);
   }
   return out;
 }
@@ -866,6 +896,30 @@ const SAID = {
       return { itemId: cur.itemId, draftId: cur.draftId, before: Object.fromEntries(Object.keys(input).map((k) => [k, x.before[k]])), after: input };
     },
   },
+  "status-update": {
+    async check(c, p, x) {
+      need("statusUpdates");
+      x.projectId = projectId(c);
+    },
+    async send(c, p, x) {
+      const input = { projectId: x.projectId, body: x.body, ...(x.status ? { status: x.status.toUpperCase().replace(/-/g, "_") } : {}), ...(x.start ? { startDate: x.start } : {}), ...(x.target ? { targetDate: x.target } : {}) };
+      const d = await ghChange("mutation AddStatusUpdate($input: CreateProjectV2StatusUpdateInput!) { createProjectV2StatusUpdate(input: $input) { statusUpdate { id status body startDate targetDate createdAt updatedAt creator { login } } } }", { input });
+      const n = d.createProjectV2StatusUpdate?.statusUpdate;
+      return updateMade(c, x, n);
+    },
+    async look(c, p, x, { from, claimed }) {
+      const login = me(c);
+      const nodes = await lookBack(async (cursor) => {
+        const d = await graphql(LOOK_UPDATES, { id: projectId(c), cursor });
+        const got = d.node?.statusUpdates;
+        const nodes = got?.nodes ?? [];
+        return { nodes, times: nodes.map((n) => n.createdAt), more: got?.pageInfo?.hasNextPage === true, next: got?.pageInfo?.endCursor ?? null };
+      }, from);
+      // The person's own, with these words, made after that try, and no other change's: the oldest such (the first try's).
+      const hit = nodes.filter((n) => n.creator?.login === login && sameText(n.body, x.body) && after(n.createdAt, from) && !claimed.has(n.id)).at(-1);
+      return hit ? updateMade(c, x, hit) : null;
+    },
+  },
   "draft-to-issue": {
     async check(c, p, x) {
       const cur = await readDraft(x.item.slice("draft:".length));
@@ -887,13 +941,24 @@ const SAID = {
   },
 };
 
+/** A status update made (or found): what the change log keeps, and the snapshot shows at once. */
+function updateMade(c, x, n) {
+  const made = { statusId: n?.id ?? null, status: x.status, body: x.body, start: x.start, target: x.target, at: n?.createdAt ?? now() };
+  const proj = c.snap.project;
+  if (proj && made.statusId && Array.isArray(proj.updates) && !proj.updates.some((u) => u.id === made.statusId)) {
+    proj.updates = [{ id: made.statusId, status: x.status, body: x.body, start: x.start, target: x.target, at: made.at, updatedAt: made.at, by: c.snap.viewer ?? "ghost" }, ...proj.updates];
+    proj.updatesTotal = (proj.updatesTotal ?? 0) + 1;
+  }
+  return made;
+}
+
 /** What was said, in the change log (by the person, from the page): Changes shows it, and Undo takes it back as far as GitHub lets it. */
 function recordSaid(entry, c, p, made, by) {
   const title = p.do === "new-issue" || p.do === "draft" ? p.content.title : p.target?.title ?? c.snap.items[p.content.item]?.title ?? null;
   // What cannot be taken back: in the log with no Undo, and so marked.
   if (OWN[p.do]) return new Changes(entry.id).add({ id: null, at: now(), by, for: p.for, item: p.content.item, title, do: p.do, proposal: p.id, what: OWN[p.do].what(c, p, made), made, undone: null, noUndo: NO_UNDO, noUndoCode: "own" });
-  const item = made.key ?? p.content.item;
-  const what = p.do === "comment" ? `comment on ${refWord(c.snap, p.content.item)}` : p.do === "new-issue" ? `new issue ${refWord(c.snap, made.key)}: "${p.content.title}"` : p.do === "edit" ? `edit ${refWord(c.snap, p.content.item)}: ${Object.keys(made.after).join(" and ")}` : p.do === "draft" ? `new draft: "${p.content.title}"` : p.do === "draft-edit" ? `edit the draft: ${Object.keys(made.after).join(" and ")}` : `the draft became ${refWord(c.snap, made.key)}`;
+  const item = made.key ?? p.content.item ?? null;
+  const what = p.do === "status-update" ? `status update${p.content.status ? `: ${p.content.status.replace(/-/g, " ")}` : ""}` : p.do === "comment" ? `comment on ${refWord(c.snap, p.content.item)}` : p.do === "new-issue" ? `new issue ${refWord(c.snap, made.key)}: "${p.content.title}"` : p.do === "edit" ? `edit ${refWord(c.snap, p.content.item)}: ${Object.keys(made.after).join(" and ")}` : p.do === "draft" ? `new draft: "${p.content.title}"` : p.do === "draft-edit" ? `edit the draft: ${Object.keys(made.after).join(" and ")}` : `the draft became ${refWord(c.snap, made.key)}`;
   const change = { id: null, at: now(), by, for: p.for, item, title, do: p.do, proposal: p.id, what: made.partial ? `${what} (${made.partial})` : what, made, undone: null };
   if (p.do === "draft-to-issue") Object.assign(change, { noUndo: "A draft that became an issue has no way back on GitHub: close the issue (or delete it there) if it should not be.", noUndoCode: "draft-made-issue" });
   return new Changes(entry.id).add(change);
@@ -1322,6 +1387,22 @@ export async function undoSaid(entry, snap, change, { by = "agent" } = {}) {
     also = ["GitHub keeps the edit history: the words sent stay readable there."];
     notes = [{ code: "edit-history" }];
     if (change.do === "edit" && snap.items[change.item] && m.before.title !== undefined) snap.items[change.item].title = m.before.title;
+  } else if (change.do === "status-update") {
+    // Taken back by deleting it: only the one sent, as it was sent (one edited since on GitHub is left).
+    const d = await graphql(UPDATE_NOW, { id: m.statusId }).catch((e) => {
+      if (e instanceof GhError && e.kind === "notfound") return { node: null };
+      throw e;
+    });
+    const cur = d.node?.__typename === "ProjectV2StatusUpdate" ? d.node : null;
+    if (!cur) return no("the status update is gone already", "gone");
+    const status = typeof cur.status === "string" ? cur.status.toLowerCase().replace(/_/g, "-") : null;
+    if (!sameText(cur.body, m.body) || status !== (m.status ?? null) || (cur.startDate ?? null) !== (m.start ?? null) || (cur.targetDate ?? null) !== (m.target ?? null)) return no("the status update was edited since: left as it is", "edited");
+    await ghChange("mutation DeleteStatusUpdate($input: DeleteProjectV2StatusUpdateInput!) { deleteProjectV2StatusUpdate(input: $input) { deletedStatusUpdateId } }", { input: { statusUpdateId: m.statusId } });
+    words = "the status update deleted";
+    if (Array.isArray(snap.project?.updates) && snap.project.updates.some((u) => u.id === m.statusId)) {
+      snap.project.updates = snap.project.updates.filter((u) => u.id !== m.statusId);
+      snap.project.updatesTotal = Math.max(0, (snap.project.updatesTotal ?? 1) - 1);
+    }
   } else if (change.do === "draft") {
     // Deleting a draft cannot be taken back: only one nobody changed since, its words, assignees and fields.
     const cur = await draftNow(m.itemId);

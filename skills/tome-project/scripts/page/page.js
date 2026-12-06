@@ -24,6 +24,8 @@
 
 import { appliesOnKeys, arrive, canSend, checked, freshness, groupHead, lookAt, problemText, proposalBody, proposalHead, reasonText, retryIn, setChecked } from "./changes.js";
 import { OPEN as MARK_OPEN, confirmBody, filterOptions, markProblem, markRefused, markRequest, markWords, marksOn, methodWord, noteText, noUndoWord, ownFacts as factRows, ownOpenWord, ownSendWord, ownWhy, pendingEntries, pickerFor, sendableMarks, targetsOf, undoText, waitIn } from "./marks.js";
+import { inOrder, layoutOf, railCount, shownBy } from "./saved.js";
+import { draftLine, firstLines, lacksNote, oldUpdateText, statusClass, statusText, updateLine, viewRefused, whoOf } from "./updates.js";
 import { tables } from "./words.js";
 
 const language = navigator.language || "en";
@@ -49,6 +51,8 @@ async function call(url, init) {
     const e = new Error(body?.detail || `HTTP ${res.status}`);
     e.code = body?.code || String(res.status);
     e.fix = body?.fix ?? null;
+    // What this GitHub lacks, when that is why (an older GitHub Enterprise Server).
+    e.lacks = body?.lacks ?? null;
     throw e;
   }
   return body;
@@ -61,6 +65,8 @@ const api = {
   people: (id, params) => call("/api/people?" + q({ id, ...params })),
   board: (id, params) => call("/api/board?" + q({ id, ...params })),
   tree: (id, params) => call("/api/tree?" + q({ id, ...params })),
+  // A saved view picked: the items GitHub says it picks (asked once per view and sync).
+  view: (id, view) => call("/api/view?" + q({ id, view })),
   sync: (id) => call("/api/sync?" + q({ id }), { method: "POST", headers: WRITE, body: "{}" }),
   undo: (id, change) => call("/api/undo?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ change }) }),
   comments: (id) => call("/api/comments?" + q({ id })),
@@ -195,10 +201,17 @@ const RULE_LABEL = {
   "column-behind": () => t("Column is behind the facts"),
   "no-status": () => t("No Status"),
   "not-on-board": () => t("Open in the repos, not in this project"),
+  "status-update-old": () => t("The last status update is old"),
 };
 const RULE_GROUP = { pr: () => t("Pull requests"), issue: () => t("Issues"), repo: () => t("Repo"), project: () => t("Project") };
 
 // ---- the list of projects ----
+
+/** The login a project goes as, and its host when it is not github.com. */
+const acctOf = (x) => {
+  const w = whoOf({ name: x.host, login: x.login }, null);
+  return w.login ? `<span class="acct">gh · ${esc(w.login)}${w.host ? ` <small>${esc(w.host)}</small>` : ""}</span>` : "";
+};
 
 async function showList() {
   document.title = t("Projects");
@@ -213,7 +226,7 @@ async function showList() {
       ? list
           .map(
             (p) =>
-              `<a class="pr-row" href="/p/${p.id}"><b>${esc(p.title)}</b><span class="n">${esc(t("{n} open", { n: p.open }))}${p.now ? ` · ${esc(t("{n} wait for you", { n: p.now }))}` : ""}${p.comments ? ` · ${esc(t("{n} open comments", { n: p.comments }))}` : ""}${p.error ? ` · <span class="st warn">${esc(t("could not be read"))}</span>` : ""}</span><span class="mono">${esc(p.kind === "project" ? p.project.url : p.repos.join(" · "))}</span></a>`,
+              `<a class="pr-row" href="/p/${p.id}"><b>${esc(p.title)}</b><span class="n">${esc(t("{n} open", { n: p.open }))}${p.now ? ` · ${esc(t("{n} wait for you", { n: p.now }))}` : ""}${p.comments ? ` · ${esc(t("{n} open comments", { n: p.comments }))}` : ""}${p.error ? ` · <span class="st warn">${esc(t("could not be read"))}</span>` : ""}</span><span class="mono">${esc(p.kind === "project" ? p.project.url : p.repos.join(" · "))}</span>${acctOf(p)}</a>`,
           )
           .join("")
       : `<p class="dim">${esc(t("No project is open. An agent opens one with the tome-project skill."))}</p>`
@@ -284,6 +297,10 @@ async function showProject(id) {
     ownOpen: null, // Changes: the one that cannot be taken back whose facts are open
     ownFacts: {}, // its facts as GitHub had them when it was opened, by the proposal: {loading, data, error, method, sending}
     ownSaid: {}, // why it was not sent, by the proposal
+    saved: null, // the saved view picked: its facts and the items GitHub said it picks at that sync {…view, asked, keys, total, unknown}
+    savedKept: {}, // each view's count once picked, by its number: {asked, n}
+    savedBusy: null, // the view being asked
+    updOpen: false, // the status update shown whole, with the earlier ones
   };
   // People's split and sum are remembered for this project in this browser (none when it keeps nothing).
   const KEPT = `tome-project:people:${id}`;
@@ -320,7 +337,7 @@ async function showProject(id) {
   let items = byKey();
   const many = () => new Set(p.items.filter((i) => i.repo).map((i) => i.repo)).size > 1 || (p.repos?.length ?? 0) > 1;
   const ref = (i) => (i.kind === "draft" ? t("Draft") : many() ? `${i.repo.split("/")[1]}#${i.number}` : `#${i.number}`);
-  const refOfKey = (k) => (items.get(k) ? ref(items.get(k)) : k.startsWith("draft:") ? t("Draft") : `#${k.split("#")[1]}`);
+  const refOfKey = (k) => (!k ? t("Project") : items.get(k) ? ref(items.get(k)) : k.startsWith("draft:") ? t("Draft") : `#${k.split("#")[1]}`);
   const inView = (i) => (p.kind === "project" ? i.inProject === true && !i.archived : true);
   // An archived repo's issues and pull requests: GitHub lets nothing change them (a Project's fields of them still can).
   const readOnly = (i) => Boolean(i.repo && p.repoFacts?.[i.repo]?.archived);
@@ -364,6 +381,8 @@ async function showProject(id) {
 
   function passes(i) {
     const f = state.filter;
+    // A saved view picked: only what GitHub said it picks (with the rest of the filter on top).
+    if (state.saved && !state.saved.keys.has(i.key)) return false;
     if (f.milestone !== undefined && (i.milestone ?? null) !== f.milestone) return false;
     if (f.label !== undefined && !(f.label === null ? !i.labels?.length : (i.labels ?? []).includes(f.label))) return false;
     if (f.repo !== undefined && (i.repo ?? null) !== f.repo) return false;
@@ -383,6 +402,8 @@ async function showProject(id) {
     if (f.repo !== undefined && f.repo) out.repo = f.repo;
     if (f.field) out.field = `${f.field.name}=${f.field.value ?? ""}`;
     if (f.text) out.text = f.text;
+    // A saved view: its number and the sync it was asked at (the server takes that batch's items); its name for a comment.
+    if (state.saved) Object.assign(out, { view: state.saved.number, asked: state.saved.asked, viewName: state.saved.name });
     return out;
   };
   const openItems = () => p.items.filter((i) => i.state === "open" && inView(i));
@@ -559,6 +580,15 @@ async function showProject(id) {
       `<button class="v${state.view === "list" ? " on" : ""}" data-view="list"><span class="l">${esc(t("List"))}</span><span class="n">${all.length}</span></button>` +
       `<button class="v${state.view === "tree" ? " on" : ""}" data-view="tree"><span class="l">${esc(t("Tree"))}</span></button>` +
       `<button class="v${state.view === "people" ? " on" : ""}" data-view="people"><span class="l">${esc(t("People"))}</span><span class="n">${p.people ?? 0}</span></button>`;
+    // The Project's saved views, as GitHub keeps them: a count only once picked (GitHub is asked then).
+    const views = p.kind === "project" ? p.project?.views ?? [] : [];
+    if (views.length) {
+      const LAY = { board: t("board"), table: t("table"), roadmap: t("roadmap") };
+      html += `<h4>${esc(t("Saved on GitHub"))}</h4>` + views.map((v) => {
+        const n = railCount(state.savedKept, v, p.syncedAt);
+        return `<button class="v sv${state.saved?.number === v.number ? " on" : ""}" data-saved="${esc(v.number)}" title="${esc(v.filter ? t("Filter on GitHub: {filter}", { filter: v.filter }) : t("No filter: every item on the board"))}"><span class="l">${esc(v.name)}<span class="lay">${esc(LAY[v.layout] ?? v.layout)}</span></span><span class="n">${state.savedBusy === v.number ? '<i class="ic refresh spin" aria-hidden="true"></i>' : n === null ? "" : esc(n)}</span></button>`;
+      }).join("");
+    }
     if (p.kind === "project") {
       for (const fd of fieldDefs().slice(0, 4)) {
         const n = counts(all, (i) => [i.fields?.[fd.name] ?? null]);
@@ -588,7 +618,9 @@ async function showProject(id) {
     }
     const repos = counts(all, (i) => [i.repo ?? null]);
     if (repos.size > 1 || p.kind === "project") html += `<h4>${esc(t("Repos"))}</h4>` + [...repos.entries()].sort((a, b) => b[1] - a[1]).map(([r, n]) => `<button class="v${f.repo === r ? " on" : ""}" data-repo="${esc(r ?? "")}"><span class="l">${esc(r ? r.split("/")[1] : t("Draft, no repo yet"))}</span><span class="n">${n}</span></button>`).join("");
-    html += `</div><div class="who">${avatar(p.viewer ?? "?")}gh · ${esc(p.viewer ?? "?")}</div>`;
+    // Who its calls go as; the host too when it is not github.com.
+    const w = whoOf(p.host, p.viewer);
+    html += `</div><div class="who">${avatar(w.login ?? "?")}<span>gh · ${esc(w.login ?? "?")}${w.host ? `<small>${esc(w.host)}</small>` : ""}</span></div>`;
     rail.innerHTML = html;
   }
   rail.addEventListener("input", (e) => {
@@ -600,6 +632,7 @@ async function showProject(id) {
     const b = e.target.closest("button");
     if (!b) return;
     const f = state.filter;
+    if (b.dataset.saved !== undefined) return void pickSaved(Number(b.dataset.saved));
     if (b.dataset.view) {
       state.view = b.dataset.view;
       state.open = null;
@@ -622,13 +655,103 @@ async function showProject(id) {
     const out = [];
     if (p.error) {
       const scope = p.error.kind === "scope" || p.error.kind === "auth";
+      const who = p.error.who;
+      const authWords = who?.login ? t("gh has no login as {login} on {host}: nothing was sent. Run it once in a terminal:", { login: who.login, host: who.host }) : who?.host && who.host !== "github.com" ? t("gh is not logged in to {host}. Run it once in a terminal:", { host: who.host }) : t("gh is not logged in to GitHub. Run it once in a terminal:");
       out.push(
-        `<div class="banner${scope ? "" : " bad"}"><span>${esc(p.error.kind === "scope" ? t("Reading a GitHub Project needs the project scope, which gh's login does not have yet. Run it once in a terminal:") : p.error.kind === "auth" ? t("gh is not logged in to GitHub. Run it once in a terminal:") : t("GitHub could not be read: {why}", { why: p.error.message }))}</span>${p.error.fix ? `<code>${esc(p.error.fix)}</code><button class="sbtn copy" data-copy="${esc(p.error.fix)}">${esc(t("Copy"))}</button>` : ""}${scope ? `<span class="dim">${esc(t("Then press R. Repos open as usual meanwhile."))}</span>` : ""}</div>`,
+        `<div class="banner${scope ? "" : " bad"}"><span>${esc(p.error.kind === "scope" ? t("Reading a GitHub Project needs the project scope, which gh's login does not have yet. Run it once in a terminal:") : p.error.kind === "auth" ? authWords : t("GitHub could not be read: {why}", { why: p.error.message }))}</span>${p.error.fix ? `<code>${esc(p.error.fix)}</code><button class="sbtn copy" data-copy="${esc(p.error.fix)}">${esc(t("Copy"))}</button>` : ""}${scope ? `<span class="dim">${esc(t("Then press R. Repos open as usual meanwhile."))}</span>` : ""}</div>`,
       );
     }
     if (p.rateLow) out.push(`<div class="banner">${esc(t("GitHub's rate for this hour is low: reading again after {time}.", { time: clock(p.rateLow.resetAt) }))}</div>`);
     for (const [r, f] of Object.entries(p.repoFacts ?? {})) if (f.error) out.push(`<div class="banner bad">${esc(r)}: ${esc(f.error)}</div>`);
-    return out.join("");
+    return out.join("") + updatesBox() + viewBar();
+  }
+
+  // -- a Project's status updates, under its title: the last one (the earlier ones and its whole text on a click), and the one the agent proposed, dashed --
+
+  function updatesBox() {
+    if (p.kind !== "project") return "";
+    const ups = p.project?.updates ?? [];
+    const drafts = waitingProps().filter((x) => x.do === "status-update");
+    let html = "";
+    for (const x of drafts) {
+      const c = x.content ?? {};
+      html += `<div class="upd draft" data-prop="${esc(x.id)}"><div class="uh"><span class="stat ${statusClass(c.status)}">${esc(statusText(c.status, t))}</span><b>${esc(t("Proposed update"))}</b><span class="dim">${esc(draftLine(x, { t, day }))}</span><span class="sp"></span><button class="sbtn open-changes" data-prop="${esc(x.id)}">${esc(t("Open in Changes"))}</button></div><div class="ub">${esc(firstLines(c.body, 3).text)}</div></div>`;
+    }
+    if (!ups.length) return html;
+    const [last, ...earlier] = ups;
+    const one = (u, whole) => {
+      const body = whole ? { text: u.body, more: false } : firstLines(u.body, 3);
+      return `<div class="uh"><span class="stat ${statusClass(u.status)}">${esc(statusText(u.status, t))}</span><b>${esc(t("Status update"))}</b><span class="dim">${esc(updateLine(u, { t, day }))}</span></div>${body.text ? `<div class="ub${whole ? " whole" : ""}">${esc(body.text)}${body.more ? "…" : ""}</div>` : ""}`;
+    };
+    const more = earlier.length || firstLines(last.body, 3).more;
+    const total = Math.max(p.project.updatesTotal ?? ups.length, ups.length);
+    html += `<div class="upd${state.updOpen ? " open" : ""}">${one(last, state.updOpen)}${more ? `<button class="more upd-more">${esc(state.updOpen ? t("Less") : earlier.length ? t("{n} earlier", { n: total - 1 }) : t("Whole text"))} <span aria-hidden="true">${state.updOpen ? "⌃" : "⌄"}</span></button>` : ""}${state.updOpen ? earlier.map((u) => `<div class="uearlier">${one(u, true)}</div>`).join("") + (total > ups.length ? `<a class="dim" href="${esc(p.project.url)}" target="_blank" rel="noopener">${esc(t("The rest on GitHub ↗"))}</a>` : "") : ""}</div>`;
+    return html;
+  }
+
+  // -- a saved view picked: what it is, GitHub's filter as written there, and how many GitHub picked --
+
+  function viewBar() {
+    const v = state.saved;
+    if (!v) return "";
+    const how = shownBy(v);
+    const shown = how.by === "columns" ? t("saved on GitHub · columns by {field}", { field: how.field }) : how.by === "group" ? t("saved on GitHub · grouped by {field}", { field: how.field }) : t("saved on GitHub");
+    const url = `${p.project?.url ?? ""}/views/${v.number}`;
+    return (
+      `<div class="viewbar"><b>${esc(v.name)}</b><span class="dim">${esc(shown)}</span>${v.filter ? `<code>${esc(v.filter)}</code>` : `<span class="dim">${esc(t("no filter"))}</span>`}` +
+      `<span class="dim">${esc(t("{n}, picked by GitHub", { n: v.total }))}${v.unknown ? ` · ${esc(t("{n} not read here", { n: v.unknown }))}` : ""}</span><span class="sp"></span>` +
+      `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(v.layout === "roadmap" ? t("Its timeline on GitHub ↗") : t("Open on GitHub ↗"))}</a><button class="x vb-clear" aria-label="${esc(t("Leave the saved view"))}">×</button></div>`
+    );
+  }
+
+  /** The person picks a saved view (again: lets it go): GitHub is asked which items it picks, and it opens in its layout. */
+  async function pickSaved(number) {
+    if (state.saved?.number === number) return void leaveSaved();
+    const v = (p.project?.views ?? []).find((x) => x.number === number);
+    if (!v) return;
+    const no = viewRefused(p.host, t);
+    if (no) return void say(no);
+    state.savedBusy = number;
+    renderRail();
+    try {
+      const r = await api.view(id, number);
+      state.saved = { ...r.view, asked: r.batch.asked, keys: new Set(r.batch.keys), order: r.batch.order ?? r.batch.keys, total: r.batch.total, unknown: r.batch.unknown };
+      state.savedKept[number] = { asked: r.batch.asked, n: r.batch.total };
+      const how = layoutOf(r.view, p.project?.fields ?? []);
+      state.view = how.view;
+      if (how.view === "board" && how.columns) state.columns = how.columns;
+      if (how.view === "list" && how.groupBy !== undefined) state.groupBy = how.groupBy;
+      state.open = null;
+      state.group = null;
+    } catch (e) {
+      say(e.lacks ? viewRefused({ ...p.host, lacks: ["itemsQuery"] }, t) : t("GitHub could not be read: {why}", { why: e.message }));
+    }
+    state.savedBusy = null;
+    state.railOpen = false;
+    layout();
+    renderRail();
+    renderMain();
+  }
+  function leaveSaved() {
+    state.saved = null;
+    renderRail();
+    renderMain();
+  }
+  /** After a sync: the view picked is asked again (its items as of this sync), quietly; it stays as it was if GitHub cannot be read. */
+  async function savedAgain() {
+    const v = state.saved;
+    if (!v || v.asked === p.syncedAt || state.savedBusy !== null) return;
+    state.savedBusy = v.number;
+    try {
+      const r = await api.view(id, v.number);
+      if (state.saved?.number === v.number) state.saved = { ...r.view, asked: r.batch.asked, keys: new Set(r.batch.keys), order: r.batch.order ?? r.batch.keys, total: r.batch.total, unknown: r.batch.unknown };
+      state.savedKept[v.number] = { asked: r.batch.asked, n: r.batch.total };
+    } catch {
+      // Kept as it was asked: the bar still says when.
+    }
+    state.savedBusy = null;
+    renderRail();
+    renderMain();
   }
   const filterChips = () => {
     const f = state.filter;
@@ -758,10 +881,11 @@ async function showProject(id) {
       main.innerHTML = `<article class="read" aria-label="${esc(t("The chosen item"))}"></article>`;
       return renderDetail(main.querySelector(".read"), true);
     }
+    // In a saved view, its order as the server gave it (its one sort field, else as on the board); else the latest changed first.
     const list = openItems()
       .filter(passes)
       .filter((i) => state.show === "all" || i.kind === state.show)
-      .sort((a, b) => cmp(b.updatedAt ?? "", a.updatedAt ?? ""));
+      .sort(state.saved ? inOrder(state.saved.order) : (a, b) => cmp(b.updatedAt ?? "", a.updatedAt ?? ""));
     const groups = listGroups(list);
     const pins = pinsOf();
     const fields = p.kind === "project" ? fieldDefs().filter((f) => `field:${f.name}` !== state.groupBy).slice(0, 3) : [];
@@ -1203,6 +1327,13 @@ async function showProject(id) {
     if (merge) return void ownFromItem(merge.dataset.ownMerge);
     const copy = e.target.closest(".copy");
     if (copy) return void navigator.clipboard?.writeText(copy.dataset.copy).catch(() => {});
+    if (e.target.closest(".upd-more")) {
+      state.updOpen = !state.updOpen;
+      return void renderMain();
+    }
+    const opens = e.target.closest(".open-changes");
+    if (opens) return void focusProposal(opens.dataset.prop);
+    if (e.target.closest(".vb-clear")) return void leaveSaved();
     const clear = e.target.closest("[data-clear]");
     if (clear) {
       if (clear.dataset.clear === "field") state.filter.field = null;
@@ -1545,8 +1676,13 @@ async function showProject(id) {
       html += `<button class="fr${cur ? " cur" : ""}" data-finding="${idx}"><span class="sym">${f.rule === "looks-duplicate" ? "≈" : "·"}</span><span>${esc(RULE_LABEL[f.rule]?.() ?? f.rule)}</span><span class="c">${f.items.length || ""}</span><span class="refs">${esc([where, refs].filter(Boolean).join(" · "))}</span></button>`;
       // The cards whose Status is behind the facts move with one click: each sent from here, in Changes, with Undo.
       const move = f.rule === "column-behind" && f.moves?.length ? `<button class="sbtn primary move-these">${esc(t("Move these {n}", { n: f.moves.length }))}</button>` : "";
-      if (cur) html += `<div class="fnote">${f.detail ? esc(f.detail) : ""}${f.items.length ? `<div class="act">${move}<button class="sbtn comment-finding">${esc(t("Comment on them"))} <kbd>C</kbd></button></div>` : ""}</div>`;
+      // An old status update: its facts in the page's words, and a draft asked of the agent (a proposal, sent only when applied).
+      if (cur && f.rule === "status-update-old") html += `<div class="fnote">${esc(oldUpdateText(f, { t, day }))} ${esc(t("A status update is said in your name: the agent can draft one from these facts, and it goes to GitHub only when you apply it. It can be deleted afterwards."))}<div class="act"><button class="sbtn comment-finding">${esc(t("Ask for a draft"))} <kbd>C</kbd></button><a class="sbtn" href="${esc(p.project?.url ?? "")}" target="_blank" rel="noopener">${esc(t("Open the updates on GitHub ↗"))}</a></div></div>`;
+      else if (cur) html += `<div class="fnote">${f.detail ? esc(f.detail) : ""}${f.items.length ? `<div class="act">${move}<button class="sbtn comment-finding">${esc(t("Comment on them"))} <kbd>C</kbd></button></div>` : ""}</div>`;
     });
+    // What this GitHub lacks (an older GitHub Enterprise Server): what needs it is refused here, with why.
+    const lacks = lacksNote(p.host, t);
+    if (lacks) html += `<div class="cap">${esc(t("This GitHub"))}</div><div class="gnote">${esc(lacks)}</div>`;
     html += `</div><div class="keys"><span><kbd>↵</kbd> ${esc(t("Show them"))}</span><span><kbd>C</kbd> ${esc(t("Comment on them"))}</span></div>`;
     side.innerHTML = html;
   }
@@ -1972,10 +2108,12 @@ async function showProject(id) {
     if (prop) d = { items: prop.target?.key && items.has(prop.target.key) ? [prop.target.key] : [], proposal: { id: prop.id, do: prop.do, what: prop.what, title: prop.target?.title ?? null } };
     else if (state.part && items.has(state.part.key)) d = { items: [state.part.key], part: { kind: state.part.kind, name: state.part.name } };
     else if (state.checked.size) d = { items: [...state.checked] };
-    else if (f && f.items.length) d = findingGroup(f);
+    else if (f && (f.items.length || f.rule === "status-update-old")) d = findingGroup(f);
     else if (state.group) d = { ...state.group };
     else if (items.has(state.open ?? state.sel)) d = { items: [state.open ?? state.sel] };
     pointAt(d);
+    // Asking for a status update's draft: the words to the agent are there to send or change.
+    if (f?.rule === "status-update-old" && d?.group?.rule === "status-update-old" && !(state.texts.new ?? "").trim()) state.texts.new = t("Draft a status update from these facts: what was closed since the last one, what lags behind, how the milestones and iterations stand.");
     state.part = null;
     state.propFocus = false;
     state.side = "comments";
@@ -2532,6 +2670,7 @@ async function showProject(id) {
       else if (JSON.stringify(p.marks ?? []) !== marksBefore) renderComments();
       if (state.picker) renderPicker();
       if (state.detail && items.get(state.detail.key)?.updatedAt !== before) loadDetail(state.detail.key, true);
+      if (state.saved && state.saved.asked !== p.syncedAt) savedAgain();
     } catch (e) {
       if (e.code === "NotFound") gone(t("This project was closed."));
     }

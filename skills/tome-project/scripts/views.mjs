@@ -13,6 +13,8 @@ const DAY = 24 * 3600 * 1000;
 export const QUIET_DAYS = 14;
 export const REVIEW_WAIT_DAYS = 3;
 export const DUE_DAYS = 7;
+/** A Project's last status update older than this, with items still open on it: Review names it. */
+export const UPDATE_DAYS = 7;
 /** How far back People counts what was done (closedLately): the issues closed as completed and the pull requests merged. */
 export const CLOSED_DAYS = 14;
 
@@ -21,7 +23,7 @@ export const RULES = {
   pr: ["checks-failing", "conflicts", "ready-to-merge", "review-waiting", "from-bot"],
   issue: ["not-triaged", "looks-duplicate", "assigned-quiet", "merged-still-open"],
   repo: ["milestone-due", "main-failing", "unreleased"],
-  project: ["column-behind", "no-status", "not-on-board"],
+  project: ["column-behind", "no-status", "not-on-board", "status-update-old"],
 };
 export const ALL_RULES = Object.values(RULES).flat();
 
@@ -213,6 +215,24 @@ export function review(snap, at = Date.now()) {
     // Open in a linked repo and not on the board: issues; pull requests only when they close no issue on it and are not a bot's.
     const off = Object.values(snap.items).filter((i) => i.inProject === false && open(i) && snap.project.repos.includes(i.repo) && (i.kind === "issue" || (i.kind === "pr" && !i.bot && !closesBoardIssue(snap, i))));
     add("not-on-board", "project", off);
+    // Its last status update is more than UPDATE_DAYS old while items are still open on it. A Project that never had
+    // one is not named: some keep none. The facts since it, for a draft: what was closed, and its status then.
+    const last = snap.project.updates?.[0];
+    const openNow = viewItems(snap).filter(open);
+    if (last?.at && older(last.at, UPDATE_DAYS, at) && openNow.length) {
+      const closed = Object.values(snap.items).filter((i) => i.inProject === true && !open(i) && Date.parse(i.closedAt ?? i.mergedAt ?? 0) > Date.parse(last.at));
+      const days = Math.floor((at - Date.parse(last.at)) / DAY);
+      out.push({
+        rule: "status-update-old",
+        group: "project",
+        items: [],
+        detail: `The last status update is ${days} days old (${last.status ?? "no status"}, ${last.at.slice(0, 10)}${last.target ? `, target ${last.target}` : ""}); since then ${closed.length} items were closed, and ${openNow.length} are open.`,
+        update: { id: last.id, status: last.status, at: last.at, target: last.target ?? null, by: last.by },
+        days,
+        closedSince: closed.map((i) => i.key),
+        open: openNow.length,
+      });
+    }
   }
   return out;
 }
@@ -241,6 +261,8 @@ export function inGroup(item, by, value) {
  */
 export function matches(snap, item, f = {}) {
   const none = (v) => v === "none" || v === "";
+  // A saved view picked: only the items GitHub said it picks (saved.withViewKeys).
+  if (f.keys instanceof Set && !f.keys.has(item.key)) return false;
   if (f.milestone !== undefined && f.milestone !== null && !(none(f.milestone) ? !item.milestone : item.milestone === f.milestone)) return false;
   if (f.label !== undefined && f.label !== null && !(none(f.label) ? !item.labels?.length : (item.labels ?? []).includes(f.label))) return false;
   if (f.assignee !== undefined && f.assignee !== null) {

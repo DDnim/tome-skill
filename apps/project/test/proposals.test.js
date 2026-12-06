@@ -121,6 +121,7 @@ test("everything said in the person's name is kept as a proposal, checked agains
       { do: "draft", title: "Release notes for v0.9", body: "What changed since v0.8." },
       { do: "draft-edit", item: "draft:PVTI_d1", title: "Homebrew formula for every skill" },
       { do: "draft-to-issue", item: "draft:PVTI_d1", repo: "app" },
+      { do: "status-update", status: "At risk", body: "Two of the five open issues lag behind.", start: "2026-12-01", target: "2026-12-20" },
     ],
   });
   assert.deepEqual(r.done, []);
@@ -137,14 +138,15 @@ test("everything said in the person's name is kept as a proposal, checked agains
   // The page has them: how many wait, and a mark on each item they are on.
   const ctx = {};
   const view = await shown(ctx, entry);
-  assert.equal(view.waiting, 6);
+  assert.equal(view.waiting, 7);
+  assert.deepEqual(list[6].content, { status: "at-risk", body: "Two of the five open issues lag behind.", start: "2026-12-01", target: "2026-12-20" }, "a status update: its words as GitHub's status, its days");
   assert.deepEqual(view.marks[K(61)].map((m) => m.do), ["comment"]);
   assert.deepEqual(view.marks["draft:PVTI_d1"].map((m) => m.do), ["draft-edit", "draft-to-issue"]);
   // The command only lists them.
   const out = cli("proposals", entry.id);
   assert.equal(out.status, 0, out.stderr);
   const listed = JSON.parse(out.stdout);
-  assert.equal(listed.waiting, 6);
+  assert.equal(listed.waiting, 7);
   assert.match(listed.note, /Only the person sends these/);
   assert.deepEqual(mutations(since()), []);
 });

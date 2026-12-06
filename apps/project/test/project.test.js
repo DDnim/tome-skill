@@ -397,7 +397,8 @@ test("apply proposes what is said in the person's name, refuses what is not a ch
   assert.match(r.refused.find((x) => x.do === "merge").why, /merge is for a pull request/);
   assert.match(r.refused.find((x) => x.do === "transfer").why, /transfer: give to/);
   assert.match(r.refused.find((x) => x.do === "delete").why, /use "delete-issue"/);
-  assert.match(r.refused.find((x) => x.do === "status-update").why, /in the person's name/);
+  // A status update is a GitHub Project's: repos have none (see the status updates' own tests).
+  assert.match(r.refused.find((x) => x.do === "status-update").why, /not a GitHub Project/);
   assert.match(r.refused.find((x) => x.do === "title").why, /"edit" with "title"/);
   assert.match(r.refused.find((x) => x.do === "sub-issue").why, /"new-issue" with "parent"/);
   assert.match(r.refused.find((x) => x.do === "rename-repo").why, /not a change made from here/);
@@ -1393,8 +1394,8 @@ test("the page asks People with its split; the project's items hold what was don
 // ---- the page's words ----
 
 test("the page has every word it shows in Chinese and Japanese", async () => {
-  // The page, and what its Changes panel and its marks work out apart from it.
-  const page = ["page.js", "changes.js", "marks.js"].map((f) => fs.readFileSync(path.join(scripts, "page", f), "utf8")).join("\n");
+  // The page, and what its modules (Changes, the marks, saved views, status updates) work out apart from it.
+  const page = fs.readdirSync(path.join(scripts, "page")).filter((f) => f.endsWith(".js") && f !== "words.js").sort().map((f) => fs.readFileSync(path.join(scripts, "page", f), "utf8")).join("\n");
   const keys = new Set([...page.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)));
   assert.ok(keys.size > 150, `${keys.size} words`);
   const { tables } = await import(path.join(scripts, "page/words.js"));

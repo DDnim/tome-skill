@@ -158,7 +158,7 @@ function issueNode(repo, i) {
   const children = kids.map((x) => x.c);
   const prs = r.pulls.filter((p) => (p.closes ?? []).includes(i.number));
   const type = i.type ? (r.issueTypes ?? []).find((t) => t.name === i.type) : null;
-  return {
+  return lacking({
     __typename: "Issue",
     id: i.nodeId ?? ID.issue(repo, i.number),
     number: i.number,
@@ -191,7 +191,13 @@ function issueNode(repo, i) {
     prs: { nodes: prs.map((p) => ref(repo, p.number)) },
     projects: projectItemsOf(repo, i.number),
     projectItems: projectItemsOf(repo, i.number),
-  };
+  });
+}
+/** As an older GitHub Enterprise Server: what it has not is not there (the query cannot have asked for it). */
+const LACK_FIELDS = { subIssues: ["parent", "subIssuesSummary", "subs", "parentIssue"], issueTypes: ["issueType"], blockedBy: ["issueDependenciesSummary", "blockers", "blockedBy", "blocks"], closedByPrs: ["closedByPullRequestsReferences", "prs"] };
+function lacking(node) {
+  for (const cap of world.lacks ?? []) for (const f of LACK_FIELDS[cap] ?? []) delete node[f];
+  return node;
 }
 
 const FAILED = ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"];
@@ -320,6 +326,69 @@ function projectByItem(id) {
   return null;
 }
 const projectById = (id) => Object.values(world.projects ?? {}).find((p) => p.id === id);
+const lacks = (cap) => (world.lacks ?? []).includes(cap);
+
+/**
+ * A Project's status update as GitHub answers it. In the world:
+ * `project.statusUpdates` [{id, status: "ON_TRACK"…|null, body, start,
+ * target, by, at, updatedAt}], newest first.
+ */
+const updateNode = (u) => ({ id: u.id, status: u.status ?? null, body: u.body ?? "", startDate: u.start ?? null, targetDate: u.target ?? null, createdAt: u.at, updatedAt: u.updatedAt ?? u.at, creator: { login: u.by } });
+function updateById(id) {
+  for (const p of Object.values(world.projects ?? {})) {
+    const u = (p.statusUpdates ?? []).find((x) => x.id === id);
+    if (u) return { p, u };
+  }
+  return null;
+}
+/**
+ * A saved view as GitHub answers it. In the world: `project.views` [{number,
+ * name, layout: "BOARD_LAYOUT"…, filter (null: none), sort: [{field, desc}],
+ * group: [field], columns: field}] (fields by name). On a GitHub without the
+ * view's sort and grouping, those are not there.
+ */
+function viewNode(p, x) {
+  const common = (name) => {
+    const f = p.fields.find((y) => y.name === name) ?? { name, dataType: name.toUpperCase() };
+    return { name: f.name, dataType: f.dataType };
+  };
+  const n = { id: x.id ?? `PVTV_${p.number}_${x.number}`, number: x.number, name: x.name, layout: x.layout ?? "TABLE_LAYOUT", filter: x.filter ?? null };
+  if (!lacks("viewFields")) {
+    n.sortByFields = { nodes: (x.sort ?? []).map((s) => ({ direction: s.desc ? "DESC" : "ASC", field: common(s.field) })) };
+    n.groupByFields = { nodes: (x.group ?? []).map(common) };
+    n.verticalGroupByFields = { nodes: x.columns ? [common(x.columns)] : [] };
+  }
+  return n;
+}
+/**
+ * The items a view's filter picks, as GitHub would: `project.viewResults`
+ * {filter: [item id]} when the world says so; else a few of GitHub's
+ * qualifiers (is:issue — drafts too —, is:pr, is:draft, status:…, -status:…,
+ * no:status, label:…, no:assignee), every other word let pass (GitHub never
+ * says a filter is wrong). Archived items never.
+ */
+function pickedBy(p, q) {
+  const live = p.items.filter((it) => !it.archived);
+  if (p.viewResults && Object.hasOwn(p.viewResults, q)) return live.filter((it) => p.viewResults[q].includes(it.id));
+  const statusOf = (it) => (it.values ?? {}).Status ?? null;
+  const contentOf = (it) => (it.content ? world.repos[it.content.repo]?.issues.find((x) => x.number === it.content.number) ?? world.repos[it.content.repo]?.pulls.find((x) => x.number === it.content.number) : null);
+  const isPr = (it) => Boolean(it.content && world.repos[it.content.repo]?.pulls.some((x) => x.number === it.content.number));
+  const unquote = (s) => s.replace(/^"|"$/g, "").toLowerCase();
+  let out = live;
+  for (const w of String(q).match(/-?[\w-]+:(?:"[^"]*"|\S+)|\S+/g) ?? []) {
+    const [k, ...rest] = w.split(":");
+    const val = unquote(rest.join(":"));
+    if (w === "is:issue") out = out.filter((it) => !isPr(it));
+    else if (w === "is:pr") out = out.filter(isPr);
+    else if (w === "is:draft") out = out.filter((it) => Boolean(it.draft));
+    else if (k === "status") out = out.filter((it) => (statusOf(it) ?? "").toLowerCase() === val);
+    else if (k === "-status") out = out.filter((it) => (statusOf(it) ?? "").toLowerCase() !== val);
+    else if (w === "no:status") out = out.filter((it) => !statusOf(it));
+    else if (k === "label") out = out.filter((it) => (contentOf(it)?.labels ?? []).some((l) => l.toLowerCase() === val));
+    else if (w === "no:assignee") out = out.filter((it) => !(contentOf(it)?.assignees ?? it.draft?.assignees ?? []).length);
+  }
+  return out;
+}
 
 // ---- answers ----
 
@@ -389,6 +458,17 @@ function query(op, v, text) {
       };
       proj.repositories = { nodes: (p.repos ?? []).map((nameWithOwner) => ({ nameWithOwner })) };
       proj.fields = { nodes: p.fields.map(fieldNode) };
+      // Its status updates, newest first (GitHub's default order), as many as asked; its saved views.
+      if (!lacks("statusUpdates")) {
+        const n = Number(/statusUpdates\(first: (\d+)/.exec(text)?.[1] ?? 1);
+        proj.statusUpdates = { totalCount: (p.statusUpdates ?? []).length, nodes: (p.statusUpdates ?? []).slice(0, n).map(updateNode) };
+      }
+      proj.views = { nodes: (p.views ?? []).map((x) => viewNode(p, x)) };
+    }
+    // An older GitHub Enterprise Server has no archivedStates: its items list holds the archived ones too.
+    if (lacks("archivedStates")) {
+      delete proj.archived;
+      proj.items.nodes = p.items.map((it) => itemNode(p, it));
     }
     return out({ data: { rateLimit: rate(), viewer: { login: world.viewer }, owner: { projectV2: proj } } });
   }
@@ -452,6 +532,36 @@ function query(op, v, text) {
     const end = v.cursor ? Number(v.cursor) : all.length;
     const start = Math.max(0, end - size);
     return out({ data: { node: { __typename: t.kind === "pr" ? "PullRequest" : "Issue", comments: { pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) }, nodes: all.slice(start, end) } } } });
+  }
+  if (op === "LookUpdates") {
+    needScope();
+    const p = projectById(v.id);
+    if (!p) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
+    // Newest first, a page of `first: N` from the cursor (an offset here).
+    const size = Number(/statusUpdates\(first: (\d+)/.exec(text)?.[1] ?? 20);
+    const all = p.statusUpdates ?? [];
+    const from = v.cursor ? Number(v.cursor) : 0;
+    const to = Math.min(all.length, from + size);
+    return out({ data: { node: { statusUpdates: { pageInfo: { hasNextPage: to < all.length, endCursor: to < all.length ? String(to) : null }, nodes: all.slice(from, to).map(updateNode) } } } });
+  }
+  if (op === "UpdateNow") {
+    needScope();
+    const got = updateById(v.id);
+    if (!got) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
+    const n = updateNode(got.u);
+    return out({ data: { node: { __typename: "ProjectV2StatusUpdate", id: n.id, body: n.body, status: n.status, startDate: n.startDate, targetDate: n.targetDate } } });
+  }
+  if (op === "ViewItems") {
+    needScope();
+    const p = projectById(v.id);
+    if (!p) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
+    // The items a filter picks, ids only, a page of 100 (`world.pageSize` when smaller) from the cursor: never an error.
+    (world.viewQueries ??= []).push(v.q);
+    const picked = pickedBy(p, v.q);
+    const size = Math.min(100, world.pageSize ?? 100);
+    const from = v.endCursor ? Number(v.endCursor) : 0;
+    const to = Math.min(picked.length, from + size);
+    return out({ data: { rateLimit: rate(), node: { items: { totalCount: picked.length, pageInfo: { hasNextPage: to < picked.length, endCursor: to < picked.length ? String(to) : null }, nodes: picked.slice(from, to).map((it) => ({ id: it.id })) } } } });
   }
   if (op === "LookDrafts") {
     needScope();
@@ -883,6 +993,25 @@ function mutation(field, input) {
       list.push(review);
       touch(t.item);
       return { pullRequestReview: { id: review.id, url: `${WEB}/${t.repo}/pull/${t.item.number}#pullrequestreview-${list.length}`, state, submittedAt: review.at } };
+    }
+    case "createProjectV2StatusUpdate": {
+      needScope();
+      const p = projectById(input.projectId);
+      if (!p) throw new No(`Could not resolve to a node with the global id of '${input.projectId}'`, "NOT_FOUND");
+      // As GitHub: something must be set; the status one of its five; dates YYYY-MM-DD; no check that the start is before the target.
+      if (!input.body && !input.status && !input.startDate && !input.targetDate) throw new No("status, start date, target date or body must be present");
+      if (input.status && !["INACTIVE", "ON_TRACK", "AT_RISK", "OFF_TRACK", "COMPLETE"].includes(input.status)) throw new No(`Argument 'status' on InputObject 'CreateProjectV2StatusUpdateInput' has an invalid value (${input.status}).`, "argumentLiteralsIncompatible");
+      for (const d of [input.startDate, input.targetDate]) if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new No(`Could not coerce value "${d}" to Date`, "argumentLiteralsIncompatible");
+      const u = { id: `PVTSU_${p.number}_${(world.updateSeq = (world.updateSeq ?? 0) + 1)}`, status: input.status ?? null, body: input.body ?? "", start: input.startDate ?? null, target: input.targetDate ?? null, by: world.viewer, at: nowIso() };
+      (p.statusUpdates ??= []).unshift(u);
+      return { statusUpdate: updateNode(u) };
+    }
+    case "deleteProjectV2StatusUpdate": {
+      needScope();
+      const got = updateById(input.statusUpdateId);
+      if (!got) throw new No(`Could not resolve to a node with the global id of '${input.statusUpdateId}'`, "NOT_FOUND");
+      got.p.statusUpdates = got.p.statusUpdates.filter((x) => x !== got.u);
+      return { deletedStatusUpdateId: got.u.id };
     }
     case "deleteProjectV2Item": {
       const { p, it } = projectItem();

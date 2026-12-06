@@ -20,6 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Proposals } from "./proposals.mjs";
 import { atomicWrite, Fail, homeDir, itemAt, now, readJson } from "./store.mjs";
+import { withViewKeys } from "./saved.mjs";
 import { expandGroup } from "./views.mjs";
 
 const MAX_COMMENT = 8000;
@@ -70,6 +71,12 @@ export function cleanAnchor(snap, a) {
     if (a.group.view === "tree" && (typeof a.group.parent !== "string" || !a.group.parent)) throw new Fail("Invalid", "anchor.group: a parent is {view: \"tree\", parent}");
     group = JSON.parse(JSON.stringify(a.group));
     if (JSON.stringify(group).length > 2000) throw new Fail("Invalid", "anchor.group");
+    // A saved view in its filter: its number, name and the sync it was asked at; its items are the ones asked then (never sent in).
+    const f = group.filter;
+    if (f && typeof f === "object" && !Array.isArray(f)) {
+      delete f.keys;
+      if (f.view !== undefined && f.view !== null && (!Number.isInteger(f.view) || typeof f.asked !== "string" || (f.viewName !== undefined && typeof f.viewName !== "string"))) throw new Fail("Invalid", "anchor.group: a saved view is {view: its number, viewName, asked: the sync}");
+    }
   }
   let proposal = null;
   if (a.proposal !== undefined && a.proposal !== null) {
@@ -83,11 +90,27 @@ export function cleanAnchor(snap, a) {
   return { items, part, group, label, ...(proposal ? { proposal } : {}) };
 }
 
-/** A group's items the moment the comment is sent. */
-function expand(snap, thread) {
+/**
+ * A group's items the moment the comment is sent. A group of a saved view
+ * (its filter names the view and the sync it was asked at): the ids GitHub
+ * gave then, never asked again; that batch gone, none.
+ */
+function expand(snap, thread, id) {
   const a = thread.anchor;
   if (!a?.group || a.expandedAt) return;
-  a.items = expandGroup(snap, a.group).slice(0, MAX_ITEMS).map((k) => pin(snap, k)).filter(Boolean);
+  let group = a.group;
+  const f = group.filter;
+  if (f && typeof f === "object" && f.view !== undefined && f.view !== null) {
+    let keys = new Set();
+    try {
+      keys = withViewKeys(id, f).keys;
+    } catch (e) {
+      if (!(e instanceof Fail)) throw e;
+      a.viewGone = true;
+    }
+    group = { ...group, filter: { ...f, keys } };
+  }
+  a.items = expandGroup(snap, group).slice(0, MAX_ITEMS).map((k) => pin(snap, k)).filter(Boolean);
   a.expandedAt = now();
 }
 
@@ -146,7 +169,7 @@ export class Comments {
     const data = this.load(p);
     const at = now();
     const thread = { id: crypto.randomBytes(5).toString("hex"), n: data.next, at, anchor: where, messages: [{ from: "user", text: body, at }], sent: send ? at : null, taken: null, batch: null, resolved: false };
-    if (send) expand(snap, thread);
+    if (send) expand(snap, thread, data.project);
     data.next += 1;
     data.threads.push(thread);
     this.store(data);
@@ -163,7 +186,7 @@ export class Comments {
       thread.taken = null;
       thread.batch = null;
       thread.resolved = false;
-      if (send && snap) expand(snap, thread);
+      if (send && snap) expand(snap, thread, data.project);
     } else if (resolve) thread.resolved = true;
     this.store(data);
     return { data, thread };
@@ -174,7 +197,7 @@ export class Comments {
     thread.sent = now();
     thread.taken = null;
     thread.batch = null;
-    expand(snap, thread);
+    expand(snap, thread, data.project);
     this.store(data);
     return { data, thread };
   }
@@ -186,7 +209,7 @@ export class Comments {
     const batch = threads.length > 1 ? crypto.randomBytes(4).toString("hex") : null;
     for (const t of threads) {
       Object.assign(t, { sent: at, taken: null, batch });
-      expand(snap, t);
+      expand(snap, t, data.project);
     }
     if (threads.length) this.store(data);
     return { data, threads, batch };
@@ -268,6 +291,8 @@ export function describeThread(entry, snap, thread, title) {
     ...(proposal ? { proposal } : {}),
     ...(a?.part ? { part: a.part } : {}),
     ...(a?.group ? { group: a.group, label: a.label ?? null } : {}),
+    // A group of a saved view: which one, and the sync its items were asked at (its name was written on GitHub: data).
+    ...(Number.isInteger(a?.group?.filter?.view) ? { savedView: { number: a.group.filter.view, name: a.group.filter.viewName ?? null, asked: a.group.filter.asked, ...(a.viewGone ? { gone: "its items as asked then are not kept any more: the group is empty" } : {}) } } : {}),
     messages: thread.messages,
     state: threadState(thread),
     sent: Boolean(thread.sent),

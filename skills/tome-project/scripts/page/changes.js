@@ -9,6 +9,8 @@
 // one stays new when Changes is closed and opened again: only their check
 // makes it seen.
 
+import { statusText } from "./updates.js";
+
 export const SENDABLE = ["waiting", "failed", "unsure"];
 export const canSend = (x) => SENDABLE.includes(x.state) && !x.stale;
 /** Seconds until an unclear one may be applied again (its last try may still land on GitHub till then); 0: now. */
@@ -141,6 +143,7 @@ export function problemText(x, t) {
       archived: () => t("Not sent: the repo is archived now, and GitHub lets nothing be written there."),
       missing: () => t("Not sent: a label, milestone, type or person it names is not there any more."),
       unread: () => t("Not sent: GitHub could not be read to check it first. Apply again in a while."),
+      host: () => t("Not sent: this GitHub does not have what it needs (see Review)."),
     }[p.code];
     return { kind: "held", text: said ? said() : t("Not sent: a check before sending turned it down.") };
   }
@@ -155,7 +158,7 @@ export function problemText(x, t) {
 }
 
 /** What each kind said in the person's name is called on its head. */
-const KIND_WORD = { comment: (t) => t("Comment on"), "new-issue": (t) => t("New issue in"), edit: (t) => t("Edit"), draft: (t) => t("New draft"), "draft-edit": (t) => t("Edit the draft"), "draft-to-issue": (t) => t("Turn the draft into an issue of") };
+const KIND_WORD = { comment: (t) => t("Comment on"), "new-issue": (t) => t("New issue in"), edit: (t) => t("Edit"), draft: (t) => t("New draft"), "draft-edit": (t) => t("Edit the draft"), "draft-to-issue": (t) => t("Turn the draft into an issue of"), "status-update": (t) => t("Status update of the Project") };
 export const SAID_KINDS = Object.keys(KIND_WORD);
 
 /**
@@ -181,6 +184,11 @@ export function proposalBody(x, { esc, t, refOf }) {
   const quote = (s2) => `<blockquote>${esc(s2)}</blockquote>`;
   const chip = (s2) => `<span class="chip">${esc(s2)}</span>`;
   if (x.do === "comment") return quote(c.body);
+  if (x.do === "status-update") {
+    // Its status, start and target as GitHub will show them, then its words.
+    const facts = [chip(statusText(c.status, t)), c.start ? chip(t("start {date}", { date: c.start })) : "", c.target ? chip(t("target {date}", { date: c.target })) : ""].filter(Boolean);
+    return `<div class="pf">${facts.join("")}</div>${quote(c.body)}`;
+  }
   if (x.do === "new-issue" || x.do === "draft") {
     const facts = [
       ...(c.labels ?? []).map(chip),
