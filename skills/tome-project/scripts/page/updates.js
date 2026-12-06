@@ -64,6 +64,7 @@ export function loginWords(error, t) {
     if (who.login) return t("Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. Run it once in a terminal:", { login: who.login });
     return t("Reading a GitHub Project needs the project scope, which gh's login does not have yet. Run it once in a terminal:");
   }
+  if (who.other) return t("This project goes as {login} by ${name}, and {name} here holds {other}'s token: nothing read here was kept. Stop the page and open the project again from the shell it was opened in; or open it again here without --as to have it go as {other} from now on.", { login: who.login ?? "?", name: who.source, other: who.other });
   if (who.absent) return t("This project goes as {login} by ${name}, and {name} is not set where the page runs: nothing is read or sent. Start the page from a shell where {name} is set (stop it, then open the project there), or open the project with --as one of gh's logins.", { login: who.login ?? "?", name: who.source });
   if (who.source && !who.login) return t("{host} does not take the token in ${name}: set it to a good token, or unset it and log gh in.", { host: who.host ?? "GitHub", name: who.source });
   if (who.login) return t("gh has no login as {login} on {host}: nothing was sent. Run it once in a terminal:", { login: who.login, host: who.host });

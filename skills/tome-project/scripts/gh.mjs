@@ -19,8 +19,12 @@
 //   nothing as it (gh would go as some other login). Before changes, GitHub
 //   is asked who that is (1 point): another login than the project's, and
 //   nothing is sent. The answer is kept for the process only when that
-//   variable is set in it (its token is one login's whoever switches gh);
-//   else it is asked again for each batch (`oneBatch`).
+//   variable is set in it (its token is one login's whoever switches gh).
+//   Else (an older gh) a batch of changes (`oneBatch`) is pinned to the
+//   token gh gives at its first change (`gh auth token --hostname H`): its
+//   login asked once, every later call of the batch goes with that token
+//   (gh switched meanwhile changes nothing of it); a gh with no `auth
+//   token` (older than 2.17) is asked before each change.
 // A call with no account is not sent.
 //
 // `$TOME_PROJECT_GH` names another gh (the tests' fake one): an executable,
@@ -115,6 +119,9 @@ export async function run(args, { input = null, cwd = undefined, ms = RUN_MS, ba
   if (acct.via === "gh") {
     // gh's own account: its variable as it is; none passes through here. Not set in this process: not sent.
     if (isTokenVar(acct.source) && !process.env[acct.source]) throw noVar(acct);
+    // An older gh's, in a batch pinned to one token: that token, as a login gh keeps goes (cut out of what gh says).
+    const pin = pinned(acct) ? null : BATCH.getStore()?.pins.get(batchKey(acct));
+    if (pin?.token) return cut(await start(call, { input, cwd, ms, env: { ...env, GH_HOST: acct.host, [tokenVar(acct.host)]: pin.token } }), [pin.token]);
     const vars = varsOf(acct);
     return cut(await start(call, { input, cwd, ms, env: { ...env, ...vars, GH_HOST: acct.host } }), Object.values(vars));
   }
@@ -181,6 +188,10 @@ export function failure(stderr, errors = []) {
   const first = errors[0]?.message ?? said.trim().split("\n").find((l) => l.trim()) ?? "gh failed";
   return new GhError("gh", first.replace(/^gh: /, ""), { detail: said.trim().slice(0, 2000) });
 }
+
+/** A project of a token variable whose token is another login's in this process (another shell's GH_TOKEN): nothing read here is kept, and the project is not taken over. */
+export const otherVar = (acct, heard) =>
+  new GhError("auth", `This project goes as ${acct.login} by $${acct.source} on ${acct.host}, and ${acct.source} here holds ${heard}'s token: nothing read here was kept. Stop the page and open the project again from the shell it was opened in; or open it again here without --as to have it go as ${heard} from now on.`, { fix: null, detail: { host: acct.host, login: acct.login, source: acct.source, other: heard } });
 
 /** A token variable's token that GitHub does not take (revoked, expired, made up). */
 export const varRejected = (host, source) =>
@@ -327,28 +338,51 @@ const pinned = (acct) => isTokenVar(acct.source) && !!process.env[acct.source];
 /** Who a pinned gh's own account is, as GitHub said in this process: by host, variable and that variable's value (a digest of it, kept in memory only). */
 const OWN_SEEN = new Map();
 const ownKey = (acct) => `${acct.host}|${acct.source}|${createHash("sha256").update(process.env[acct.source] ?? "").digest("hex").slice(0, 16)}`;
-/** Who an unpinned gh's own account is, asked once in a batch of changes. */
+/** Whether gh's own account is pinned in this process by its variable (for sync: another login heard is then this process's variable's, not gh switched). */
+export const pinnedHere = (acct) => acct?.via === "gh" && pinned(acct);
+/** An unpinned gh's own account in a batch of changes: the token gh gave at its first change, and who that is ({token, login}; null: gh gives none). */
 const BATCH = new AsyncLocalStorage();
-/** Runs one batch of changes (an apply, a send from the page, an undo): gh's own account is asked who it is once in it when the process cannot keep the answer. */
-export const oneBatch = (fn) => BATCH.run({ seen: new Map() }, fn);
+const batchKey = (acct) => `${acct.host}|${acct.source ?? ""}`;
+/** Runs one batch of changes (an apply, a send from the page, an undo): an older gh's account is pinned to one token in it; the token is dropped when it ends. */
+export const oneBatch = (fn) => BATCH.run({ pins: new Map() }, fn);
+/** The token gh would send to a host now, asked as the call's own environment would (`gh auth token`, gh 2.17 and newer): {token, login: null}, or null (none, or an older gh). Never shown. */
+async function gaveToken(acct) {
+  const r = await start(["auth", "token", "--hostname", acct.host], { ms: 20 * 1000, env: { ...cleanEnv(), ...varsOf(acct), GH_HOST: acct.host } });
+  const token = r.code === 0 ? r.stdout.trim() : "";
+  return token && TOKEN.test(token) ? { token, login: null } : null;
+}
 /** What a read as gh's own account heard GitHub say of who that is (a sync's `viewer`): kept for the process only when the account is pinned. */
 export function sawViewer(acct, login) {
   if (acct?.via === "gh" && pinned(acct) && typeof login === "string" && login) OWN_SEEN.set(ownKey(acct), login);
 }
+/** Who GitHub says the calls here go as (1 point). */
+async function viewerNow() {
+  const d = await graphql("query Viewer { viewer { login } }");
+  return typeof d.viewer?.login === "string" && d.viewer.login ? d.viewer.login : null;
+}
 /**
  * Before a change as gh's own account: GitHub is asked who that is (1
- * point): once in the process when the account is pinned (a sync's answer
- * stands in for it), else once in the batch. Another login than the one
- * the project was read as: nothing is sent.
+ * point). Pinned by its variable: once in the process (a sync's answer
+ * stands in for it). Else, in a batch: once, for the token the batch is
+ * pinned to at its first change; with no token from gh (older than 2.17)
+ * or outside a batch, before each change. Another login than the one the
+ * project was read as: nothing is sent.
  */
 async function sameAs(acct) {
-  const memo = pinned(acct) ? OWN_SEEN : BATCH.getStore()?.seen ?? null;
-  const key = pinned(acct) ? ownKey(acct) : `${acct.host}|${acct.source ?? ""}`;
-  let now = memo?.get(key) ?? null;
-  if (!now) {
-    const d = await graphql("query Viewer { viewer { login } }");
-    now = typeof d.viewer?.login === "string" && d.viewer.login ? d.viewer.login : null;
-    if (now) memo?.set(key, now);
+  let now = null;
+  if (pinned(acct)) {
+    now = OWN_SEEN.get(ownKey(acct)) ?? null;
+    if (!now) {
+      now = await viewerNow();
+      if (now) OWN_SEEN.set(ownKey(acct), now);
+    }
+  } else {
+    const batch = BATCH.getStore();
+    if (batch && !batch.pins.has(batchKey(acct))) batch.pins.set(batchKey(acct), await gaveToken(acct));
+    const pin = batch?.pins.get(batchKey(acct)) ?? null;
+    // With a pin, the question goes with the pinned token (run takes it), so its answer is that token's.
+    if (pin && !pin.login) pin.login = await viewerNow();
+    now = pin ? pin.login : await viewerNow();
   }
   if (!now || !acct.login || now.toLowerCase() !== acct.login.toLowerCase()) {
     throw new GhError("account", `gh goes as ${now ?? "no one"} on ${acct.host} now, and this project was read as ${acct.login ?? "no one"}: nothing was sent. Read the project again first (sync), then send it.`, { detail: { login: acct.login ?? null, host: acct.host, now } });

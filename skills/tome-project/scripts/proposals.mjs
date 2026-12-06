@@ -37,7 +37,7 @@
 
 import crypto from "node:crypto";
 import path from "node:path";
-import { Changes, idOf, KINDS, mutate, repoIds, sendDirect, userId } from "./apply.mjs";
+import { Changes, idOf, KINDS, madeAs, mutate, repoIds, sendDirect, userId } from "./apply.mjs";
 import { change as ghChange, current, GhError, graphql, oneBatch, pace } from "./gh.mjs";
 import { meNow, need, withAccount } from "./host.mjs";
 import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, loadSnapshot, now, readJson, sameLogin, saveSnapshot, shortHash, shortRef, withLock } from "./store.mjs";
@@ -1437,7 +1437,7 @@ export async function undoSaid(entry, snap, change, { by = "agent" } = {}) {
     words = "the draft deleted";
     delete snap.items[`draft:${m.itemId}`];
   } else return no(`${id} has no way back`, "no-undo");
-  const back = { id: null, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, what: `undo ${id}: ${words}`, undone: null, undoOf: id, ...(also.length ? { also, notes } : {}) };
+  const back = { id: null, at: now(), by, ...(madeAs() ? { as: madeAs() } : {}), for: { undo: id }, item: change.item, title: change.title, do: change.do, what: `undo ${id}: ${words}`, undone: null, undoOf: id, ...(also.length ? { also, notes } : {}) };
   new Changes(entry.id).change((v) => {
     back.id = `c${v.next}`;
     v.next += 1;

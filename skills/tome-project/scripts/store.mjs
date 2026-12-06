@@ -158,6 +158,7 @@ export class Projects {
       const old = list.find((e) => e.id === id);
       const acct = login ? { login, ...(via === "gh" ? { via, source: source ?? null } : {}) } : { login: old?.login ?? null, ...(old?.via === "gh" ? { via: old.via, source: old.source ?? null } : {}) };
       const entry = { id, key: spec.key, kind: spec.kind, host: spec.host ?? DOTCOM, ...acct, repos: spec.repos, project: spec.project, openedAt: now(), title: old?.title ?? null };
+      if (old?.login && entry.login && !sameLogin(old.login, entry.login)) stampMade(id, accountOfEntry(old));
       atomicWrite(this.note, JSON.stringify([entry, ...list.filter((e) => e.id !== id)], null, 2));
       return entry;
     });
@@ -174,6 +175,7 @@ export class Projects {
       const list = this.entries();
       const e = list.find((x) => x.id === id);
       if (!e || !when(e)) return false;
+      if (e.login && fields.login && !sameLogin(e.login, fields.login)) stampMade(id, accountOfEntry(e));
       Object.assign(e, fields);
       for (const [k, v] of Object.entries(fields)) if (v === undefined) delete e[k];
       atomicWrite(this.note, JSON.stringify(list, null, 2));
@@ -248,12 +250,52 @@ export const sameLogin = (a, b) => typeof a === "string" && typeof b === "string
 export function loadSnapshot(of) {
   const id = typeof of === "string" ? of : of.id;
   const v = readJson(snapshotFile(id));
-  const snap = v && typeof v === "object" && v.items && typeof v.items === "object" ? v : emptySnapshot();
-  if (typeof of === "string" || !of.login) return snap;
-  const was = readAs(snap);
-  if (was && !sameLogin(was, of.login)) return emptySnapshot(of.login);
+  const kept = v && typeof v === "object" && v.items && typeof v.items === "object" ? v : emptySnapshot();
+  if (typeof of === "string" || !of.login) return kept;
+  const was = readAs(kept);
+  const snap = was && !sameLogin(was, of.login) ? emptySnapshot(of.login) : kept;
   if (!snap.viewer) snap.viewer = of.login;
+  // An error of another process's token variable (not set there), kept by an earlier version: not this one's when it is set here.
+  if (snap.error?.who?.absent && process.env[snap.error.who.source]) snap.error = null;
+  // This process's own error of that kind (kept in its memory only): the page and the agent here say it, and wait as for any error.
+  const local = LOCAL.get(localKey(id));
+  if (local && sameLogin(local.login, of.login)) snap.error = local.error;
   return snap;
+}
+
+/**
+ * Errors that hold for this process only: the project's token variable is
+ * not set in it, or holds another login's token. Kept in its memory, never
+ * in the snapshot: another process (another shell's, the page started with
+ * the variable) neither shows it nor waits on it. By home and project, with
+ * the login the project went as. `error` null: none (a read went well).
+ */
+const LOCAL = new Map();
+const localKey = (id) => `${homeDir()}|${id}`;
+export function localError(id, login, error) {
+  if (error) LOCAL.set(localKey(id), { login, error });
+  else LOCAL.delete(localKey(id));
+}
+
+/** An entry's account as a change record keeps it (`as`). */
+const accountOfEntry = (e) => ({ login: e.login, ...(e.via === "gh" ? { via: "gh", source: e.source ?? null } : {}) });
+/**
+ * The project goes as another login from now on: the change records kept
+ * before each kept who made it (no `as`) are given the login it went as
+ * until now, under the log's lock, so that Undo never puts them back as
+ * the new one.
+ */
+function stampMade(id, who) {
+  const file = path.join(dataDir(id), "changes.json");
+  if (!who?.login || !fs.existsSync(file)) return;
+  withLock(file, () => {
+    const v = readJson(file);
+    if (!v || !Array.isArray(v.list)) return;
+    const bare = v.list.filter((c) => c && typeof c === "object" && !c.as);
+    if (!bare.length) return;
+    for (const c of bare) c.as = { ...who };
+    atomicWrite(file, JSON.stringify(v, null, 2));
+  });
 }
 
 export function saveSnapshot(id, snap) {

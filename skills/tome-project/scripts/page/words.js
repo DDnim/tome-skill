@@ -571,6 +571,7 @@ const zh = {
   "This project goes as {login} by ${name}, and {name} is not set where the page runs: nothing is read or sent. Start the page from a shell where {name} is set (stop it, then open the project there), or open the project with --as one of gh's logins.": "这个项目按 ${name} 的 {login} 走，页面运行的地方没有设 {name}：什么都不读也不发。请从设着 {name} 的 shell 里启动页面（先停掉，再在那里打开项目），或者用 --as 改成 gh 存着的登录之一。",
   "The page keeps the variables it was started with: after changing one, stop the page and open the project again from that shell.": "页面一直用它启动时的环境变量：改了变量之后，停掉页面，再从那个 shell 里打开项目。",
   "Not put back: it was made as {was}, and the project goes as {now} now. Open the project as {was} again to put it back, or put it back on GitHub.": "没撤回：这是用 {was} 发的，项目现在按 {now} 走。要撤回就再按 {was} 打开项目，或者去 GitHub 上处理。",
+  "This project goes as {login} by ${name}, and {name} here holds {other}'s token: nothing read here was kept. Stop the page and open the project again from the shell it was opened in; or open it again here without --as to have it go as {other} from now on.": "这个项目按 ${name} 的 {login} 走，这里的 {name} 却是 {other} 的 token：这里读到的什么都没留下。请停掉页面，从当初打开项目的那个 shell 里重新打开；或者在这里不带 --as 再打开一次，让项目从此按 {other} 走。",
 };
 
 const ja = {
@@ -1143,9 +1144,10 @@ const ja = {
   "This project goes as {login} by ${name}, and {name} is not set where the page runs: nothing is read or sent. Start the page from a shell where {name} is set (stop it, then open the project there), or open the project with --as one of gh's logins.": "このプロジェクトは ${name} の {login} として動きますが、ページが動いている所に {name} がありません。何も読まず、送りません。{name} を設定したシェルからページを起動するか（止めてから、そこでプロジェクトを開く）、--as で gh に保存されたログインのどれかで開いてください。",
   "The page keeps the variables it was started with: after changing one, stop the page and open the project again from that shell.": "ページは起動したときの環境変数のままです。変数を変えたら、ページを止めて、そのシェルからプロジェクトを開き直してください。",
   "Not put back: it was made as {was}, and the project goes as {now} now. Open the project as {was} again to put it back, or put it back on GitHub.": "戻していません：{was} として送ったもので、プロジェクトは今 {now} として動いています。戻すにはもう一度 {was} として開くか、GitHub で直してください。",
+  "This project goes as {login} by ${name}, and {name} here holds {other}'s token: nothing read here was kept. Stop the page and open the project again from the shell it was opened in; or open it again here without --as to have it go as {other} from now on.": "このプロジェクトは ${name} の {login} として動きますが、ここの {name} は {other} のトークンです。ここで読んだものは何も残していません。ページを止めて、プロジェクトを開いたシェルから開き直すか、ここで --as なしでもう一度開いて、これからは {other} として動かしてください。",
 };
 
 export const tables = { zh, ja };
 
 /** A sentence with its values put in: every `{name}` of it, each time it appears (a sentence may name a login twice). */
-export const fill = (text, values = {}) => Object.entries(values).reduce((out, [k, v]) => out.replaceAll(`{${k}}`, String(v)), text);
+export const fill = (text, values = {}) => Object.entries(values).reduce((out, [k, v]) => out.replaceAll(`{${k}}`, () => String(v)), text);

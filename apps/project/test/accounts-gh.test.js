@@ -297,9 +297,10 @@ test("gh logged in only by GH_TOKEN: opened, read, changed and a proposal sent a
   void gh;
 });
 
-test("GH_TOKEN now holds another login's token: a change is refused and nothing is sent; a read takes the project over as that login", async () => {
+test("GH_TOKEN now holds another login's token: a change is refused and nothing is sent; a read keeps nothing and says so; open without --as makes it go as that login", async () => {
   setup(onlyVariable);
   process.env.GH_TOKEN = TOKENS.ci;
+  const port = String(++ports);
   try {
     const projects = new Projects();
     const spec = parseSpec(["octo-org/app"]);
@@ -315,17 +316,27 @@ test("GH_TOKEN now holds another login's token: a change is refused and nothing 
     assert.equal(plan.done.length, 0, a.stdout);
     assert.match(JSON.stringify(plan.failed), /gh goes as hubot on github\.com now, and this project was read as monalisa: nothing was sent/);
     assert.ok(!since().some((c) => c.graphql === "mutation"), "nothing was sent");
-    // Read again: the project goes as hubot from now on, read from nothing as hubot.
+    // Read again: not taken over (the variable here is another login's, not gh switched); nothing of it kept.
     const s = cli("sync", id);
-    assert.equal(s.status, 0, s.stderr);
-    assert.match(JSON.parse(s.stdout).account, /gh goes as hubot now \(it went as monalisa\)/);
-    assert.equal(new Projects().get(id).login, "hubot");
+    assert.equal(s.status, 1, s.stdout);
+    const said = JSON.parse(s.stdout).error;
+    assert.deepEqual(said.who, { host: "github.com", login: "monalisa", source: "GH_TOKEN", other: "hubot" });
+    assert.match(said.message, /goes as monalisa by \$GH_TOKEN on github\.com, and GH_TOKEN here holds hubot's token: nothing read here was kept\..* open it again here without --as to have it go as hubot from now on/);
+    assert.equal(new Projects().get(id).login, "monalisa");
+    const kept = loadSnapshot(new Projects().get(id));
+    assert.equal(kept.viewer, "monalisa");
+    assert.equal(kept.error, null, "said in that process only");
+    // The way out it names: open here again without --as.
+    const o = cli("open", "octo-org/app", "--port", port);
+    assert.equal(o.status, 0, o.stderr);
+    assert.match(JSON.parse(o.stdout).account, /goes as hubot \(\$GH_TOKEN\) on github\.com from now on \(it went as monalisa \(\$GH_TOKEN\)\): read again now/);
     assert.equal(loadSnapshot(new Projects().get(id)).viewer, "hubot");
     const b = cliIn(JSON.stringify({ for: "chat", ops: [{ do: "label", item: "#62", add: ["docs"] }] }), "apply", id, "-");
     assert.equal(JSON.parse(b.stdout).done.length, 1, b.stdout);
     assert.ok(!homeText().includes(TOKENS.ciHubot) && !homeText().includes(TOKENS.ci));
   } finally {
     Reflect.deleteProperty(process.env, "GH_TOKEN");
+    cli("stop");
   }
 });
 
@@ -376,7 +387,8 @@ test("a gh older than 2.81: opened as gh's own account (GitHub says who), read a
   assert.ok((await sync(e, { projects })).syncedAt);
   const r = await apply(projects.get(e.id), loadSnapshot(projects.get(e.id)), new Comments(), { for: "chat", ops: [{ do: "label", item: "#62", add: ["docs"] }] });
   assert.equal(r.done.length, 1, JSON.stringify(r));
-  assert.ok(!since().some((c) => c.auth === "token"), "no token is asked of gh");
+  // The apply's batch is pinned to the token gh gives (gh auth token, no --user); the read before is not.
+  assert.deepEqual(since().filter((c) => c.auth === "token").map((c) => c.user ?? null), [null], "one token asked of gh, for the batch");
   await assert.rejects(() => checkLogin("github.com", "hubot"), (e2) => /--as needs gh 2\.81\.0 or newer/.test(e2.message));
   const o = cli("open", "octo-org/app", "--as", "hubot");
   assert.notEqual(o.status, 0);

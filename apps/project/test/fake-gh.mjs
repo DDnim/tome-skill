@@ -60,8 +60,9 @@
 // login "" and gh's words in `error`: a 401, or for a host the world has no
 // GitHub at, a lookup that found no such host). `world.oldGh`: an older gh,
 // true or "2.39" (older than 2.40: `auth status --json` and `auth token
-// --user` are unknown flags), or "2.80" (2.40 to 2.80: `auth status --json`
-// is unknown, `auth token --user` works).
+// --user` are unknown flags; `auth token` alone works), "2.80" (2.40 to
+// 2.80: `auth status --json` is unknown, `auth token --user` works), or
+// "2.16" (older than 2.17: no `auth token` at all, an unknown command).
 
 import fs from "node:fs";
 
@@ -1089,9 +1090,13 @@ const opt = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null
 const loggedAnywhere = Object.values(accounts).some((list) => list.length);
 /** Every token GitHub takes on a host: gh's logins' and those only in a variable. */
 const known = (h) => [...(accounts[h] ?? []), ...(root.tokens?.[h] ?? [])];
-/** How old a gh this is: null (2.81 or newer), "2.80", or "2.39". */
+/** How old a gh this is: null (2.81 or newer), "2.80", "2.39" or "2.16". */
 const OLD = root.oldGh === true ? "2.39" : root.oldGh || null;
-if (OLD && args[0] === "auth" && ((args[1] === "status" && args.includes("--json")) || (OLD === "2.39" && args[1] === "token" && args.includes("--user")))) {
+if (OLD === "2.16" && args[0] === "auth" && args[1] === "token") {
+  log({ auth: "token", host: HOST, old: true });
+  out(undefined, { code: 1, err: `unknown command "token" for "gh auth"\n\nUsage:  gh auth <command> [flags]\n` });
+}
+if (OLD && args[0] === "auth" && ((args[1] === "status" && args.includes("--json")) || ((OLD === "2.39" || OLD === "2.16") && args[1] === "token" && args.includes("--user")))) {
   log({ auth: args[1], host: HOST, old: true });
   out(undefined, { code: 1, err: `unknown flag: ${args[1] === "status" ? "--json" : "--user"}\n\nUsage:  gh auth ${args[1]} [flags]\n` });
 }

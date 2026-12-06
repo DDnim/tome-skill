@@ -11,9 +11,9 @@
 // left; below MIN_RATE nothing is read until it resets.
 
 import { lacking } from "./caps.mjs";
-import { as, current, graphql, GhError, sawViewer } from "./gh.mjs";
+import { as, current, graphql, GhError, otherVar, pinnedHere, sawViewer } from "./gh.mjs";
 import { withAccount } from "./host.mjs";
-import { emptySnapshot, keyOf, loadSnapshot, lock, now, Projects, readAs, sameLogin, saveSnapshot } from "./store.mjs";
+import { emptySnapshot, keyOf, loadSnapshot, localError, lock, now, Projects, readAs, sameLogin, saveSnapshot } from "./store.mjs";
 import { CLOSED_DAYS } from "./views.mjs";
 
 export const MIN_RATE = 250;
@@ -646,9 +646,12 @@ export async function sync(entry, { projects = null } = {}) {
           if (acct.via !== "gh" || !heard) return;
           sawViewer(acct, heard);
           if (sameLogin(heard, acct.login)) return;
-          // gh's own account is another login now (another token in the variable, or gh switched): the project goes
-          // as that one from now on, read again from nothing as it. Only if it still goes as it did when this read
-          // began (looked at under projects.json's lock): opened as another account meanwhile, this read is void.
+          // The variable set here holds another login's token (this process was started where it is another's, or
+          // another shell opened the project as its own): not taken back, and nothing read here is kept.
+          if (pinnedHere(acct)) throw otherVar(acct, heard);
+          // An older gh's account is another login now (the person switched gh): the project goes as that one from
+          // now on, read again from nothing as it. Only if it still goes as it did when this read began (looked at
+          // under projects.json's lock): opened as another account meanwhile, this read is void.
           const took = (projects ?? new Projects()).updateIf(entry.id, (e) => e.via === "gh" && sameLogin(e.login, acct.login) && (e.source ?? null) === (acct.source ?? null), { login: heard });
           if (!took) {
             lostTo = true;
@@ -665,6 +668,13 @@ export async function sync(entry, { projects = null } = {}) {
     } catch (e) {
       if (!(e instanceof GhError)) throw e;
       snap.error = { kind: e.kind, message: e.message, fix: e.fix, at: started, ...(e.detail && typeof e.detail === "object" ? { who: e.detail } : {}) };
+      // An error of this process only (its token variable not set here, or another login's): kept in its memory,
+      // never in the snapshot another process shows and waits on. Nothing of this read is kept.
+      if (e.detail?.absent || e.detail?.other) {
+        localError(entry.id, entry.login, snap.error);
+        return { error: snap.error };
+      }
+      localError(entry.id, null, null);
       if (stale(entry, snap)) {
         // The project goes as another login than this snapshot was read as. The error is that login's (it failed
         // before its read began): kept on an empty snapshot of its own, for the page and open to say (and not
@@ -683,6 +693,7 @@ export async function sync(entry, { projects = null } = {}) {
     snap.format = 1;
     // The project was opened as another login while this read: what was read is not kept.
     if (stale(entry, snap)) return { stale: true, note: "the project goes as another login now: it is read again as that one" };
+    localError(entry.id, null, null);
     saveSnapshot(entry.id, snap);
     return { syncedAt: started, items: Object.keys(snap.items).length, rate: snap.rate, ...(became ? { account: `gh goes as ${became.to} now (it went as ${became.from}): the project goes as ${became.to} from now on, read again from nothing` } : {}) };
   } finally {

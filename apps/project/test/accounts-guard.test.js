@@ -515,14 +515,15 @@ test("a comment sent as monalisa, the project --as hubot since: Undo does not de
 
 // ---- 7. the take-over looks at projects.json under its lock ----
 
-test("open --as monalisa lands while the page reads a $GH_TOKEN project as hubot's token: the take-over leaves the person's choice, and the read is void", async () => {
+test("an older gh switched to hubot, and open --as monalisa lands while the page reads: the take-over leaves the person's choice, and the read is void", async () => {
   setup((w) => {
-    w.scopes = ["repo", "project"];
-    w.accounts = { "github.com": [{ login: "monalisa", token: TOKENS.monalisa, active: true }, { login: "hubot", token: TOKENS.hubot }] };
-    w.tokens = { "github.com": [{ login: "monalisa", token: TOKENS.ci }, { login: "hubot", token: TOKENS.ciHubot }] };
+    twoLogins(w);
+    w.oldGh = "2.80";
+    w.accounts["github.com"][0].active = false;
+    w.accounts["github.com"][1].active = true;
   });
   const projects = new Projects();
-  const e = projects.add(parseSpec(["octo-org/app"]), { login: "monalisa", via: "gh", source: "GH_TOKEN" });
+  const e = projects.add(parseSpec(["octo-org/app"]), { login: "monalisa", via: "gh", source: null });
   process.env.TOME_PROJECT_GH = wrapper(
     "racing-open",
     `const flag = process.env.TOME_PROJECT_HOME + "/raced";
@@ -532,7 +533,6 @@ if (args[1] === "graphql" && /RepoItems/.test(String(input)) && !fs.existsSync(f
   new Projects().add(parseSpec(["octo-org/app"]), { login: "monalisa" });
 }`,
   );
-  process.env.GH_TOKEN = TOKENS.ciHubot;
   try {
     const r = await sync(projects.get(e.id), { projects });
     assert.equal(r.stale, true, JSON.stringify(r));

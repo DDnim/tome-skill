@@ -657,15 +657,32 @@ async function main(argv) {
       }
       // The account its calls go as: --as (a login gh keeps), else the login it went as before, else gh's current
       // account on that host (a token variable's included). One that went as gh's own is looked at again (its
-      // variable renamed, or a login gh keeps now).
+      // variable renamed, or a login gh keeps now); when gh cannot say who that is now (its host not reached, its
+      // token not taken, no variable and no login here), it keeps the account it had, and open says why.
       const before = projects.entries().find((x) => x.key === spec.key);
-      const acct = opt.as !== undefined ? { login: await checkLogin(spec.host, opt.as) } : before?.login && before.via !== "gh" ? { login: before.login } : await defaultAccount(spec.host);
+      let unsaid = null;
+      const lookAgain = async () => {
+        try {
+          return await defaultAccount(spec.host);
+        } catch (e) {
+          if (!(e instanceof GhError) || !before?.login) throw e;
+          unsaid = e;
+          return { login: before.login, via: before.via, source: before.source };
+        }
+      };
+      const acct = opt.as !== undefined ? { login: await checkLogin(spec.host, opt.as) } : before?.login && before.via !== "gh" ? { login: before.login } : await lookAgain();
       const entry = projects.add(spec, acct);
       const switched = !!before?.login && !(sameLogin(before.login, entry.login) && (before.via ?? null) === (entry.via ?? null));
-      const changed = switched ? { account: `${titleOf(before)} goes as ${accountWord(entry)} on ${spec.host} from now on (it went as ${accountWord(before)}): read again now, keeping nothing read as ${before.login}` } : {};
-      // Another account: read again at once, from nothing (what the other read is never shown as this one's).
-      if (switched) await sync(entry, { projects });
-      const snap = switched ? loadSnapshot(projects.get(entry.id)) : await fresh(entry);
+      // Another login (not only another way to the same one): read again at once, from nothing (what the other read
+      // is never shown as this one's).
+      const other = switched && !sameLogin(before.login, entry.login);
+      const changed = switched
+        ? { account: `${titleOf(before)} goes as ${accountWord(entry)} on ${spec.host} from now on (it went as ${accountWord(before)})${other ? `: read again now, keeping nothing read as ${before.login}` : ""}` }
+        : unsaid
+          ? { account: `gh could not say who it goes as on ${spec.host} now: ${titleOf(before)} still goes as ${accountWord(before)}. ${unsaid.message}`, ...(unsaid.fix ? { accountRun: unsaid.fix } : {}) }
+          : {};
+      if (other) await sync(entry, { projects });
+      const snap = other ? loadSnapshot(projects.get(entry.id)) : await fresh(entry);
       const state = await shell.ensure(port);
       let item = null;
       if (opt.item) item = (findItem(snap, opt.item) ?? fail(`no item ${opt.item} in this project`)).key;

@@ -781,7 +781,7 @@ async function applyAs(entry, snap, comments, plan, { by = "agent" } = {}) {
 /** The changes this process is putting back now (`<log file>|<id>`). */
 const UNDOING = new Set();
 /** Who a change is made as, kept on it: {login, via?, source?}, or null outside a project's account. */
-function madeAs() {
+export function madeAs() {
   const a = current();
   return a?.login ? { login: a.login, ...(a.via === "gh" ? { via: "gh", source: a.source ?? null } : {}) } : null;
 }
