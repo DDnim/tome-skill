@@ -561,6 +561,13 @@ const zh = {
   ", ": "、",
   "{host} cannot filter by a saved view (GitHub Enterprise Server adds it in 3.20): its views are listed, and open on GitHub.": "{host} 不能按存的视图筛选（GitHub Enterprise Server 3.20 才有）：视图会列出来，请在 GitHub 上打开。",
   "The last one says {status}, from {date}. Since then {closed} items were closed, and {open} are open.": "最近一次是「{status}」，写于 {date}。之后关掉了 {closed} 条，还有 {open} 条开着。",
+  "Not sent: gh goes as {login} now, not as the login this project was read as. Press R to read it again, then apply.": "没发：gh 现在用的是 {login}，不是读这个项目时的账号。按 R 重新读取，再应用。",
+  "Not sent again: its unclear try went as {was}, and the project goes as {now} now; it was not found among {was}'s. Look on GitHub: if it is there, leave this out (×); if not, ask the agent to propose it again.": "没有再发：回答不明确的那一次是用 {was} 发的，项目现在用的是 {now}；在 {was} 发的里面没找到。请去 GitHub 看一眼：有的话把这条拿掉（×），没有的话请 agent 重新提议。",
+  "{login} (gh's own)": "{login}（gh 自己的）",
+  "Reading a GitHub Project needs the project scope, which the token in ${name} ({login}) does not have: give that token the project scope, or log gh in and open the project with --as.": "读 GitHub Project 需要 project 权限，${name} 里的 token（{login}）没有：给这个 token 加上 project 权限，或者让 gh 登录后用 --as 打开项目。",
+  "Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. gh refreshes only the active account on {host} ({active}): in a terminal, switch gh to {login}, refresh, and switch back to {active}:": "读 GitHub Project 需要 project 权限，gh 的账号 {login} 还没有。gh 只能给 {host} 上当前的账号（{active}）加权限：请在终端里先切到 {login}、加权限、再切回 {active}：",
+  "Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. Run it once in a terminal:": "读 GitHub Project 需要 project 权限，gh 的账号 {login} 还没有。请在终端里运行一次：",
+  "{host} does not take the token in ${name}: set it to a good token, or unset it and log gh in.": "{host} 不认 ${name} 里的 token：换成一个有效的 token，或者去掉这个变量、让 gh 登录。",
 };
 
 const ja = {
@@ -1123,6 +1130,13 @@ const ja = {
   ", ": "、",
   "{host} cannot filter by a saved view (GitHub Enterprise Server adds it in 3.20): its views are listed, and open on GitHub.": "{host} は保存したビューで絞り込めません（GitHub Enterprise Server 3.20 から）：ビューは一覧に出るので、GitHub で開いてください。",
   "The last one says {status}, from {date}. Since then {closed} items were closed, and {open} are open.": "最後の報告は「{status}」で {date} のものです。その後 {closed} 件が閉じられ、{open} 件が開いています。",
+  "Not sent: gh goes as {login} now, not as the login this project was read as. Press R to read it again, then apply.": "送っていません：gh はいま {login} として動いていて、このプロジェクトを読んだときのアカウントではありません。R で読み直してから適用してください。",
+  "Not sent again: its unclear try went as {was}, and the project goes as {now} now; it was not found among {was}'s. Look on GitHub: if it is there, leave this out (×); if not, ask the agent to propose it again.": "もう一度は送っていません：返事のはっきりしなかった回は {was} として送り、プロジェクトはいま {now} です。{was} のものの中には見つかりませんでした。GitHub を確認し、あればこれを外し（×）、なければ agent に提案し直してもらってください。",
+  "{login} (gh's own)": "{login}（gh 自身のもの）",
+  "Reading a GitHub Project needs the project scope, which the token in ${name} ({login}) does not have: give that token the project scope, or log gh in and open the project with --as.": "GitHub Project を読むには project スコープが要りますが、${name} のトークン（{login}）にはありません。そのトークンに project スコープを付けるか、gh にログインして --as でプロジェクトを開いてください。",
+  "Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. gh refreshes only the active account on {host} ({active}): in a terminal, switch gh to {login}, refresh, and switch back to {active}:": "GitHub Project を読むには project スコープが要りますが、gh のアカウント {login} にはまだありません。gh が更新できるのは {host} のアクティブなアカウント（{active}）だけなので、ターミナルで {login} に切り替え、更新し、{active} に戻してください：",
+  "Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. Run it once in a terminal:": "GitHub Project を読むには project スコープが要りますが、gh のアカウント {login} にはまだありません。ターミナルで一度実行してください：",
+  "{host} does not take the token in ${name}: set it to a good token, or unset it and log gh in.": "{host} は ${name} のトークンを受け付けません。有効なトークンにするか、変数を外して gh にログインしてください。",
 };
 
 export const tables = { zh, ja };

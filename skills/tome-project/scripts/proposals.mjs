@@ -38,9 +38,9 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { Changes, idOf, KINDS, mutate, repoIds, sendDirect, userId } from "./apply.mjs";
-import { change as ghChange, GhError, graphql, pace } from "./gh.mjs";
-import { need, withAccount } from "./host.mjs";
-import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, loadSnapshot, now, readJson, saveSnapshot, shortHash, shortRef, withLock } from "./store.mjs";
+import { change as ghChange, current, GhError, graphql, pace } from "./gh.mjs";
+import { meNow, need, withAccount } from "./host.mjs";
+import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, loadSnapshot, now, readJson, sameLogin, saveSnapshot, shortHash, shortRef, withLock } from "./store.mjs";
 import { FIELD_VALUES, fieldsOf } from "./sync.mjs";
 import { NO_UNDO, OWN, OWN_KINDS, OWN_WHY } from "./own.mjs";
 
@@ -291,7 +291,7 @@ function fieldValue(snap, name, value, what) {
 async function logins(c, v, what) {
   const out = [];
   for (const x of words(v)) {
-    const login = x === "@me" ? c.snap.viewer : x.replace(/^@/, "");
+    const login = x === "@me" ? meNow(c.snap) : x.replace(/^@/, "");
     try {
       await userId(c, login);
     } catch (e) {
@@ -317,11 +317,19 @@ export const DRAFT_WHOLE = `query DraftWhole($id: ID!) { node(id: $id) { ... on 
 /** A text as compared when it is looked for: GitHub keeps line ends as \n and may drop the spaces at a line's end. */
 export const norm = (s) => String(s ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").replace(/\s+$/, "");
 const sameText = (a, b) => norm(a) === norm(b);
-/** The login gh is logged in as: what is looked for must be theirs. */
+/** The login this call goes as (the project's account): what is said is said as them. */
 function me(c) {
-  if (!c.snap.viewer) throw new Fail("Invalid", "who is logged in to gh is not known yet: read the project again, then send it");
-  return c.snap.viewer;
+  const login = meNow(c.snap);
+  if (!login) throw new Fail("Invalid", "who is logged in to gh is not known yet: read the project again, then send it");
+  return login;
 }
+/** The account a try goes as, as it is kept on the proposal: {host, login, via?}. */
+function tryAs() {
+  const a = current();
+  return a?.login ? { host: a.host, login: a.login, ...(a.via ? { via: a.via } : {}) } : null;
+}
+/** Who an unclear try went as: what it made is theirs (kept from before this was kept: the account the call goes as). */
+const lookAs = (c, p) => p.tried?.unclearAs?.login ?? me(c);
 
 /**
  * Reads back a page at a time (`read(cursor)` → {nodes, times, more, next})
@@ -692,7 +700,7 @@ const recordOf = (entry, store, id) => new Changes(entry.id).load().list.find((c
 /** What sends a kind said in the person's name, or one that cannot be taken back; none for the changes that can be undone. */
 const saidOf = (kind) => SAID[kind] ?? OWN[kind] ?? null;
 /** Looks for what an unclear try of it may have made: made after that try, by the person, not another change's. */
-const lookFor = (c, entry, p, x) => saidOf(p.do).look(c, p, x, { from: p.tried.unclear, claimed: claimedBy(entry, p), login: OWN[p.do] ? me(c) : undefined });
+const lookFor = (c, entry, p, x) => saidOf(p.do).look(c, p, x, { from: p.tried.unclear, claimed: claimedBy(entry, p), login: lookAs(c, p) });
 /** Why a look did not tell: {by: "lost", code: "too-far" | "look-failed"}. */
 const lookProblem = (e) => ({ by: "lost", code: e?.look === "too-far" ? "too-far" : "look-failed" });
 const projectId = (c) => {
@@ -720,9 +728,8 @@ const SAID = {
       const n = d.addComment?.commentEdge?.node;
       return { commentId: n?.id ?? null, url: n?.url ?? null, subject: x.item, body: x.body };
     },
-    async look(c, p, x, { from, claimed }) {
+    async look(c, p, x, { from, claimed, login }) {
       if (!x.subject) await SAID.comment.check(c, p, x);
-      const login = me(c);
       const nodes = await lookBack(async (cursor) => {
         const d = await graphql(LOOK_COMMENTS, { id: x.subject, cursor });
         const got = d.node?.comments;
@@ -803,9 +810,8 @@ const SAID = {
       }
       if (missed.length) made.partial = missed.join("; ");
     },
-    async look(c, p, x, { from, claimed }) {
+    async look(c, p, x, { from, claimed, login }) {
       const [owner, name] = x.repo.split("/");
-      const login = me(c);
       const nodes = await lookBack(async (cursor) => {
         const d = await graphql(LOOK_ISSUES, { owner, name, login, cursor });
         const got = d.repository?.issues;
@@ -860,8 +866,7 @@ const SAID = {
       const it = d.addProjectV2DraftIssue?.projectItem;
       return { itemId: it?.id ?? null, draftId: it?.content?.id ?? null, key: `draft:${it?.id}`, title: x.title, body: x.body, assignees: x.assignees ?? [] };
     },
-    async look(c, p, x, { from, claimed }) {
-      const login = me(c);
+    async look(c, p, x, { from, claimed, login }) {
       const nodes = await lookBack(
         async (cursor) => {
           const d = await graphql(LOOK_DRAFTS, { id: projectId(c), cursor });
@@ -907,8 +912,7 @@ const SAID = {
       const n = d.createProjectV2StatusUpdate?.statusUpdate;
       return updateMade(c, x, n);
     },
-    async look(c, p, x, { from, claimed }) {
-      const login = me(c);
+    async look(c, p, x, { from, claimed, login }) {
       const nodes = await lookBack(async (cursor) => {
         const d = await graphql(LOOK_UPDATES, { id: projectId(c), cursor });
         const got = d.node?.statusUpdates;
@@ -946,7 +950,7 @@ function updateMade(c, x, n) {
   const made = { statusId: n?.id ?? null, status: x.status, body: x.body, start: x.start, target: x.target, at: n?.createdAt ?? now() };
   const proj = c.snap.project;
   if (proj && made.statusId && Array.isArray(proj.updates) && !proj.updates.some((u) => u.id === made.statusId)) {
-    proj.updates = [{ id: made.statusId, status: x.status, body: x.body, start: x.start, target: x.target, at: made.at, updatedAt: made.at, by: c.snap.viewer ?? "ghost" }, ...proj.updates];
+    proj.updates = [{ id: made.statusId, status: x.status, body: x.body, start: x.start, target: x.target, at: made.at, updatedAt: made.at, by: meNow(c.snap) ?? "ghost" }, ...proj.updates];
     proj.updatesTotal = (proj.updatesTotal ?? 0) + 1;
   }
   return made;
@@ -1046,7 +1050,7 @@ function sendQueued(entry, store, queue, opts) {
 
 /** Sends the queued ones in order, a second apart (GitHub asks for it), and keeps each one's end as it comes. {results, changes}. */
 async function sendBatch(entry, store, queue, { by }) {
-  const snap = loadSnapshot(entry.id);
+  const snap = loadSnapshot(entry);
   const c = { snap, repoIds: new Map(), users: new Map() };
   const gap = Number(process.env.TOME_PROJECT_SEND_GAP_MS ?? 1000);
   jobs += 1;
@@ -1139,6 +1143,14 @@ async function sendOne(c, entry, store, { id, rev, own: confirmed = null }, { by
       set({ note: e.look ? `not sent again: ${e.message}: look on GitHub; if it is not there, propose it again` : `not sent again: GitHub could not be read to look for the first one (${e.message})`, problem: lookProblem(e) });
       return { unsure: true };
     }
+    // Its unclear try went as another account than the project goes as now: not found among that one's, and not
+    // sent again by itself (the person looks on GitHub first).
+    const was = p.tried.unclearAs;
+    const nowAs = tryAs();
+    if (was?.login && !(nowAs && nowAs.host === was.host && sameLogin(nowAs.login, was.login))) {
+      set({ note: `not sent again: its unclear try went as ${was.login}, and the project goes as ${nowAs?.login ?? "another login"} now; it was not found among ${was.login}'s. Look on GitHub: if it is there, leave it out; if not, propose it again`, problem: { by: "lost", code: "account", was: was.login, now: nowAs?.login ?? null } });
+      return { unsure: true };
+    }
   }
   if (said) {
     try {
@@ -1154,7 +1166,7 @@ async function sendOne(c, entry, store, { id, rev, own: confirmed = null }, { by
   const go = store.change((v) => {
     const y = v.list.find((z) => z.id === id);
     if (!y || !SENDABLE.includes(y.state) || revOf(y) !== rev) return false;
-    Object.assign(y, { queued: null, state: "sending", sending: { at: now(), pid: process.pid }, tried: { ...y.tried, first: firstTry(y) ?? now(), at: now() }, error: null, note: null, problem: null, stale: false });
+    Object.assign(y, { queued: null, state: "sending", sending: { at: now(), pid: process.pid }, tried: { ...y.tried, first: firstTry(y) ?? now(), at: now(), as: tryAs() }, error: null, note: null, problem: null, stale: false });
     return y;
   });
   if (!go) {
@@ -1177,7 +1189,7 @@ async function sendOne(c, entry, store, { id, rev, own: confirmed = null }, { by
   }, Math.max(50, stuckMs() / 6));
   beat.unref();
   /** The answer did not say whether it was made: unsure, from this try on. */
-  const unclear = (fields) => set({ state: "unsure", sending: null, tried: { ...p.tried, unclear: p.tried?.unclear ?? p.tried?.at }, ...fields });
+  const unclear = (fields) => set({ state: "unsure", sending: null, tried: { ...p.tried, unclear: p.tried?.unclear ?? p.tried?.at, unclearAs: p.tried?.unclear ? p.tried.unclearAs ?? null : p.tried?.as ?? null }, ...fields });
   try {
     if (!said) {
       const item = c.snap.items[x.item] ?? findItem(c.snap, x.item);
@@ -1208,6 +1220,11 @@ async function sendOne(c, entry, store, { id, rev, own: confirmed = null }, { by
       }
       set({ note: OWN[p.do] ? "Not found on GitHub when looked for, so far: nothing sends it again by itself; its button looks once more first." : "Not found on GitHub when looked for, so far: it is looked for again before it is sent again.", problem: { by: "lost", code: "not-found" } });
       return { unsure: true };
+    }
+    if (e instanceof GhError && e.kind === "account") {
+      // gh goes as another login than the project was read as: turned down here, before anything was sent.
+      set({ state: "failed", sending: null, error: e.message, problem: { by: "check", code: "account", now: e.detail?.now ?? null } });
+      return { failed: e.message };
     }
     if (e instanceof GhError) {
       set({ state: "failed", sending: null, error: e.message, problem: { by: "github", code: e.kind } });
@@ -1241,7 +1258,7 @@ export async function ownFacts(entry, id) {
 async function ownFactsAs(entry, id) {
   const p = new Proposals(entry.id).get(id);
   if (!OWN[p.do]) throw new Fail("Invalid", `${id} is sent with Apply, not with a button of its own`);
-  const c = { snap: loadSnapshot(entry.id), repoIds: new Map(), users: new Map() };
+  const c = { snap: loadSnapshot(entry), repoIds: new Map(), users: new Map() };
   const facts = await OWN[p.do].facts(c, { ...p.content });
   return { proposal: p.id, rev: revOf(p), state: p.state, facts: factsShown(facts) };
 }

@@ -144,12 +144,14 @@ export function problemText(x, t) {
       missing: () => t("Not sent: a label, milestone, type or person it names is not there any more."),
       unread: () => t("Not sent: GitHub could not be read to check it first. Apply again in a while."),
       host: () => t("Not sent: this GitHub does not have what it needs (see Review)."),
+      account: () => t("Not sent: gh goes as {login} now, not as the login this project was read as. Press R to read it again, then apply.", { login: p.now ?? "?" }),
     }[p.code];
     return { kind: "held", text: said ? said() : t("Not sent: a check before sending turned it down.") };
   }
   if (x.state === "unsure" && retryIn(x) > 0) return { kind: "unsure", text: t("No clear answer came from GitHub, and it may still be answering: it is looked for, and can be applied again, in {n} s.", { n: retryIn(x) }), retry: true };
   if (p.by === "lost" && p.code === "look-failed") return { kind: "unsure", text: t("Not sent again: GitHub could not be read to look for the first one. Apply again in a while.") };
   if (p.by === "lost" && p.code === "too-far") return { kind: "unsure", text: t("Not sent again: so many were made there since its last try that it could not be looked for far enough back. Look on GitHub: if it is there, leave this out (×); if not, ask the agent to propose it again.") };
+  if (p.by === "lost" && p.code === "account") return { kind: "unsure", text: t("Not sent again: its unclear try went as {was}, and the project goes as {now} now; it was not found among {was}'s. Look on GitHub: if it is there, leave this out (×); if not, ask the agent to propose it again.", { was: p.was ?? "?", now: p.now ?? "?" }) };
   if (p.by === "lost" && p.code === "not-found") return { kind: "unsure", text: t("No clear answer came from GitHub. It was looked for there and is not there so far: apply it again to send it (it is looked for once more first).") };
   if (p.by === "lost") return { kind: "unsure", text: t("No clear answer came from GitHub, so it may or may not be there. Apply looks for it there first and never sends it twice.") };
   if (p.by === "changed") return { kind: "changed", text: t("It changed after you looked at it: read it again, then apply.") };

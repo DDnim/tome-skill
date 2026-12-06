@@ -3,12 +3,21 @@
 // person can act on (no login, no `project` scope, the rate limit, a repo
 // that is not there). It never stores or prints a token.
 //
-// Each call goes as a project's account (`as`): a host and a login gh has.
-// Right before it, `gh auth token --hostname H --user L` gives that login's
-// token, which is put in that one call's environment only (GH_TOKEN, or
-// GH_ENTERPRISE_TOKEN on a GitHub Enterprise Server) with `--hostname H`;
-// gh's own current account is never switched. No token: nothing is sent,
-// and the person is told what to run. A call with no account is not sent.
+// Each call goes as a project's account (`as`), of one of two sorts:
+// - a login gh keeps (`{host, login}`): right before the call,
+//   `gh auth token --hostname H --user L` gives that login's token, which is
+//   put in that one call's environment only (GH_TOKEN, or GH_ENTERPRISE_TOKEN
+//   on a GitHub Enterprise Server) with `--hostname H`; gh's own current
+//   account is never switched. No token: nothing is sent, and the person is
+//   told what to run.
+// - gh's own (`{host, login, via: "gh"}`): the account gh goes as by itself,
+//   from a token variable (GH_TOKEN in a Codespace, a CI job, a container)
+//   or, on a gh older than 2.81, whatever gh is logged in as. The variables
+//   of that host's sort are passed on as they are, with `--hostname H`; no
+//   token passes through here. Before its first change in a process, GitHub
+//   is asked who that is (1 point): another login than the project's, and
+//   nothing is sent.
+// A call with no account is not sent.
 //
 // `$TOME_PROJECT_GH` names another gh (the tests' fake one): an executable,
 // or a `.mjs` / `.js` file run with this Node.
@@ -31,12 +40,22 @@ export class GhError extends Error {
 
 export const SCOPE_FIX = "gh auth refresh -s project";
 export const SCOPE_TEXT = "Reading a GitHub Project needs the project scope, which gh's login does not have yet. Run it once in a terminal:";
+/** The gh that has `gh auth status --json` (and `gh auth token --user`, from 2.40): what `--as` needs. */
+export const GH_FOR_AS = "2.81.0";
+/** What a gh too old for a question says. */
+const OLD_GH = /unknown (?:shorthand )?flag|unknown command/i;
+/** A token as gh gives it: visible ASCII only. Anything else is not used (nor ever put in an error). */
+const TOKEN = /^[\x21-\x7e]+$/;
 
 export const DOTCOM = "github.com";
 /** github.com, GitHub Enterprise Cloud with data residency (`*.ghe.com`), or a GitHub Enterprise Server ("server"). */
 export const hostKind = (host) => (host === DOTCOM ? "dotcom" : /\.ghe\.com$/i.test(host) ? "ghe-cloud" : "server");
 /** The variable gh reads a host's token from: GitHub Enterprise Server has its own. */
 export const tokenVar = (host) => (hostKind(host) === "server" ? "GH_ENTERPRISE_TOKEN" : "GH_TOKEN");
+/** The token variables gh reads for a host, in its order: GitHub Enterprise Server's two, or the other two. */
+export const tokenVars = (host) => (hostKind(host) === "server" ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : ["GH_TOKEN", "GITHUB_TOKEN"]);
+/** Whether gh's `tokenSource` names a variable (gh's own account came from it), not a login gh keeps. */
+export const isTokenVar = (source) => /^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/.test(String(source ?? ""));
 /** What the person runs to log gh in on a host (they run it, never this script). */
 export const loginFix = (host) => (!host || host === DOTCOM ? "gh auth login" : `gh auth login --hostname ${host}`);
 /** What the person runs for the project scope: gh refreshes the host's active account. */
@@ -55,6 +74,16 @@ function cleanEnv() {
   for (const k of PICKS) delete env[k];
   return env;
 }
+/** The token variables of a host's sort that are set, as they are (gh's own account on that host): {name: value}. */
+function ownVars(host) {
+  return Object.fromEntries(tokenVars(host).filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+}
+/** Cuts what must never be kept (a token) out of what gh said. */
+const cut = (r, secrets) => {
+  let { stdout, stderr } = r;
+  for (const t of secrets) if (t) [stdout, stderr] = [stdout.split(t).join("[token]"), stderr.split(t).join("[token]")];
+  return { ...r, stdout, stderr };
+};
 
 function command() {
   const v = process.env.TOME_PROJECT_GH;
@@ -71,19 +100,24 @@ export async function run(args, { input = null, cwd = undefined, ms = RUN_MS, ba
   const env = cleanEnv();
   if (bare) return start(args, { input, cwd, ms, env });
   const acct = current();
-  if (!acct?.host || !acct?.login) throw new GhError("gh", "A call to GitHub had no account to go as: nothing was sent.");
-  const token = await tokenOf(acct, env);
+  if (!acct?.host || (!acct?.login && acct?.via !== "gh")) throw new GhError("gh", "A call to GitHub had no account to go as: nothing was sent.");
   const call = args[0] === "api" ? [...args, "--hostname", acct.host] : args;
-  const r = await start(call, { input, cwd, ms, env: { ...env, GH_HOST: acct.host, [tokenVar(acct.host)]: token } });
+  if (acct.via === "gh") {
+    // gh's own account: that host's token variables as they are; none passes through here.
+    const vars = ownVars(acct.host);
+    return cut(await start(call, { input, cwd, ms, env: { ...env, ...vars, GH_HOST: acct.host } }), Object.values(vars));
+  }
+  const token = await tokenOf(acct, env);
   // Never kept anywhere: if gh ever said it back, it is cut out here.
-  return { ...r, stdout: r.stdout.split(token).join("[token]"), stderr: r.stderr.split(token).join("[token]") };
+  return cut(await start(call, { input, cwd, ms, env: { ...env, GH_HOST: acct.host, [tokenVar(acct.host)]: token } }), [token]);
 }
 
 /** The login's token on its host, for one call: nothing else holds it. None: a GhError, and nothing is sent. */
 async function tokenOf(acct, env) {
   const r = await start(["auth", "token", "--hostname", acct.host, "--user", acct.login], { ms: 20 * 1000, env });
   const token = r.code === 0 ? r.stdout.trim() : "";
-  if (!token || /\s/.test(token)) throw new GhError("auth", `gh has no login as ${acct.login} on ${acct.host}: nothing was sent. Run it once in a terminal:`, { fix: loginFix(acct.host), detail: { login: acct.login, host: acct.host } });
+  if (r.code !== 0 && OLD_GH.test(r.stderr)) throw new GhError("nogh", `This gh is too old to go as one of its logins (gh auth token --user): update gh to ${GH_FOR_AS} or newer. Nothing was sent.`, { fix: "brew upgrade gh", detail: { login: acct.login, host: acct.host } });
+  if (!token || !TOKEN.test(token)) throw new GhError("auth", `gh has no login as ${acct.login} on ${acct.host}: nothing was sent. Run it once in a terminal:`, { fix: loginFix(acct.host), detail: { login: acct.login, host: acct.host } });
   return token;
 }
 
@@ -93,8 +127,9 @@ function start(args, { input, cwd, ms, env }) {
     let child;
     try {
       child = spawn(bin, [...pre, ...args], { cwd, stdio: ["pipe", "pipe", "pipe"], env });
-    } catch (e) {
-      return reject(new GhError("nogh", `gh could not be started: ${e.message}`));
+    } catch {
+      // Its words may hold the environment (a token): never said.
+      return reject(new GhError("nogh", "gh could not be started (its command or its environment was refused): nothing was sent."));
     }
     const out = [];
     const err = [];
@@ -107,7 +142,7 @@ function start(args, { input, cwd, ms, env }) {
     child.stderr.on("data", (c) => err.push(c));
     child.on("error", (e) => {
       clearTimeout(timer);
-      reject(e.code === "ENOENT" ? new GhError("nogh", "gh is not installed: see https://cli.github.com", { fix: "brew install gh && gh auth login" }) : new GhError("gh", e.message));
+      reject(e.code === "ENOENT" ? new GhError("nogh", "gh is not installed: see https://cli.github.com", { fix: "brew install gh && gh auth login" }) : new GhError("nogh", `gh could not be started (${typeof e.code === "string" ? e.code : "error"}): nothing was sent.`));
     });
     child.on("close", (code) => {
       clearTimeout(timer);
@@ -129,6 +164,39 @@ export function failure(stderr, errors = []) {
   if (types.includes("NOT_FOUND") || /Could not resolve to a|HTTP 404|Not Found/i.test(said)) return new GhError("notfound", (errors.find((e) => e?.type === "NOT_FOUND")?.message ?? said.trim().split("\n")[0]) || "not found");
   const first = errors[0]?.message ?? said.trim().split("\n").find((l) => l.trim()) ?? "gh failed";
   return new GhError("gh", first.replace(/^gh: /, ""), { detail: said.trim().slice(0, 2000) });
+}
+
+/** What gh said when it failed, as a GhError; a missing scope with the commands for the account the call went as. */
+async function failed(stderr, errors = []) {
+  const e = failure(stderr, errors);
+  if (e.kind !== "scope") return e;
+  const acct = current();
+  if (!acct) return e;
+  const help = await scopeHelp(acct).catch(() => null);
+  return help ? new GhError("scope", help.text, { fix: help.fix, detail: { login: acct.login ?? null, host: acct.host, ...help.who } }) : e;
+}
+
+/**
+ * What the person does for the project scope of this account. gh refreshes
+ * only a host's active account ("to refresh the credentials for an inactive
+ * account, you will have to use gh auth switch to that account first"):
+ * another login is switched to, refreshed, and switched back, by the person.
+ * A token variable's account has no refresh: that token needs the scope.
+ */
+export async function scopeHelp(acct) {
+  const { host, login } = acct;
+  if (acct.via === "gh" && isTokenVar(acct.source)) {
+    return { text: `Reading a GitHub Project needs the project scope, which the token in $${acct.source}${login ? ` (${login})` : ""} does not have: give that token the project scope (a classic token: project; a fine-grained one: Projects, read and write), or log gh in and open the project --as that login.`, fix: null, who: { source: acct.source } };
+  }
+  if (acct.via === "gh" || !login) return { text: SCOPE_TEXT, fix: scopeFix(host) };
+  const list = (await logins(host))[host] ?? [];
+  const active = list.find((x) => x.active)?.login ?? null;
+  if (!active || active.toLowerCase() === login.toLowerCase()) return { text: `Reading a GitHub Project needs the project scope, which gh's login ${login} does not have yet. Run it once in a terminal:`, fix: scopeFix(host) };
+  return {
+    text: `Reading a GitHub Project needs the project scope, which gh's login ${login} does not have yet. gh refreshes only the active account on ${host} (${active}): in a terminal, switch gh to ${login}, refresh, and switch back to ${active}:`,
+    fix: [`gh auth switch --hostname ${host} --user ${login}`, `gh auth refresh -s project --hostname ${host}`, `gh auth switch --hostname ${host} --user ${active}`].join(" && "),
+    who: { active },
+  };
 }
 
 /**
@@ -158,11 +226,11 @@ export async function graphql(query, variables = {}) {
     v = null;
   }
   const errors = Array.isArray(v?.errors) ? v.errors : [];
-  if (errors.some((e) => e?.type === "INSUFFICIENT_SCOPES")) throw failure(r.stderr, errors);
+  if (errors.some((e) => e?.type === "INSUFFICIENT_SCOPES")) throw await failed(r.stderr, errors);
   const data = v?.data && typeof v.data === "object" ? v.data : null;
   const empty = !data || Object.entries(data).every(([k, x]) => k === "rateLimit" || k === "viewer" || x === null);
-  if (empty && (errors.length || r.code !== 0)) throw failure(r.stderr, errors);
-  if (!data) throw failure(r.stderr || "gh gave no answer", errors);
+  if (empty && (errors.length || r.code !== 0)) throw await failed(r.stderr, errors);
+  if (!data) throw await failed(r.stderr || "gh gave no answer", errors);
   if (errors.length) Object.defineProperty(data, "__errors", { value: errors, enumerable: false });
   return data;
 }
@@ -195,6 +263,8 @@ export const refusedSurely = (e) => REFUSED_TYPES.includes(e?.type) || (typeof e
  * and the change may or may not have been made: look before sending again.
  */
 export async function change(query, variables = {}) {
+  const acct = current();
+  if (acct?.via === "gh") await sameAs(acct);
   const wait = pace.last + pace.gap - Date.now();
   if (pace.gap > 0 && wait > 0) await new Promise((r) => setTimeout(r, wait));
   let r;
@@ -211,20 +281,44 @@ export async function change(query, variables = {}) {
   }
   const answered = v && typeof v === "object" && (v.data !== undefined || Array.isArray(v.errors));
   if (!answered) {
-    if (!r.timedOut && TURNED_DOWN.test(r.stderr)) throw failure(r.stderr);
+    if (!r.timedOut && TURNED_DOWN.test(r.stderr)) throw await failed(r.stderr);
     throw new GhError("lost", r.timedOut ? "No answer came from GitHub in time: it may or may not have been made." : "No answer came from GitHub: it may or may not have been made.", { detail: r.stderr.trim().slice(0, 2000) || null });
   }
   const errors = Array.isArray(v.errors) ? v.errors : [];
   const data = v.data && typeof v.data === "object" ? v.data : null;
   if (!data || Object.values(data).every((x) => x === null)) {
     // An error that says it was turned down: nothing was made. Any other may come after it was made: the same as no answer.
-    if (errors.length && errors.every(refusedSurely)) throw failure(r.stderr, errors);
-    if (!errors.length && TURNED_DOWN.test(r.stderr)) throw failure(r.stderr);
+    if (errors.length && errors.every(refusedSurely)) throw await failed(r.stderr, errors);
+    if (!errors.length && TURNED_DOWN.test(r.stderr)) throw await failed(r.stderr);
     const said = errors.map((e) => e?.message).filter(Boolean).join("; ") || r.stderr.trim().split("\n")[0] || "an error with no words";
     throw new GhError("lost", `GitHub answered with an error that does not say whether it was made (${said}): it may or may not have been made.`, { detail: JSON.stringify(errors).slice(0, 2000) });
   }
   if (errors.length) Object.defineProperty(data, "__errors", { value: errors, enumerable: false });
   return data;
+}
+
+/** Who gh's own account is on a host, as GitHub last said in this process: by host and where gh takes it from. */
+const OWN_SEEN = new Map();
+const ownKey = (acct) => `${acct.host}|${acct.source ?? ""}`;
+/** What a read as gh's own account heard of who that is (a sync's `viewer`): the next change compares with it. */
+export function sawViewer(acct, login) {
+  if (acct?.via === "gh" && typeof login === "string" && login) OWN_SEEN.set(ownKey(acct), login);
+}
+/**
+ * Before a change as gh's own account: GitHub is asked once in this process
+ * who that is (1 point; a sync's answer stands in for it). Another login
+ * than the one the project was read as: nothing is sent.
+ */
+async function sameAs(acct) {
+  const key = ownKey(acct);
+  if (!OWN_SEEN.has(key)) {
+    const d = await graphql("query Viewer { viewer { login } }");
+    if (typeof d.viewer?.login === "string") OWN_SEEN.set(key, d.viewer.login);
+  }
+  const now = OWN_SEEN.get(key) ?? null;
+  if (!now || !acct.login || now.toLowerCase() !== acct.login.toLowerCase()) {
+    throw new GhError("account", `gh goes as ${now ?? "no one"} on ${acct.host} now, and this project was read as ${acct.login ?? "no one"}: nothing was sent. Read the project again first (sync), then send it.`, { detail: { login: acct.login ?? null, host: acct.host, now } });
+  }
 }
 
 /**
@@ -274,6 +368,7 @@ export async function repoOf(cwd) {
  */
 export async function logins(host = null) {
   const r = await run(["auth", "status", "--json", "hosts", ...(host ? ["--hostname", host] : [])], { ms: 30 * 1000, bare: true });
+  if (r.code !== 0 && OLD_GH.test(r.stderr)) throw new GhError("nogh", `This gh cannot list its logins (gh auth status --json is in gh ${GH_FOR_AS} and newer): --as needs gh ${GH_FOR_AS} or newer. Without --as, a project goes as gh's own account.`);
   let v = null;
   try {
     v = JSON.parse(r.stdout);
@@ -286,4 +381,30 @@ export async function logins(host = null) {
     out[h.toLowerCase()] = list.filter((a) => typeof a?.login === "string" && a.login).map((a) => ({ login: a.login, active: a.active === true, ok: a.state === "success" }));
   }
   return out;
+}
+
+/**
+ * gh's own account on a host: the one gh goes as by itself, a token
+ * variable of that host's sort included (asked with them; the other sort's
+ * and GH_HOST are left out). {login, source (gh's tokenSource: a variable's
+ * name, or where gh keeps a login), ok}; null when gh has none there;
+ * {old: true} on a gh older than 2.81 (no --json): then GitHub tells who.
+ * No token is read or shown.
+ */
+export async function ownAccount(host) {
+  const r = await start(["auth", "status", "--json", "hosts", "--hostname", host], { ms: 30 * 1000, env: { ...cleanEnv(), ...ownVars(host) } });
+  if (r.code !== 0 && OLD_GH.test(r.stderr)) return { old: true };
+  let v = null;
+  try {
+    v = JSON.parse(r.stdout);
+  } catch {
+    v = null;
+  }
+  for (const [h, list] of Object.entries(v?.hosts ?? {})) {
+    if (h.toLowerCase() !== host || !Array.isArray(list)) continue;
+    const a = list.find((x) => x?.active === true);
+    // A variable's token GitHub did not take: no login said.
+    if (a) return { login: typeof a.login === "string" && a.login ? a.login : null, source: typeof a.tokenSource === "string" ? a.tokenSource : null, ok: a.state === "success" };
+  }
+  return null;
 }

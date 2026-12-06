@@ -28,12 +28,12 @@ import { apply, Changes, noteWorkflows, undo } from "./apply.mjs";
 import { byQueue, Comments, describeThread, threadState } from "./comments.mjs";
 import { assignable, dropMark, marksForAgent, marksView, moveThese, sendMarks, setMarks } from "./marks.mjs";
 import { leave, newIssues, noteMade, ownFacts, ownProposal, Proposals, proposalsList, proposalsView, startSend } from "./proposals.mjs";
-import { DOTCOM, GhError, logins, repoOf, SCOPE_TEXT, scopeFix } from "./gh.mjs";
-import { activeLogin, checkLogin, hostsKnown, withAccount } from "./host.mjs";
+import { DOTCOM, GhError, logins, ownAccount, repoOf } from "./gh.mjs";
+import { accountWord, checkLogin, defaultAccount, hostsKnown, withAccount } from "./host.mjs";
 import { PageServer, refuse } from "./page-server.mjs";
 import { batchOf, findView, ordered, orderOf, viewItems, withViewKeys } from "./saved.mjs";
 import { detail } from "./show.mjs";
-import { Fail, findItem, homeDir, loadSnapshot, parseSpec, Projects, revOf, STATUS, syncing, titleOf } from "./store.mjs";
+import { Fail, findItem, homeDir, loadSnapshot, parseSpec, Projects, revOf, sameLogin, STATUS, syncing, titleOf } from "./store.mjs";
 import { rateLow, sync, syncEvery, SYNC_EVERY_MS } from "./sync.mjs";
 import { ALL_RULES, board, closedLately, inView, lineOf, nowGroups, people, pick, review, tree } from "./views.mjs";
 
@@ -78,7 +78,7 @@ export async function settle(entry, projects, ids = []) {
     if (!r.busy || waited >= SETTLE_BUSY_MS) break;
     await sleep(SETTLE_STEP_MS);
   }
-  const noted = r.syncedAt ? [...noteWorkflows(entry, loadSnapshot(entry.id), ids), ...noteMade(entry, loadSnapshot(entry.id), ids)] : [];
+  const noted = r.syncedAt ? [...noteWorkflows(entry, loadSnapshot(entry), ids), ...noteMade(entry, loadSnapshot(entry), ids)] : [];
   return {
     readAgain: r.busy ? "not: another sync kept running" : r.error ? `could not: ${r.error.message}` : r.skipped ? r.note : "after the Project's own workflows",
     ...(noted.length ? { workflows: noted } : {}),
@@ -148,7 +148,7 @@ function viewFilter(entry, f, req = null) {
 
 /** The whole project for the page: the items, Now, Review, the change log, and how the last sync went. */
 export function summary(entry, at = Date.now()) {
-  const snap = loadSnapshot(entry.id);
+  const snap = loadSnapshot(entry);
   const changes = new Changes(entry.id).load().list.slice(-200).reverse();
   // What People shows as done lately is among the items too (a Project's archived ones, its repos' merged pull requests).
   const lately = new Set(closedLately(snap, at).map((i) => i.key));
@@ -161,7 +161,7 @@ export function summary(entry, at = Date.now()) {
     project: entry.kind === "project" ? { ...(snap.project ?? {}), url: snap.project?.url ?? entry.project.url, number: entry.project.number, owner: entry.project.owner } : null,
     viewer: snap.viewer,
     // The GitHub it is on and the login its calls go as; what that GitHub lacks.
-    host: { name: snap.host?.name ?? entry.host ?? DOTCOM, login: entry.login ?? snap.host?.login ?? snap.viewer ?? null, lacks: snap.host?.lacks ?? [] },
+    host: { name: snap.host?.name ?? entry.host ?? DOTCOM, login: entry.login ?? snap.host?.login ?? snap.viewer ?? null, ...(entry.via === "gh" ? { via: "gh", source: entry.source ?? null } : {}), lacks: snap.host?.lacks ?? [] },
     syncedAt: snap.syncedAt,
     syncing: syncing(entry.id),
     every: syncEvery(snap),
@@ -225,7 +225,8 @@ export function tick(ctx, at = Date.now()) {
     } catch {
       continue;
     }
-    const snap = loadSnapshot(id);
+    // For its account: one read as another login (opened --as since) is read again now.
+    const snap = loadSnapshot(entry);
     if (snap.syncedAt && at - Date.parse(snap.syncedAt) < syncEvery(snap)) continue;
     if (snap.error && at - Date.parse(snap.error.at ?? 0) < (snap.error.kind === "scope" || snap.error.kind === "auth" ? SCOPE_RETRY_MS : SYNC_EVERY_MS)) continue;
     if (rateLow(snap)) continue;
@@ -265,8 +266,8 @@ export async function handle(ctx, req) {
     if (route === "GET /api/projects") {
       return json(200, {
         projects: projects.entries().map((e) => {
-          const snap = loadSnapshot(e.id);
-          return { id: e.id, title: titleOf(e), kind: e.kind, repos: e.repos, project: e.project, host: e.host ?? DOTCOM, login: e.login ?? snap.viewer ?? null, syncedAt: snap.syncedAt, error: snap.error?.kind ?? null, open: Object.values(snap.items).filter((i) => i.state === "open" && inView(snap, i)).length, now: nowGroups(snap, "me").reduce((n, g) => n + g.items.length, 0), comments: comments.load(e).threads.filter((t) => !t.resolved).length };
+          const snap = loadSnapshot(e);
+          return { id: e.id, title: titleOf(e), kind: e.kind, repos: e.repos, project: e.project, host: e.host ?? DOTCOM, login: e.login ?? snap.viewer ?? null, ...(e.via === "gh" ? { via: "gh", source: e.source ?? null } : {}), syncedAt: snap.syncedAt, error: snap.error?.kind ?? null, open: Object.values(snap.items).filter((i) => i.state === "open" && inView(snap, i)).length, now: nowGroups(snap, "me").reduce((n, g) => n + g.items.length, 0), comments: comments.load(e).threads.filter((t) => !t.resolved).length };
         }),
       });
     }
@@ -276,7 +277,7 @@ export async function handle(ctx, req) {
       // The whole project; with `rev`, only {rev} while nothing changed. Asking keeps it read every 2 minutes.
       if (!entry) return bad("id");
       seen.set(entry.id, Date.now());
-      if (!loadSnapshot(entry.id).syncedAt && !loadSnapshot(entry.id).error) startSync(ctx, entry);
+      if (!loadSnapshot(entry).syncedAt && !loadSnapshot(entry).error) startSync(ctx, entry);
       const rev = revOf(entry.id);
       if (req.query.get("rev") === rev) return json(200, { rev, same: true });
       return json(200, summary(entry));
@@ -286,20 +287,20 @@ export async function handle(ctx, req) {
       if (!entry) return bad("id");
       const f = {};
       for (const k of ["milestone", "label", "repo", "field", "text", "sum", "by"]) if (req.query.get(k) !== null) f[k] = req.query.get(k);
-      return json(200, people(loadSnapshot(entry.id), viewFilter(entry, f, req)));
+      return json(200, people(loadSnapshot(entry), viewFilter(entry, f, req)));
     }
     if (route === "GET /api/board" || route === "GET /api/tree") {
       // The Board and the Tree under the page's filter (and the Board's columns), worked out here as `board` and `tree` do, never in the page.
       if (!entry) return bad("id");
       const f = {};
       for (const k of ["milestone", "label", "repo", "field", "text", "columns"]) if (req.query.get(k) !== null) f[k] = req.query.get(k);
-      const snap = loadSnapshot(entry.id);
+      const snap = loadSnapshot(entry);
       return json(200, route === "GET /api/board" ? board(snap, viewFilter(entry, f, req)) : tree(snap, viewFilter(entry, f, req), newIssues(entry)));
     }
     if (route === "GET /api/view") {
       // A saved view picked on the page: the items GitHub says it picks (asked once per view and sync, its filter as it is).
       if (!entry) return bad("id");
-      const snap = loadSnapshot(entry.id);
+      const snap = loadSnapshot(entry);
       const view = findView(snap, req.query.get("view") ?? "");
       if (!view) return bad("view");
       const b = await viewItems(entry, snap, view);
@@ -308,7 +309,7 @@ export async function handle(ctx, req) {
     }
     if (route === "GET /api/item") {
       if (!entry) return bad("id");
-      const snap = loadSnapshot(entry.id);
+      const snap = loadSnapshot(entry);
       const item = findItem(snap, req.query.get("key") ?? "");
       if (!item) throw new Fail("NotFound", "no such item in this project");
       const k = `${entry.id}|${item.key}`;
@@ -321,7 +322,7 @@ export async function handle(ctx, req) {
     }
     if (route === "POST /api/sync") {
       if (!entry) return bad("id");
-      const snap = loadSnapshot(entry.id);
+      const snap = loadSnapshot(entry);
       const low = rateLow(snap);
       if (low) return json(200, { skipped: "rate", ...low });
       return json(200, startSync(ctx, entry));
@@ -331,7 +332,7 @@ export async function handle(ctx, req) {
       if (!entry) return bad("id");
       const b = body();
       if (!b || typeof b.change !== "string") return bad("change");
-      const r = await undo(entry, loadSnapshot(entry.id), b.change, { by: "page" });
+      const r = await undo(entry, loadSnapshot(entry), b.change, { by: "page" });
       if (r.undone && entry.kind === "project") settleLater(ctx, entry, [r.change]);
       return json(200, r);
     }
@@ -339,7 +340,7 @@ export async function handle(ctx, req) {
       // A name not among the people seen: who GitHub lets be assigned in that repo.
       if (!entry) return bad("id");
       const repo = req.query.get("repo") ?? "";
-      if (!loadSnapshot(entry.id).repos?.[repo]) return bad("repo");
+      if (!loadSnapshot(entry).repos?.[repo]) return bad("repo");
       return json(200, { users: await withAccount(entry, () => assignable(repo, (req.query.get("q") ?? "").slice(0, 40)), ctx.projects) });
     }
     if (req.path.startsWith("/api/proposals/") || req.path.startsWith("/api/marks/")) {
@@ -364,14 +365,14 @@ export async function handle(ctx, req) {
         return json(200, { left: p.id });
       }
       // The person's marks: made and taken back with keys, sent when they say (as proposals are sent).
-      if (route === "POST /api/marks/set") return json(200, setMarks(entry, loadSnapshot(entry.id), b));
+      if (route === "POST /api/marks/set") return json(200, setMarks(entry, loadSnapshot(entry), b));
       if (route === "POST /api/marks/drop") {
         if (typeof b.mark !== "string") return bad("mark");
         return json(200, dropMark(entry, b.mark));
       }
       if (route === "POST /api/marks/send" || route === "POST /api/marks/move") {
         // {picks: [{id, rev}]} the marks as the person saw them; or Review's {moves: [{item, from, to}]}.
-        const r = route === "POST /api/marks/send" ? sendMarks(entry, b.picks) : moveThese(entry, loadSnapshot(entry.id), b.moves);
+        const r = route === "POST /api/marks/send" ? sendMarks(entry, b.picks) : moveThese(entry, loadSnapshot(entry), b.moves);
         if (r.started.length) sendLater(ctx, entry, r.run);
         return json(200, { started: r.started, refused: r.refused });
       }
@@ -382,7 +383,7 @@ export async function handle(ctx, req) {
         if (typeof b.proposal !== "string") return bad("proposal");
         return json(200, await ownFacts(entry, b.proposal));
       }
-      if (route === "POST /api/proposals/own") return json(200, { proposal: await ownProposal(entry, loadSnapshot(entry.id), b) });
+      if (route === "POST /api/proposals/own") return json(200, { proposal: await ownProposal(entry, loadSnapshot(entry), b) });
       if (route === "POST /api/proposals/confirm") {
         // The second click: {proposal, rev, expectedHeadOid?, expectedBase?, expectedTipOid?, method?, createLabels?}, what the person read and chose. Sent alone, by this process.
         if (typeof b.proposal !== "string") return bad("proposal");
@@ -403,7 +404,7 @@ export async function handle(ctx, req) {
       if (!entry) return bad("id");
       const b = body();
       if (!b) return bad("the body is not a JSON object");
-      const snap = loadSnapshot(entry.id);
+      const snap = loadSnapshot(entry);
       if (b.op === "new") {
         // A comment on a proposal names it as it is kept, not as the page says.
         let anchor = b.anchor;
@@ -467,7 +468,7 @@ function described(projects, data, thread) {
   } catch {
     entry = null;
   }
-  return describeThread(entry, entry ? loadSnapshot(entry.id) : null, thread, entry ? titleOf(entry) : null);
+  return describeThread(entry, entry ? loadSnapshot(entry) : null, thread, entry ? titleOf(entry) : null);
 }
 
 function ownBuild() {
@@ -599,9 +600,9 @@ async function main(argv) {
   const chosen = (need = 0) => projects.find(opt.project ?? (words.length > need ? words.shift() : undefined));
   const urlOf = (base, e, item) => `${base}p/${e.id}${item ? `?item=${encodeURIComponent(item)}` : ""}`;
   const fresh = async (entry) => {
-    const snap = loadSnapshot(entry.id);
+    const snap = loadSnapshot(entry);
     if (!snap.syncedAt || Date.now() - Date.parse(snap.syncedAt) > SYNC_EVERY_MS) await sync(entry, { projects });
-    return loadSnapshot(entry.id);
+    return loadSnapshot(entry);
   };
   const problem = (snap) => (snap.error ? { error: snap.error.message, ...(snap.error.fix ? { run: snap.error.fix } : {}) } : {});
   /** `--view`: the saved view named, and the items GitHub says it picks (asked once per view and sync). */
@@ -617,15 +618,27 @@ async function main(argv) {
     if (command === "stop") return print(await shell.stop());
     if (command === "share") return print(await shell.share(!flags.has("off"), port));
     if (command === "status" && words.length === 0 && !opt.project) {
-      const st = await shell.status((url) => projects.entries().map((e) => ({ id: e.id, title: titleOf(e), kind: e.kind, host: e.host ?? DOTCOM, login: e.login ?? null, url: url && urlOf(url, e) })));
-      // gh's logins as gh keeps them (asked without any token variable; no token is read or shown), and what each other GitHub lacks.
-      const gh = await logins().catch(() => null);
-      return print({ ...st, gh: gh ? { logins: gh, note: "Only the person logs gh in or out (gh auth login); tome-project never switches gh's account." } : { error: "gh could not be asked" }, hosts: hostsKnown() });
+      const list = projects.entries();
+      const st = await shell.status((url) => list.map((e) => ({ id: e.id, title: titleOf(e), kind: e.kind, host: e.host ?? DOTCOM, login: e.login ?? null, ...(e.via === "gh" ? { via: "gh", source: e.source ?? null } : {}), account: accountWord(e), url: url && urlOf(url, e) })));
+      // gh's logins as gh keeps them (asked without any token variable), and gh's own account on each host, a token
+      // variable's included (where it comes from, never the token); what each other GitHub lacks.
+      let gh;
+      try {
+        gh = { logins: await logins() };
+      } catch (e) {
+        gh = { error: e instanceof GhError ? e.message : "gh could not be asked" };
+      }
+      const own = {};
+      for (const h of [...new Set([DOTCOM, ...list.map((e) => e.host ?? DOTCOM)])]) {
+        const a = await ownAccount(h).catch(() => null);
+        if (a?.login) own[h] = { login: a.login, from: a.source };
+      }
+      return print({ ...st, gh: { ...gh, own, note: "Only the person logs gh in or out (gh auth login) or sets its token variables; tome-project never switches gh's account. own: who gh goes as by itself on each host (what a project opened without --as goes as)." }, hosts: hostsKnown() });
     }
     if (command === "list") {
       const state = await shell.running();
       return print(projects.entries().map((e) => {
-        const snap = loadSnapshot(e.id);
+        const snap = loadSnapshot(e);
         return { id: e.id, title: titleOf(e), kind: e.kind, ...(e.kind === "project" ? { project: e.project.url } : { repos: e.repos }), syncedAt: snap.syncedAt, url: state ? urlOf(state.url, e) : null, comments: comments.load(e).threads.filter((t) => !t.resolved).length, ...problem(snap) };
       }));
     }
@@ -642,12 +655,16 @@ async function main(argv) {
         if (!here) fail("this folder is not a GitHub repo gh knows: name the repos (owner/name) or a Project's address");
         spec = parseSpec([here.host === DOTCOM ? here.repo : `${here.host}/${here.repo}`]);
       }
-      // The login its calls go as: --as, else the one it went as before, else gh's current account on that host.
+      // The account its calls go as: --as (a login gh keeps), else the one it went as before, else gh's current
+      // account on that host (a token variable's included).
       const before = projects.entries().find((x) => x.key === spec.key);
-      const login = opt.as !== undefined ? await checkLogin(spec.host, opt.as) : before?.login ?? (await activeLogin(spec.host));
-      const entry = projects.add(spec, { login });
-      const changed = before?.login && before.login !== login ? { account: `${titleOf(before)} goes as ${login} on ${spec.host} from now on (it went as ${before.login})` } : {};
-      const snap = await fresh(entry);
+      const acct = opt.as !== undefined ? { login: await checkLogin(spec.host, opt.as) } : before?.login ? { login: before.login, via: before.via, source: before.source } : await defaultAccount(spec.host);
+      const entry = projects.add(spec, acct);
+      const switched = !!before?.login && !(sameLogin(before.login, entry.login) && (before.via ?? null) === (entry.via ?? null));
+      const changed = switched ? { account: `${titleOf(before)} goes as ${accountWord(entry)} on ${spec.host} from now on (it went as ${accountWord(before)}): read again now, keeping nothing read as ${before.login}` } : {};
+      // Another account: read again at once, from nothing (what the other read is never shown as this one's).
+      if (switched) await sync(entry, { projects });
+      const snap = switched ? loadSnapshot(projects.get(entry.id)) : await fresh(entry);
       const state = await shell.ensure(port);
       let item = null;
       if (opt.item) item = (findItem(snap, opt.item) ?? fail(`no item ${opt.item} in this project`)).key;
@@ -665,7 +682,7 @@ async function main(argv) {
         waiting: now.reduce((n, g) => n + g.items.length, 0),
         findings: review(snap).length,
         ...problem(snap),
-        ...(snap.error?.kind === "scope" ? { note: `${SCOPE_TEXT} ${scopeFix(e.host)} — the person runs it; repos open as usual meanwhile` } : {}),
+        ...(snap.error?.kind === "scope" ? { note: "the person runs that in a terminal (gh's logins are theirs: never run it for them); the repos' items open as usual meanwhile" } : {}),
         ...changed,
         stop: `node ${JSON.stringify(ME)} stop`,
         wait: `node ${JSON.stringify(ME)} comments ${JSON.stringify(e.id)} --wait${port !== DEFAULT_PORT ? ` --port ${port}` : ""}`,
@@ -679,7 +696,7 @@ async function main(argv) {
     }
     if (command === "status") {
       const e = chosen();
-      const snap = loadSnapshot(e.id);
+      const snap = loadSnapshot(e);
       const items = Object.values(snap.items).filter((i) => inView(snap, i));
       return print({
         id: e.id,
@@ -687,6 +704,8 @@ async function main(argv) {
         kind: e.kind,
         ...(e.kind === "project" ? { project: e.project.url, repos: snap.project?.repos ?? [] } : { repos: e.repos }),
         viewer: snap.viewer,
+        account: accountWord(e),
+        host: e.host ?? DOTCOM,
         syncedAt: snap.syncedAt,
         syncing: syncing(e.id),
         rate: snap.rate,
@@ -879,7 +898,7 @@ async function main(argv) {
         const thread = typeof plan?.for === "string" && /^[0-9a-f]{10}$/.test(plan.for) ? comments.all().find((d) => d.threads.some((t) => t.id === plan.for)) : null;
         e = thread ? projects.get(thread.project) : projects.find();
       }
-      const r = await apply(e, loadSnapshot(e.id), comments, plan);
+      const r = await apply(e, loadSnapshot(e), comments, plan);
       print({ project: titleOf(e), ...r, ...(r.undo.length ? await settle(e, projects, r.undo) : {}) });
       process.exit(r.failed.length ? 1 : 0);
     }
@@ -897,7 +916,7 @@ async function main(argv) {
     if (command === "undo") {
       const e = chosen(1);
       if (!words.length) fail("undo needs a change's id (changes lists them)");
-      const r = await undo(e, loadSnapshot(e.id), words[0]);
+      const r = await undo(e, loadSnapshot(e), words[0]);
       print({ project: titleOf(e), ...r, ...(r.undone ? await settle(e, projects, [r.change]) : {}) });
       process.exit(r.refused ? 1 : 0);
     }

@@ -51,7 +51,12 @@
 // naming what the host lacks is turned down whole, as GitHub's validation
 // does. `auth token --hostname H --user U` and `auth status --json hosts`
 // answer as gh does (exit 1 with no token; status exit 0, with {} for a
-// host it has no login on).
+// host it has no login on). `world.tokens` {host: [{login, token}]}: tokens
+// GitHub takes that gh does not keep (one only in GH_TOKEN, as in a
+// Codespace or CI: measured with an empty GH_CONFIG_DIR, `auth status`
+// lists it, active, its tokenSource the variable's name). `world.oldGh`: a
+// gh older than 2.40 (`auth status --json` and `auth token --user` are
+// unknown flags).
 
 import fs from "node:fs";
 
@@ -1077,6 +1082,12 @@ const whoLog = () => (asWho ? { as: asWho.login, ...(asWho.from !== "keyring" ? 
 
 const opt = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
 const loggedAnywhere = Object.values(accounts).some((list) => list.length);
+/** Every token GitHub takes on a host: gh's logins' and those only in a variable. */
+const known = (h) => [...(accounts[h] ?? []), ...(root.tokens?.[h] ?? [])];
+if (root.oldGh && args[0] === "auth" && ((args[1] === "status" && args.includes("--json")) || (args[1] === "token" && args.includes("--user")))) {
+  log({ auth: args[1], host: HOST, old: true });
+  out(undefined, { code: 1, err: `unknown flag: ${args[1] === "status" ? "--json" : "--user"}\n\nUsage:  gh auth ${args[1]} [flags]\n` });
+}
 /** The token gh would send to HOST, and where it took it from; null: none. */
 function tokenFor() {
   const vars = SERVER ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : ["GH_TOKEN", "GITHUB_TOKEN"];
@@ -1101,11 +1112,14 @@ if (args[0] === "auth" && args[1] === "status") {
   // more account, active (why tome-project asks without them).
   const only = opt("--hostname")?.toLowerCase() ?? null;
   const hosts = {};
-  for (const [h, list] of Object.entries(accounts)) {
+  const varOf = (h) => (h !== "github.com" && !h.endsWith(".ghe.com") ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : ["GH_TOKEN", "GITHUB_TOKEN"]).find((v) => process.env[v]);
+  // A host with a token variable and no login kept is listed too: github.com for GH_TOKEN; another when asked by name.
+  const named = [...new Set([...Object.keys(accounts), ...(varOf("github.com") ? ["github.com"] : []), ...(only && varOf(only) ? [only] : [])])];
+  for (const h of named) {
+    const list = accounts[h] ?? [];
     if (only && h !== only) continue;
-    const server = h !== "github.com" && !h.endsWith(".ghe.com");
-    const envVar = (server ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : ["GH_TOKEN", "GITHUB_TOKEN"]).find((v) => process.env[v]);
-    const fromEnv = envVar ? Object.values(accounts).flat().find((a) => a.token === process.env[envVar]) : null;
+    const envVar = varOf(h);
+    const fromEnv = envVar ? known(h).find((a) => a.token === process.env[envVar]) : null;
     const rows = list.map((a) => (a.broken ? { state: "error", error: "failed to authenticate", active: a.active === true && !envVar, host: h, login: "", tokenSource: "keyring" } : { state: "success", active: a.active === true && !envVar, host: h, login: a.login, tokenSource: "keyring", scopes: "gist, read:org, repo", gitProtocol: "https" }));
     if (envVar) rows.unshift({ state: "success", active: true, host: h, login: fromEnv?.login ?? "", tokenSource: envVar, scopes: "", gitProtocol: "https" });
     hosts[h] = args.includes("--active") ? rows.filter((r) => r.active) : rows;
@@ -1123,7 +1137,7 @@ function caller() {
     if (!loggedAnywhere) out(undefined, { code: 4, err: "To get started with GitHub CLI, please run:  gh auth login\n" });
     out(JSON.stringify({ message: "Requires authentication", documentation_url: "https://docs.github.com/graphql" }), { code: 1, err: "gh: Requires authentication (HTTP 401)\n" });
   }
-  const a = (accounts[HOST] ?? []).find((x) => x.token === t.token && !x.broken);
+  const a = known(HOST).find((x) => x.token === t.token && !x.broken);
   if (!a) {
     log({ badToken: true, host: HOST, from: t.from });
     out(JSON.stringify({ message: "Bad credentials", documentation_url: "https://docs.github.com/graphql" }), { code: 1, err: "gh: Bad credentials (HTTP 401)\n" });
@@ -1190,6 +1204,7 @@ if (args[0] === "api" && args[1] === "graphql") {
     log({ graphql: "query", op, variables, project, ...whoLog() });
     validate(op, text);
     if (op === "Capabilities") out({ data: capabilities() });
+    if (op === "Viewer") out({ data: { viewer: { login: world.viewer } } });
     if (project) needScope();
     if ((world.failQueries ?? []).includes(op)) out({ data: null, errors: [{ message: "Something went wrong while executing your query." }] }, { code: 1, err: "gh: Something went wrong while executing your query.\n" });
     query(op, variables, text);

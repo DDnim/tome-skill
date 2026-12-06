@@ -275,6 +275,25 @@ test("a Project's saved views are read with it: name, number, layout, filter as 
   assert.equal(j.views[0].picked, undefined, "not counted until asked");
 });
 
+test("a saved view that sorts by nothing: its items in the board's order, a draft where it is on the board (each item keeps its place when the linked repo is read after)", async () => {
+  setup();
+  const { projects, entry } = await openProject();
+  const BOARD = [K(52), K(62), K(64), K(49), K(61), "draft:PVTI_d1"];
+  const viewKeys = () => {
+    const r = cli("items", entry.id, "--json", "--view", "Everything");
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout).items.map((i) => i.key);
+  };
+  assert.deepEqual(viewKeys(), BOARD, "as GitHub lists them: the draft last, as it is on the board");
+  for (const k of BOARD) assert.equal(typeof loadSnapshot(entry.id).items[k].position, "number", `${k} keeps its place`);
+  // The page's batch, in the same order.
+  const v = json(await handle({}, req("GET", `/api/view?id=${entry.id}&view=4`)));
+  assert.deepEqual(v.batch.order.filter((k) => BOARD.includes(k)), BOARD);
+  // Read again (the repo too, by what changed since): still the board's order.
+  assert.ok((await sync(projects.get(entry.id), { projects })).syncedAt);
+  assert.deepEqual(viewKeys(), BOARD);
+});
+
 test("a saved view's items are the ones GitHub picks: its filter passed as written, asked once per view and sync, in its order", async () => {
   const gh = setup();
   const { entry } = await openProject();

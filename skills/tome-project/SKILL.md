@@ -41,8 +41,9 @@ Project's address or its title; left out when only one is open.
   as that one of gh's logins on that host (below). `--item <item>`: the address that shows that item. `list`,
   `close P`, `stop`.
 - `status` (no P) → whether the page runs, its `port` and `url`, the opened projects with the `host` and
-  `login` each goes as, gh's logins on each host (never a token) and what each GitHub other than github.com
-  lacks. `status P` → when it was read, the rate left, counts, what waits, an error.
+  `account` each goes as (`monalisa`, or `monalisa ($GH_TOKEN)`: gh's own, from that variable), gh's logins
+  on each host and who gh goes as by itself there (`own`; never a token), and what each GitHub other than
+  github.com lacks. `status P` → when it was read, the account, the rate left, counts, what waits, an error.
 - `share` → the page also opens from the person's phone, over Tailscale: prints `tailscale`, a link only
   devices on their tailnet can open, and only with the key it holds. Off until `share`, on until `share --off`.
   While shared, `open` prints the `tailscale` link beside `url`: give the person both.
@@ -440,17 +441,34 @@ report it:
 
 ## gh's logins, other GitHubs, and the project scope
 
-Each project goes as one of gh's logins on its own GitHub: `open --as LOGIN`, else gh's current account on
-that host when it was first opened, kept from then on (`open --as` again changes it, and says so). Projects
-of several logins and hosts are open at once. Each call takes that login's token from gh for that one call
-(`gh auth token --hostname H --user L`); gh's own current account is never switched. "Me" (Now's Me, `@me`)
-is that login.
+Each project goes as one account on its own GitHub, kept from when it was first opened:
+
+- `open --as LOGIN`: one of the logins gh keeps on that host. Each call takes that login's token from gh for
+  that one call (`gh auth token --hostname H --user L`); gh's own current account is never switched. `--as`
+  needs gh 2.81 or newer (it lists gh's logins with `gh auth status --json`); an older gh refuses it and says so.
+- No `--as`: gh's current account on that host. When that is a login gh keeps, as above. When gh goes as a
+  token in a variable (`GH_TOKEN` or `GITHUB_TOKEN`; `GH_ENTERPRISE_TOKEN` on a GitHub Enterprise Server, which
+  does not read `GH_TOKEN`), as in a Codespace, a CI job or a container, or gh is older than 2.81: the project
+  goes as gh's own account, and the variables are passed to gh as they are. `status` and the page say so:
+  `gh · monalisa ($GH_TOKEN)`.
+
+`open --as` another login again changes it, says so, and reads the project again at once from nothing: what
+was read as the other login is never shown as this one's. Projects of several logins and hosts are open at
+once. "Me" (Now's Me, `@me`, People's "you", what a lost answer is looked for as) is the login the project
+goes as. When gh's own account turns out to be another login (another token in the variable, or gh switched
+by the person), changes are not sent ("gh goes as … now: read it again first"); the next read takes the
+project over as that login, from nothing.
 
 When gh has no such login on that host, nothing is sent: `open` and the page say so in one sentence with the
 command, `gh auth login` (`gh auth login --hostname HOST` on another GitHub). A GitHub Project needs the
-`project` scope, which gh does not ask for by default: the command is `gh auth refresh -s project`. Give the
-person the command to run in their terminal (it opens a browser to approve); never run it yourself, and never
+`project` scope, which gh does not ask for by default: the command is `gh auth refresh -s project`. gh
+refreshes only a host's active account: for another login the page gives three commands (switch gh to it,
+refresh, switch back), and for a token in a variable, that the token needs the scope. Give the person the
+commands to run in their terminal (refresh opens a browser to approve); never run them yourself, and never
 log gh in, out or switch its account. Repos open and work as usual meanwhile.
+
+A host is named as gh names it: `www.github.com` and any other `*.github.com` are github.com,
+`api.SUB.ghe.com` is `SUB.ghe.com`; `github.localhost` is not opened.
 
 A GitHub Enterprise Server is asked once a day what it has (1 point). An older one lacks some of what this
 skill uses (sub-issues, issue types, blockers, closing as a duplicate, status updates, filtering by a view…):

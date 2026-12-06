@@ -62,6 +62,7 @@ export function readJson(file) {
 // ---- what is opened ----
 
 export const DOTCOM = "github.com";
+const LOCALHOST = "github.localhost";
 const REPO = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/;
 /** A host: a name with a dot in it (an owner's name never has one). */
 const HOST = "([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)";
@@ -70,11 +71,25 @@ const REPO_URL = new RegExp(`^(?:https?:\\/\\/)?${HOST}\\/([A-Za-z0-9_-]{1,39})\
 /** A login gh may have: on GitHub Enterprise one may have `_` (managed users). */
 export const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38}[A-Za-z0-9_])?$/;
 
-/** A host as it is kept: lower case, and github.com for its other names. */
+/**
+ * A host as it is kept, by gh's own rule (its NormalizeHostname): lower
+ * case; any `*.github.com` is github.com; `api.SUB.ghe.com` (any name under
+ * a `*.ghe.com`) is `SUB.ghe.com`. `github.localhost` (GitHub's own
+ * development) is kept as it is, and refused where a host is read
+ * (`refusedHost`).
+ */
 export const hostOf = (h) => {
-  const v = String(h ?? DOTCOM).toLowerCase();
-  return v === "www.github.com" || v === "api.github.com" ? DOTCOM : v;
+  const v = String(h ?? DOTCOM).toLowerCase().replace(/\.$/, "");
+  if (v === DOTCOM || v.endsWith(`.${DOTCOM}`)) return DOTCOM;
+  if (v === LOCALHOST || v.endsWith(`.${LOCALHOST}`)) return LOCALHOST;
+  if (v.endsWith(".ghe.com")) {
+    const before = v.slice(0, -".ghe.com".length);
+    return `${before.slice(before.lastIndexOf(".") + 1)}.ghe.com`;
+  }
+  return v;
 };
+/** Why a host is not opened, or null. */
+export const refusedHost = (h) => (hostOf(h) === LOCALHOST ? `${LOCALHOST} is GitHub's own development host: tome-project does not open it` : null);
 /** Where a host's pages are: https://github.com, https://ghe.example.com. */
 export const webOf = (host) => `https://${hostOf(host)}`;
 
@@ -103,6 +118,8 @@ export function parseSpec(words) {
   const parsed = words.map((w) => [w, parseWord(w)]);
   const bad = parsed.filter(([, p]) => !p).map(([w]) => w);
   if (bad.length) throw new Fail("Invalid", `not a repo (owner/name, or host/owner/name) or a GitHub Project's address: ${bad.join(", ")}`);
+  const refused = parsed.map(([, p]) => refusedHost(p.host)).find(Boolean);
+  if (refused) throw new Fail("Invalid", refused);
   const projects = parsed.filter(([, p]) => p.project).map(([, p]) => p);
   if (projects.length > 1 || (projects.length && parsed.length > 1)) throw new Fail("Invalid", "a GitHub Project is opened alone: give its address and nothing else");
   if (projects.length) {
@@ -128,25 +145,32 @@ export class Projects {
     return Array.isArray(v) ? v.filter((e) => e && typeof e.key === "string" && typeof e.id === "string") : [];
   }
 
-  /** Opens it (again): its host, and the login its calls go as. Read, changed and written under the file's lock. */
-  add(spec, { login = null } = {}) {
+  /**
+   * Opens it (again): its host, and the account its calls go as (`login`;
+   * `via: "gh"` with `source`, when it is gh's own account: a token
+   * variable's, or an older gh's). Read, changed and written under the
+   * file's lock.
+   */
+  add(spec, { login = null, via = undefined, source = undefined } = {}) {
     const id = shortHash(spec.key);
     return withLock(this.note, () => {
       const list = this.entries();
       const old = list.find((e) => e.id === id);
-      const entry = { id, key: spec.key, kind: spec.kind, host: spec.host ?? DOTCOM, login: login ?? old?.login ?? null, repos: spec.repos, project: spec.project, openedAt: now(), title: old?.title ?? null };
+      const acct = login ? { login, ...(via === "gh" ? { via, source: source ?? null } : {}) } : { login: old?.login ?? null, ...(old?.via === "gh" ? { via: old.via, source: old.source ?? null } : {}) };
+      const entry = { id, key: spec.key, kind: spec.kind, host: spec.host ?? DOTCOM, ...acct, repos: spec.repos, project: spec.project, openedAt: now(), title: old?.title ?? null };
       atomicWrite(this.note, JSON.stringify([entry, ...list.filter((e) => e.id !== id)], null, 2));
       return entry;
     });
   }
 
-  /** Remembers what GitHub calls the project (a Project's title, the repos it links), or the login it goes as. */
+  /** Remembers what GitHub calls the project (a Project's title, the repos it links), or the account it goes as (a field given as undefined is dropped). */
   update(id, fields) {
     withLock(this.note, () => {
       const list = this.entries();
       const e = list.find((x) => x.id === id);
       if (!e) return;
       Object.assign(e, fields);
+      for (const [k, v] of Object.entries(fields)) if (v === undefined) delete e[k];
       atomicWrite(this.note, JSON.stringify(list, null, 2));
     });
   }
@@ -201,11 +225,29 @@ export function titleOf(e) {
 export const dataDir = (id) => path.join(homeDir(), "data", id);
 const snapshotFile = (id) => path.join(dataDir(id), "snapshot.json");
 
-/** The items last read and the facts around them; an empty one before the first sync. */
-export function loadSnapshot(id) {
+/** A snapshot with nothing read yet ("me": `viewer`). */
+export const emptySnapshot = (viewer = null) => ({ format: 1, syncedAt: null, viewer, rate: null, error: null, repos: {}, project: null, items: {} });
+
+/** Who a snapshot was read as: GitHub's viewer, else the login it was asked as. */
+export const readAs = (snap) => snap?.viewer ?? snap?.host?.login ?? null;
+/** Two logins the same (GitHub's logins are not case-sensitive). */
+export const sameLogin = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * The items last read and the facts around them; an empty one before the
+ * first sync. Given the project (not its id): what was read as another
+ * account than the one it goes as now is not given (that account may see
+ * repos this one does not): an empty one, whose "me" is the project's.
+ */
+export function loadSnapshot(of) {
+  const id = typeof of === "string" ? of : of.id;
   const v = readJson(snapshotFile(id));
-  if (v && typeof v === "object" && v.items && typeof v.items === "object") return v;
-  return { format: 1, syncedAt: null, viewer: null, rate: null, error: null, repos: {}, project: null, items: {} };
+  const snap = v && typeof v === "object" && v.items && typeof v.items === "object" ? v : emptySnapshot();
+  if (typeof of === "string" || !of.login) return snap;
+  const was = readAs(snap);
+  if (was && !sameLogin(was, of.login)) return emptySnapshot(of.login);
+  if (!snap.viewer) snap.viewer = of.login;
+  return snap;
 }
 
 export function saveSnapshot(id, snap) {

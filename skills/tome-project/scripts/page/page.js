@@ -25,7 +25,7 @@
 import { appliesOnKeys, arrive, canSend, checked, freshness, groupHead, lookAt, problemText, proposalBody, proposalHead, reasonText, retryIn, setChecked } from "./changes.js";
 import { OPEN as MARK_OPEN, confirmBody, filterOptions, markProblem, markRefused, markRequest, markWords, marksOn, methodWord, noteText, noUndoWord, ownFacts as factRows, ownOpenWord, ownSendWord, ownWhy, pendingEntries, pickerFor, sendableMarks, targetsOf, undoText, waitIn } from "./marks.js";
 import { inOrder, layoutOf, railCount, shownBy } from "./saved.js";
-import { draftLine, firstLines, lacksNote, oldUpdateText, statusClass, statusText, updateLine, viewRefused, whoOf } from "./updates.js";
+import { draftLine, firstLines, lacksNote, loginWords, oldUpdateText, statusClass, statusText, updateLine, viewRefused, whoOf, whoText } from "./updates.js";
 import { tables } from "./words.js";
 
 const language = navigator.language || "en";
@@ -209,8 +209,8 @@ const RULE_GROUP = { pr: () => t("Pull requests"), issue: () => t("Issues"), rep
 
 /** The login a project goes as, and its host when it is not github.com. */
 const acctOf = (x) => {
-  const w = whoOf({ name: x.host, login: x.login }, null);
-  return w.login ? `<span class="acct">gh · ${esc(w.login)}${w.host ? ` <small>${esc(w.host)}</small>` : ""}</span>` : "";
+  const w = whoOf({ name: x.host, login: x.login, via: x.via, source: x.source }, null);
+  return w.login ? `<span class="acct">gh · ${esc(whoText(w, t))}${w.host ? ` <small>${esc(w.host)}</small>` : ""}</span>` : "";
 };
 
 async function showList() {
@@ -621,7 +621,7 @@ async function showProject(id) {
     if (repos.size > 1 || p.kind === "project") html += `<h4>${esc(t("Repos"))}</h4>` + [...repos.entries()].sort((a, b) => b[1] - a[1]).map(([r, n]) => `<button class="v${f.repo === r ? " on" : ""}" data-repo="${esc(r ?? "")}"><span class="l">${esc(r ? r.split("/")[1] : t("Draft, no repo yet"))}</span><span class="n">${n}</span></button>`).join("");
     // Who its calls go as; the host too when it is not github.com.
     const w = whoOf(p.host, p.viewer);
-    html += `</div><div class="who">${avatar(w.login ?? "?")}<span>gh · ${esc(w.login ?? "?")}${w.host ? `<small>${esc(w.host)}</small>` : ""}</span></div>`;
+    html += `</div><div class="who">${avatar(w.login ?? "?")}<span>gh · ${esc(whoText(w, t))}${w.host ? `<small>${esc(w.host)}</small>` : ""}</span></div>`;
     rail.innerHTML = html;
   }
   rail.addEventListener("input", (e) => {
@@ -656,10 +656,8 @@ async function showProject(id) {
     const out = [];
     if (p.error) {
       const scope = p.error.kind === "scope" || p.error.kind === "auth";
-      const who = p.error.who;
-      const authWords = who?.login ? t("gh has no login as {login} on {host}: nothing was sent. Run it once in a terminal:", { login: who.login, host: who.host }) : who?.host && who.host !== "github.com" ? t("gh is not logged in to {host}. Run it once in a terminal:", { host: who.host }) : t("gh is not logged in to GitHub. Run it once in a terminal:");
       out.push(
-        `<div class="banner${scope ? "" : " bad"}"><span>${esc(p.error.kind === "scope" ? t("Reading a GitHub Project needs the project scope, which gh's login does not have yet. Run it once in a terminal:") : p.error.kind === "auth" ? authWords : t("GitHub could not be read: {why}", { why: p.error.message }))}</span>${p.error.fix ? `<code>${esc(p.error.fix)}</code><button class="sbtn copy" data-copy="${esc(p.error.fix)}">${esc(t("Copy"))}</button>` : ""}${scope ? `<span class="dim">${esc(t("Then press R. Repos open as usual meanwhile."))}</span>` : ""}</div>`,
+        `<div class="banner${scope ? "" : " bad"}"><span>${esc(scope ? loginWords(p.error, t) : t("GitHub could not be read: {why}", { why: p.error.message }))}</span>${p.error.fix ? `<code>${esc(p.error.fix)}</code><button class="sbtn copy" data-copy="${esc(p.error.fix)}">${esc(t("Copy"))}</button>` : ""}${scope ? `<span class="dim">${esc(t("Then press R. Repos open as usual meanwhile."))}</span>` : ""}</div>`,
       );
     }
     if (p.rateLow) out.push(`<div class="banner">${esc(t("GitHub's rate for this hour is low: reading again after {time}.", { time: clock(p.rateLow.resetAt) }))}</div>`);

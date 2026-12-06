@@ -35,11 +35,39 @@ export function draftLine(x, { t, day }) {
   return [t("drafted by the agent"), t("not on GitHub until you apply it"), c.start ? t("start {date}", { date: day(c.start) }) : "", c.target ? t("target {date}", { date: day(c.target) }) : ""].filter(Boolean).join(" · ");
 }
 
-/** The login a project goes as and its host: the host is said only when it is not github.com. */
+/** The login a project goes as and its host (said only when it is not github.com); `from`: where gh's own account comes from (`$GH_TOKEN`), when it goes as that. */
 export function whoOf(host, viewer) {
   const login = host?.login ?? viewer ?? null;
   const name = host?.name && host.name !== "github.com" ? host.name : null;
-  return { login, host: name };
+  const from = host?.via === "gh" ? (/^(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN$/.test(String(host.source ?? "")) ? `$${host.source}` : "gh") : null;
+  return { login, host: name, from };
+}
+
+/** What a project's account is said as: `monalisa`, `monalisa ($GH_TOKEN)`, `monalisa (gh's own)`. */
+export function whoText(w, t) {
+  if (!w?.login) return "?";
+  if (!w.from) return w.login;
+  return w.from === "gh" ? t("{login} (gh's own)", { login: w.login }) : `${w.login} (${w.from})`;
+}
+
+/**
+ * What the page says when GitHub could not be read for want of a login or
+ * the project scope, for the account it went as (`error.who`): {login, host,
+ * active (gh's active login there, when it is another), source (a token
+ * variable)}.
+ */
+export function loginWords(error, t) {
+  const who = error?.who ?? {};
+  if (error?.kind === "scope") {
+    if (who.source) return t("Reading a GitHub Project needs the project scope, which the token in ${name} ({login}) does not have: give that token the project scope, or log gh in and open the project with --as.", { name: who.source, login: who.login ?? "?" });
+    if (who.login && who.active) return t("Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. gh refreshes only the active account on {host} ({active}): in a terminal, switch gh to {login}, refresh, and switch back to {active}:", { login: who.login, host: who.host, active: who.active });
+    if (who.login) return t("Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. Run it once in a terminal:", { login: who.login });
+    return t("Reading a GitHub Project needs the project scope, which gh's login does not have yet. Run it once in a terminal:");
+  }
+  if (who.source && !who.login) return t("{host} does not take the token in ${name}: set it to a good token, or unset it and log gh in.", { host: who.host ?? "GitHub", name: who.source });
+  if (who.login) return t("gh has no login as {login} on {host}: nothing was sent. Run it once in a terminal:", { login: who.login, host: who.host });
+  if (who.host && who.host !== "github.com") return t("gh is not logged in to {host}. Run it once in a terminal:", { host: who.host });
+  return t("gh is not logged in to GitHub. Run it once in a terminal:");
 }
 
 /** What a GitHub lacks, one capability, in the person's language. */

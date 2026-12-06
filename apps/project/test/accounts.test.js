@@ -135,14 +135,18 @@ function openFour() {
 test("two logins and two GitHubs read at once: each call goes as its project's account to its host, and nothing crosses", async () => {
   setup();
   const { projects, mine, bots, corp, board } = openFour();
+  // Read once (each opened without --as takes gh's current account on its host), then again with stray token
+  // variables: a project going as a login gh keeps never goes as a variable's token (gh would take it before
+  // its own logins).
+  const both = recorder();
+  for (const r of await Promise.all([mine, bots, corp, board].map((e) => sync(e, { projects })))) assert.ok(r.syncedAt, JSON.stringify(r));
   const since = recorder();
-  // A token in the environment is not what any call goes as (gh would take it before its own logins).
   process.env.GH_TOKEN = TOKENS.stray;
   process.env.GH_ENTERPRISE_TOKEN = TOKENS.stray;
   process.env.GH_HOST = GHE;
   let results;
   try {
-    results = await Promise.all([mine, bots, corp, board].map((e) => sync(e, { projects })));
+    results = await Promise.all([mine, bots, corp, board].map((e) => sync(projects.get(e.id), { projects })));
   } finally {
     delete process.env.GH_TOKEN;
     delete process.env.GH_ENTERPRISE_TOKEN;
@@ -161,7 +165,7 @@ test("two logins and two GitHubs read at once: each call goes as its project's a
   assert.deepEqual(loadSnapshot(board.id).host, { name: GHE, login: "octo-admin", lacks: EVERYTHING });
   const log = since();
   const asked = log.filter((c) => c.graphql);
-  assert.ok(asked.length >= 6);
+  assert.ok(asked.length >= 4);
   for (const c of asked) {
     if (c.op === "Capabilities") continue;
     const who = c.op === "RepoItems" ? { app: "monalisa", web: "hubot", api: "octo-admin" }[c.variables.name] : c.op === "ProjectItems" ? "octo-admin" : null;
@@ -177,9 +181,10 @@ test("two logins and two GitHubs read at once: each call goes as its project's a
   assert.ok(auth.every((c) => (c.auth === "token" && c.user) || c.auth === "status"), "a token asked always names its login");
   assert.ok(!log.some((c) => c.unauthenticated || c.badToken), "every call had its token");
   assert.ok(!log.some((c) => c.unknown), "gh was asked nothing else");
-  // The GitHub Enterprise Server was asked once what it has (the two projects there read at once); github.com never.
-  assert.equal(asked.filter((c) => c.op === "Capabilities").length, 1);
-  assert.equal(hostOfLine(asked.find((c) => c.op === "Capabilities")), GHE);
+  // The GitHub Enterprise Server was asked once what it has (the two projects there read at once, as one account); github.com never.
+  const caps = both().filter((c) => c.op === "Capabilities");
+  assert.equal(caps.length, 1);
+  assert.equal(hostOfLine(caps[0]), GHE);
   const hosts = JSON.parse(fs.readFileSync(path.join(process.env.TOME_PROJECT_HOME, "hosts.json"), "utf8"));
   assert.deepEqual(Object.keys(hosts), [GHE]);
   assert.deepEqual(Object.entries(hosts[GHE].caps).filter(([, v]) => v === false).map(([k]) => k).sort(), [...EVERYTHING].sort());

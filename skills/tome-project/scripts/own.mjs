@@ -19,7 +19,8 @@
 // null), `what` (the change log's words) and `patch` (the snapshot after).
 
 import { change as ghChange, GhError, graphql } from "./gh.mjs";
-import { Fail, findItem, keyOf, now, shortRef } from "./store.mjs";
+import { meNow } from "./host.mjs";
+import { Fail, findItem, keyOf, now, sameLogin, shortRef } from "./store.mjs";
 
 export const OWN_KINDS = ["merge", "delete-branch", "transfer", "delete-issue", "review"];
 /** Why one waits, for the agent (the page has its own words for the code "own"). */
@@ -346,7 +347,7 @@ export const OWN = {
       if (body === null) throw new Fail("Invalid", "review: body is text");
       if (event !== "approve" && !body.trim()) throw new Fail("Invalid", `review: a ${event} review needs a body`);
       if (body.length > 65536) throw new Fail("Invalid", "review: a body is at most 65536 characters");
-      if (event !== "comment" && c.snap.viewer && item.author === c.snap.viewer) throw new Fail("Invalid", `review: ${shortRef(item)} is the person's own pull request, which takes only a comment review`);
+      if (event !== "comment" && meNow(c.snap) && sameLogin(item.author, meNow(c.snap))) throw new Fail("Invalid", `review: ${shortRef(item)} is the person's own pull request, which takes only a comment review`);
       return { content: { item: item.key, event, body }, target: { key: item.key, title: item.title }, what: `review ${ref(c, item.key)}: ${event}`, texts: [body], repo: item.repo };
     },
     facts: reviewFacts,

@@ -23,7 +23,7 @@
 
 import path from "node:path";
 import { change as ghChange, graphql, GhError } from "./gh.mjs";
-import { need, withAccount } from "./host.mjs";
+import { meNow, need, withAccount } from "./host.mjs";
 import { OWN_KINDS, OWN_WHY, propose, PERSON, PERSON_MAX, Proposals, refsIn, undoSaid } from "./proposals.mjs";
 import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, saveSnapshot, shortRef, withLock } from "./store.mjs";
 import { VALUE_TYPES } from "./sync.mjs";
@@ -243,7 +243,7 @@ export const KINDS = {
   assignee: {
     kinds: REPO_ITEMS,
     async prepare(c, op) {
-      const me = (x) => (x === "@me" ? c.snap.viewer : x.replace(/^@/, ""));
+      const me = (x) => (x === "@me" ? meNow(c.snap) : x.replace(/^@/, ""));
       const add = list(op.add).map(me);
       const remove = list(op.remove).map(me);
       if (!add.length && !remove.length) throw new Fail("Invalid", "assignee: give add or remove");

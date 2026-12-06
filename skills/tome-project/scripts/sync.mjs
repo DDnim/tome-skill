@@ -11,9 +11,9 @@
 // left; below MIN_RATE nothing is read until it resets.
 
 import { lacking } from "./caps.mjs";
-import { current, graphql, GhError } from "./gh.mjs";
+import { as, current, graphql, GhError, sawViewer } from "./gh.mjs";
 import { withAccount } from "./host.mjs";
-import { keyOf, loadSnapshot, lock, now, saveSnapshot } from "./store.mjs";
+import { emptySnapshot, keyOf, loadSnapshot, lock, now, Projects, readAs, sameLogin, saveSnapshot } from "./store.mjs";
 import { CLOSED_DAYS } from "./views.mjs";
 
 export const MIN_RATE = 250;
@@ -283,7 +283,8 @@ function fieldDef(f) {
 
 // ---- reading into the snapshot ----
 
-const keepProject = (old) => (old ? { inProject: old.inProject, projectItem: old.projectItem, archived: old.archived, fields: old.fields } : {});
+/** What reading a Project gave an item, kept when its repo is read after (its place on the board too: a saved view with no sort goes by it). */
+const keepProject = (old) => (old ? { inProject: old.inProject, projectItem: old.projectItem, archived: old.archived, fields: old.fields, position: old.position } : {});
 const strip = (v) => Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined));
 
 /** A status update as kept: {id, status (on-track, at-risk…, or null), body, start, target, at, updatedAt, by}. */
@@ -590,31 +591,52 @@ export async function sync(entry, { projects = null } = {}) {
   const release = lock(entry.id);
   if (!release) return { busy: true };
   try {
-    const snap = loadSnapshot(entry.id);
+    let snap = loadSnapshot(entry.id);
     const low = rateLow(snap);
     if (low) return { skipped: "rate", ...low, note: `GitHub's rate for this hour is low (${low.remaining} left): it reads again after ${low.resetAt}` };
     const started = now();
     if (snap.rate) snap.rate.used = 0;
+    /** Nothing of what was read as another account is kept (that account may see repos this one does not): read again from nothing. */
+    const anew = (viewer) => {
+      snap = { ...emptySnapshot(viewer), rate: snap.rate };
+    };
+    const readAll = async () => {
+      const acct = current();
+      snap.host = { name: acct.host, login: acct.login, lacks: lacking(acct.caps) };
+      if (entry.kind === "project") {
+        const got = await syncProject(snap, entry, started);
+        projects?.update(entry.id, { title: got.title, linked: got.linked });
+      } else {
+        for (const repo of entry.repos) {
+          try {
+            await syncRepo(snap, repo, started);
+          } catch (e) {
+            if (!(e instanceof GhError) || e.kind !== "notfound" || entry.repos.length === 1) throw e;
+            snap.repos[repo] = { ...(snap.repos[repo] ?? {}), error: e.message };
+          }
+        }
+      }
+    };
+    let became = null;
     try {
       // As the project's account, on its host: who "me" is, and what that GitHub has.
       await withAccount(
         entry,
         async () => {
           const acct = current();
-          snap.host = { name: acct.host, login: acct.login, lacks: lacking(acct.caps) };
-          if (entry.kind === "project") {
-            const got = await syncProject(snap, entry, started);
-            projects?.update(entry.id, { title: got.title, linked: got.linked });
-          } else {
-            for (const repo of entry.repos) {
-              try {
-                await syncRepo(snap, repo, started);
-              } catch (e) {
-                if (!(e instanceof GhError) || e.kind !== "notfound" || entry.repos.length === 1) throw e;
-                snap.repos[repo] = { ...(snap.repos[repo] ?? {}), error: e.message };
-              }
-            }
-          }
+          // Read as another login before (it was opened --as another since): none of that is kept.
+          if (readAs(snap) && !sameLogin(readAs(snap), acct.login)) anew(acct.login);
+          await readAll();
+          if (acct.via !== "gh") return;
+          sawViewer(acct, snap.viewer);
+          if (!snap.viewer || sameLogin(snap.viewer, acct.login)) return;
+          // gh's own account is another login now (another token in the variable, or gh switched): the project goes
+          // as that one from now on, read again from nothing as it.
+          became = { from: acct.login, to: snap.viewer };
+          (projects ?? new Projects()).update(entry.id, { login: snap.viewer });
+          entry.login = snap.viewer;
+          anew(became.to);
+          await as({ ...acct, login: became.to }, readAll);
         },
         projects ?? undefined,
       );
@@ -622,16 +644,25 @@ export async function sync(entry, { projects = null } = {}) {
     } catch (e) {
       if (!(e instanceof GhError)) throw e;
       snap.error = { kind: e.kind, message: e.message, fix: e.fix, at: started, ...(e.detail && typeof e.detail === "object" ? { who: e.detail } : {}) };
-      saveSnapshot(entry.id, snap);
+      if (!stale(entry, snap)) saveSnapshot(entry.id, snap);
       return { error: snap.error };
     }
     link(snap);
     prune(snap, started);
     snap.syncedAt = started;
     snap.format = 1;
+    // The project was opened as another login while this read: what was read is not kept.
+    if (stale(entry, snap)) return { stale: true, note: "the project goes as another login now: it is read again as that one" };
     saveSnapshot(entry.id, snap);
-    return { syncedAt: started, items: Object.keys(snap.items).length, rate: snap.rate };
+    return { syncedAt: started, items: Object.keys(snap.items).length, rate: snap.rate, ...(became ? { account: `gh goes as ${became.to} now (it went as ${became.from}): the project goes as ${became.to} from now on, read again from nothing` } : {}) };
   } finally {
     release();
   }
+}
+
+/** Whether a snapshot was read as another login than the one the project goes as now (projects.json, read now). */
+function stale(entry, snap) {
+  const now = new Projects().entries().find((e) => e.id === entry.id);
+  const was = readAs(snap);
+  return !!(now?.login && was && !sameLogin(now.login, was));
 }

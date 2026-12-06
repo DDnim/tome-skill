@@ -99,9 +99,21 @@ test("a status update in the page's words: its status, who, how long ago, its da
 });
 
 test("the login a project goes as, and the host only when it is not github.com; what a GitHub lacks, in the page's words", () => {
-  assert.deepEqual(updates.whoOf({ name: "github.com", login: "monalisa" }, "hubot"), { login: "monalisa", host: null });
-  assert.deepEqual(updates.whoOf({ name: "ghe.example.com", login: "octo-admin" }, null), { login: "octo-admin", host: "ghe.example.com" });
-  assert.deepEqual(updates.whoOf(null, "monalisa"), { login: "monalisa", host: null }, "a project read before it kept a login: the viewer");
+  assert.deepEqual(updates.whoOf({ name: "github.com", login: "monalisa" }, "hubot"), { login: "monalisa", host: null, from: null });
+  assert.deepEqual(updates.whoOf({ name: "ghe.example.com", login: "octo-admin" }, null), { login: "octo-admin", host: "ghe.example.com", from: null });
+  assert.deepEqual(updates.whoOf(null, "monalisa"), { login: "monalisa", host: null, from: null }, "a project read before it kept a login: the viewer");
+  // gh's own account: where it comes from is said (a token variable's name, never the token).
+  const env = updates.whoOf({ name: "github.com", login: "monalisa", via: "gh", source: "GH_TOKEN" }, null);
+  assert.deepEqual(env, { login: "monalisa", host: null, from: "$GH_TOKEN" });
+  assert.equal(updates.whoText(env, t), "monalisa ($GH_TOKEN)");
+  assert.equal(updates.whoText(updates.whoOf({ name: "github.com", login: "monalisa", via: "gh", source: null }, null), zh), "monalisa（gh 自己的）");
+  assert.equal(updates.whoText(updates.whoOf({ name: "github.com", login: "monalisa" }, null), t), "monalisa");
+  // A missing scope, for the account it went as.
+  assert.match(updates.loginWords({ kind: "scope", who: { login: "hubot", host: "github.com", active: "monalisa" } }, t), /gh's login hubot .* active account on github\.com \(monalisa\)/);
+  assert.match(updates.loginWords({ kind: "scope", who: { login: "monalisa", host: "github.com", source: "GH_TOKEN" } }, t), /the token in \$GH_TOKEN \(monalisa\)/);
+  assert.match(updates.loginWords({ kind: "scope", who: { login: "monalisa", host: "github.com" } }, zh), /monalisa/);
+  assert.match(updates.loginWords({ kind: "auth", who: { host: "ghe.example.com" } }, t), /not logged in to ghe\.example\.com/);
+  assert.equal(updates.loginWords({ kind: "auth", who: { host: "github.com", source: "GH_TOKEN" } }, t), "github.com does not take the token in $GH_TOKEN: set it to a good token, or unset it and log gh in.");
   assert.equal(updates.lacksNote({ name: "github.com", lacks: [] }, t), null);
   assert.equal(updates.lacksNote({ name: "ghe.example.com", lacks: ["subIssues", "statusUpdates"] }, t), "ghe.example.com has no sub-issues, status updates: what needs them is refused here, with that reason.");
   assert.equal(updates.lacksNote({ name: "ghe.example.com", lacks: ["subIssues", "statusUpdates"] }, zh), "ghe.example.com 没有子 issue、进展更新：需要它们的操作在这里会被拒绝，并说明原因。");
