@@ -231,7 +231,7 @@ async function logins(c, v, what) {
     try {
       await userId(c, login);
     } catch (e) {
-      if (e instanceof Fail) throw new Fail("Invalid", `${what}: no GitHub user ${login}`);
+      if (e instanceof Fail || (e instanceof GhError && e.kind === "notfound")) throw new Fail("Invalid", `${what}: no GitHub user ${login}`);
       throw e;
     }
     if (!out.includes(login)) out.push(login);
