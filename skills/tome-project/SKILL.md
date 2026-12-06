@@ -1,25 +1,26 @@
 ---
 name: tome-project
 description: >-
-  Look after a GitHub project's issues and pull requests (repos, or a GitHub Project board) from a local
-  page in the browser: Now groups what waits for the person by why, List shows every open item, checkable,
-  People shows each person's items by stage and estimate, an item opens whole (checks, reviews,
-  conflicts), review names the project's troubles, and the person points at an item, several, a group or a
-  part of one and comments. You answer, and change labels, assignees, milestones, types, parents,
-  blockers, closing and a Project's fields only on what they pointed at, each undoable. Use when the user
-  asks what waits for them on GitHub, to triage or tidy issues and pull requests, to look at or manage a
-  GitHub Project, to label / assign / close / move several issues, who works on what, 管理 GitHub 项目, 整理
-  issue 和 PR, 谁在做什么, GitHub の Issue 整理, names tome-project, or gives a GitHub Project's address. Not for
-  writing the code that fixes an issue, reviewing a pull request's code, or GitHub Actions and repo
-  settings.
+  Look after a GitHub project's issues and pull requests (repos, or a GitHub Project board) on a local page:
+  Now groups what waits for the person by why, List, Board, Tree and People show the open items, an item
+  opens whole (checks, reviews, conflicts), review names the project's troubles, and the person points at an
+  item, several, a group or a part of one and comments. You answer, and change labels, assignees,
+  milestones, types, parents, blockers, closing and a Project's fields on what they pointed at, each
+  undoable; comments, issues and edits you propose and the person sends them. Use when the user asks what
+  waits for them on GitHub, to triage or tidy issues and pull requests, to look at or manage a GitHub
+  Project, to label / assign / close / move several issues, who works on what, 管理 GitHub 项目, 整理 issue 和 PR,
+  谁在做什么, GitHub の Issue 整理, names tome-project, or gives a GitHub Project's address. Not for writing the
+  code that fixes an issue, reviewing a pull request's code, or GitHub Actions and repo settings.
 ---
 
 # Project: GitHub's issues and pull requests on a page
 
 GitHub is the truth. This skill reads it with `gh`, logged in as the person, and keeps a copy on this computer
 (the snapshot) so the page and the commands answer at once. Its script starts a small page that shows the
-project and takes the person's comments. It changes GitHub only through `apply`, only in ways that can be put
-back, and only on what the person pointed at; everything else you tell the person, and they do it themselves.
+project and takes the person's comments. It changes GitHub only through `apply`, in two tiers: what can be put
+back, on what the person pointed at, goes at once; what is said in the person's name (a comment, a new issue,
+an edited title or body, a Project's draft), and changes nobody pointed at, wait on the page as proposals until
+the person checks them and presses Apply. What cannot be taken back (merging, deleting, moving) is refused.
 
 Tell the person what they see on the page and what you changed, never the mechanism.
 
@@ -68,8 +69,11 @@ Project's address or its title; left out when only one is open.
   GitHub has none: it keeps logs 90 days), reviews and their open threads, whether it merges, its files; a
   Project's field values.
 - `review [P]` → `{findings, by, list: [{rule, group, items, detail}]}` (below). `--rule <rule>`.
-- `apply [P] <file>` (or `-`, the JSON on stdin) → sends a batch of changes (below).
-- `changes [P]` → what `apply` sent and `undo` put back, newest first, each with its old and new value.
+- `apply [P] <file>` (or `-`, the JSON on stdin) → a batch of changes (below): sends some, proposes others.
+- `proposals [P]` → what you proposed and waits for the person (`--all`: sent, left and withdrawn ones too).
+  Only to read: no command sends a proposal.
+- `changes [P]` → what `apply` and the page sent and `undo` put back, newest first, each with its old and new
+  value.
 - `undo [P] <change id>` → puts one back.
 
 `<item>`: `owner/name#12`, `name#12`, `#12`, a GitHub address, or `draft:<id>` (a Project's draft).
@@ -185,7 +189,7 @@ Worked out from the snapshot alone; no model is asked.
 Report the findings grouped, the worst first (failing, conflicts, due), with the items. Propose; do not change.
 When the person asks to move the cards `column-behind` names, send its `moves` as `field` ops of `apply`.
 
-## Changing GitHub: apply
+## Changing GitHub: apply, in two tiers
 
 `apply` is the only way this skill changes GitHub. A batch:
 
@@ -228,14 +232,59 @@ When the person asks to move the cards `column-behind` names, send its `moves` a
   later, an issue closed on purpose) is left as it is.
 - An archived repo's issues and pull requests are refused before GitHub is asked (a Project's fields of them
   still change); the page marks them read-only. A Project's archived items are kept, out of the views.
-- The answer: `done` (each with its `change` id), `refused` (with `why`), `failed` (GitHub said no), `undo`.
-- Not sent from here, refused with why: a comment, a new issue, an edited title or body, a review, a draft
-  item, anything said in the person's name; merging, deleting a branch, moving or deleting an issue: anything
-  that cannot be taken back; and any change on an item nobody pointed at. Tell the person what you would send
-  (the words of the comment, the issue to open) and let them send it on GitHub.
+- The answer: `done` (each with its `change` id), `waiting` (each with its `proposal` id and `why`, below),
+  `refused` (with `why`), `failed` (GitHub said no), `undo`.
+
+### Proposals: what the person sends
+
+These are never sent by `apply`. It checks them against GitHub (the repo is the project's and not archived,
+the labels, milestones, types and people exist, a body is not empty), keeps them, and answers them in
+`waiting`; the page shows them dashed in Changes and on their items, whole, as they will be sent. The person
+checks the ones they want and presses Apply; the page's process sends those, one request each, a second apart,
+exactly as shown, after reading the item again (an edit is not sent when the text changed on GitHub since).
+
+```json
+{
+  "for": "comment 4",
+  "ops": [
+    {"do": "comment", "item": "#71", "body": "Can you still see it with the latest build?"},
+    {"do": "new-issue", "ref": "split", "repo": "app", "title": "Footnotes: parse [^1]", "body": "…",
+     "labels": ["bug"], "assignees": ["hubot"], "milestone": "v0.9", "type": "Bug", "parent": "#71",
+     "project": true, "fields": {"Status": "Todo"}},
+    {"do": "blocked-by", "item": "#70", "add": [{"proposal": "split"}]},
+    {"do": "edit", "item": "#62", "title": "…", "body": "…"},
+    {"do": "draft", "title": "…", "body": "…"},
+    {"do": "draft-edit", "item": "draft:PVTI_…", "title": "…"},
+    {"do": "draft-to-issue", "item": "draft:PVTI_…", "repo": "app"}
+  ]
+}
+```
+
+- Said in the person's name, always proposed: `comment` (`body`), `new-issue` (`repo`, `title`, `body`; also
+  `labels`, `assignees`, `milestone`, `type`, `parent`, `blockedBy`; in a GitHub Project `project: true` and
+  `fields`), `edit` (`title`, `body` or both), and a Project's `draft`, `draft-edit`, `draft-to-issue`. At most
+  30 in one batch; more, and none of the batch goes.
+- The changes above that can be undone are proposed instead of sent when the comment does not point at the
+  item, when the chat names more than 5 items, or when they wait for a new issue proposed with them.
+- A new issue's `ref` names it for later ops of the batch: `{"proposal": "split"}` in `parent`, `duplicateOf`
+  or a blocker. Those wait for it: the person's Apply sends it first, and sends nothing that waits for it when
+  GitHub turns it down. A proposal's id (`p3`) can be named the same way.
+- To change one that waits, send it again with `"replaces": "p3"` (the same `do`); to take it back,
+  `{"do": "withdraw", "proposal": "p3"}`. Only ones that still wait. The person sees the change.
+- After proposing, say in a line or two what waits in Changes and why (the person's name, or not pointed at),
+  and that nothing is on GitHub until they apply it. Do not paste the bodies again: the page shows them whole.
+- What the person sent is in `changes` (`by: "page"`, its `proposal`). Undo takes back what GitHub lets: a
+  comment is deleted, an edited title or body set back (GitHub keeps the edit history), a new issue closed as
+  not planned (it stays), a draft deleted; a draft made an issue has no undo. Each only while it is still as
+  sent.
+- An answer GitHub never gave: the proposal is `unsure`, never sent again by itself. Apply looks for it on
+  GitHub first (the person's newest issues, the item's last comments) and sends it only when it is not there.
+- Refused, with why: a review, a Project's status update (said in the person's name, not proposed here);
+  merging, deleting a branch, moving or deleting an issue, locking: anything that cannot be taken back. Tell
+  the person what you would do; they do it on GitHub.
 
 Before a batch of more than a few changes, say in one line what you will change and on which items. After
-it, say what changed (`what` of each `done`) and what was refused and why.
+it, say what changed (`what` of each `done`), what waits for them in Changes, and what was refused and why.
 
 ## Comments
 
@@ -248,7 +297,7 @@ is the person's draft: not yours until it is sent. A group becomes its items at 
 the comment keeps them.
 
 - `comments [P]` → the open threads, each with `id`, `n`, `project`, `about` (`item`, `items`, `group`,
-  `part`, `project`; a block in People is a `group` `{view: "people", by: <field; none by the person>, who:
+  `part`, `proposal`, `project`; a block in People is a `group` `{view: "people", by: <field; none by the person>, who:
   <login or option, or null>}` whose items are its open ones, not the reviews asked of them nor those closed;
   a column of the Board `{view: "board", by: "stage" or the field, value: <the stage or option, null for No
   Status>}`, its open items with the pull requests on its cards; a parent in the Tree `{view: "tree", parent:
@@ -266,7 +315,9 @@ the comment keeps them.
   batch before changing anything, then act and reply to each, in order. Then start the wait again (its
   `next`). No background commands? What the person sends stays queued; read it with `comments` when asked.
 
-To change what a comment asks for, `apply` with `"for": "<its id>"`.
+To change what a comment asks for, `apply` with `"for": "<its id>"`. A comment on a proposal (`about:
+"proposal"`, with `proposal`: its `id`, `do`, `what`, and `now`, how it is now) asks you to change it: answer
+with `replaces` or `withdraw` in a batch for that comment while it still waits, then reply what you changed.
 
 ## The page
 
@@ -283,7 +334,10 @@ colored by stage (full for the largest sum), then their items (stage, estimate, 
 quiet; 12, then Show more), the reviews asked of them and what was closed in the last 14 days (Show n); No one
 folded; By picks the person or a single-select field and Sum the number field, both kept for the project in
 this browser. The filter on the left counts in People too, and the server works it out, as `people` does. Right: Comments, Review (a finding lights its items up; comment on them) or
-Changes (what was sent, with Undo). Keys: J / K next and previous (on the Board, in the column; H / L the
+Changes: on top what you proposed, by the comment it answers, each checked (Space checks or leaves it out, ×
+leaves it out for good, J / K move through them, C comments on one, ⇧⌘↵ or Apply sends the checked ones), then
+what was sent, with Undo. A proposal is also a dashed tag on its row, card and item, and a dashed new row in
+the Tree under its parent. Keys: J / K next and previous (on the Board, in the column; H / L the
 next column), X check, C comment, O open on GitHub, R read again, / filter, Esc back. In English, Chinese and
 Japanese, by the browser's language.
 
@@ -297,16 +351,16 @@ asks GitHub about a Project.
 
 ## What is not here
 
-- Writing on GitHub in the person's name (comments, issues, reviews), merging, and changes that cannot be
-  undone: the person does those on GitHub.
+- Anything said in the person's name without their Apply; reviews; merging, and changes that cannot be
+  undone: the person does those on GitHub. A proposal's words are not edited on the page: they comment on it.
 - Moving cards on the page (drag, or a button that moves the cards behind the facts: you move them with
-  `apply` when asked), saving views, a Project's progress updates and its roadmap: later.
+  `apply` when asked), saving views, a Project's status updates and its roadmap: later.
 - Notifications, Discussions, GitHub Actions' settings, and repos gh's login cannot see.
 - It listens on this computer only, and on the tailnet while shared (`share`).
 
 ## Files this skill touches
 
 It never writes in a repo and never stores a token. Its own notes are in `~/.tome-project/`
-(`$TOME_PROJECT_HOME` moves it): the opened projects, each one's snapshot and change log, the comments, the
-running page. Leave those files: the commands change them. GitHub is read through `gh` (`$TOME_PROJECT_GH`
+(`$TOME_PROJECT_HOME` moves it): the opened projects, each one's snapshot, change log and proposals, the
+comments, the running page. Leave those files: the commands change them. GitHub is read through `gh` (`$TOME_PROJECT_GH`
 names another).
