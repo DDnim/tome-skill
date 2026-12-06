@@ -582,7 +582,7 @@ export function factStage(snap, item, at = Date.now()) {
 // The names a Project's options go by for each place the facts can put a card (any case; not after a word that says not).
 const STAGE_NAMES = {
   done: /\b(done|complete|completed|closed|finished|shipped|released|resolved)\b|(?<![未不没無无非])(完成|完了|结束|結束|終了|已关闭|关闭|済)|クローズ/i,
-  review: /review|(?<![未不没無无非])(评审|审查|审核|待审|評審|審查|審核|確認待ち|確認中)|レビュー/i,
+  review: /(?<![a-z])review|codereview|(?<![未不没無无非])(评审|审查|审核|待审|評審|審查|審核|確認待ち|確認中)|レビュー/i,
   progress: /\b(in[ -]?progress|progress|doing|wip|working|in development|developing)\b|(?<![未不没無无非])(进行|开发中|处理中|作業中|対応中|進行中|実装中|開発中)/i,
 };
 /** The option of a Project's single-select field that stands for a place the facts give (done, review, progress); review without one: progress's. Null: none. */

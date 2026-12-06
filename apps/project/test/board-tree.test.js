@@ -294,6 +294,9 @@ test("column-behind with a review option, with names it cannot read, and in Chin
   const opts = (...names) => names.map((name) => ({ name }));
   assert.equal(optionFor(opts("Backlog", "IN PROGRESS", "Code Review", "DONE"), "review"), "Code Review");
   assert.equal(optionFor(opts("Backlog", "Doing", "Shipped"), "review"), "Doing", "no review option: progress's");
+  assert.equal(optionFor(opts("Todo", "Preview", "In review", "Done"), "review"), "In review", "Preview is not a review");
+  assert.equal(optionFor(opts("Todo", "Preview", "Doing", "Done"), "review"), "Doing");
+  assert.equal(optionFor(opts("Todo", "CodeReview", "Done"), "review"), "CodeReview");
   assert.equal(optionFor(opts("未完了", "完了"), "done"), "完了");
   assert.equal(optionFor(opts("未完成", "已完成"), "done"), "已完成");
   assert.equal(optionFor(opts("Not started", "WIP"), "progress"), "WIP");

@@ -167,6 +167,7 @@ const RULE_LABEL = {
   "milestone-due": () => t("Milestone due soon"),
   "main-failing": () => t("Default branch checks failing"),
   unreleased: () => t("Merged since the last release"),
+  "column-behind": () => t("Column is behind the facts"),
   "no-status": () => t("No Status"),
   "not-on-board": () => t("Open in the repos, not in this project"),
 };
@@ -988,7 +989,7 @@ async function showProject(id) {
       const ind = `style="--d:${depth}"`;
       if (r.external) {
         const title = r.title ?? "";
-        return `<div class="tr tn ext" data-ext="${esc(r.url)}" ${ind} title="${esc(t("Not in this project: opens on GitHub"))}"><span></span><span class="tw"><span class="car"></span><i class="ic issue gray" aria-hidden="true"></i><span class="no">${esc(`${r.repo.split("/")[1]}#${r.number}`)}</span><span class="t">${esc(title)}</span><i class="ic out" aria-hidden="true"></i></span><span class="prog"></span><span class="who"></span><span class="age"></span></div>`;
+        return `<div class="tr tn ext" data-ext="${esc(r.url)}" ${ind} title="${esc(t("Not in this project: opens on GitHub"))}"><span></span><span class="tw"><span class="car"></span><i class="ic issue gray" aria-hidden="true"></i><span class="no" title="${esc(`${r.repo}#${r.number}`)}">${esc(!many() && (p.repos ?? []).includes(r.repo) ? `#${r.number}` : `${r.repo.split("/")[1]}#${r.number}`)}</span><span class="t">${esc(title)}</span><i class="ic out" aria-hidden="true"></i></span><span class="prog"></span><span class="who"></span><span class="age"></span></div>`;
       }
       const i = items.get(r.key);
       if (!i) return "";

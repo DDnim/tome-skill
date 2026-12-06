@@ -382,6 +382,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .tn.ctx .t, .tn.shut .t { color: var(--dim); }
 .tn.ext { color: var(--dim); }
 .tn.ext .t { font-style: italic; }
+.tn.ext .tw > .no { max-width: 28ch; }
 .tclosed { display: block; width: 100%; height: 26px; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--sel); font-size: 12px; padding: 0 14px 0 calc(64px + var(--d, 0) * 20px); }
 
 /* Changes: what was sent */

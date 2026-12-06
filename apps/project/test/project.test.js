@@ -1394,6 +1394,9 @@ test("the page has every word it shows in Chinese and Japanese", async () => {
     }
   }
   assert.ok(!/(?<!function )\bt\(\s*[`a-z]/.test(page), "no word is built from a template");
-  void ALL_RULES;
+  // Every rule Review can name has a name on the page.
+  const labels = page.slice(page.indexOf("const RULE_LABEL = {"), page.indexOf("const RULE_GROUP"));
+  const unnamed = ALL_RULES.filter((r) => !new RegExp(`(^|\\s)"?${r}"?: \\(`, "m").test(labels));
+  assert.deepEqual(unnamed, [], "rules with no name on the page");
   void Fail;
 });
