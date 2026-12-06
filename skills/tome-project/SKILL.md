@@ -45,12 +45,15 @@ Project's address or its title; left out when only one is open.
   waits for the person, with why; `--needs everyone`), `--milestone T|none`, `--label L|none`,
   `--assignee LOGIN|@me|none`, `--repo NAME`, `--field Status=Ready` (`Status=`: none), `--kind
   issue|pr|draft`, `--state open|closed|all`, `--json`.
-- `people [P]` → who has what (below): a line a total (`# 4 people · 22 open · 35 Estimate`, the field summed
-  named there), then a line a person, the gh login first: `monalisa (you)  6 open · 13 Estimate · 2 without ·
-  In review 1 (3) · Ready 1 (2) · Backlog 2 · review asked 1 · quiet 1` (a stage's count, its sum in
-  brackets), then `(no one)`. `--who LOGIN|@me|none`: that person's items, a line each as `items` gives it
-  after `[stage · estimate]`, then the pull requests that ask them for a review. `--sum FIELD|none`; the
-  filters `--milestone`, `--label`, `--repo`, `--field`; `--json`.
+- `people [P]` → who has what (below): a line a total (`# 4 people · 22 open · 35 Estimate · closed 14d 9
+  (20)`, the field summed named there), then a line a person, the gh login first: `monalisa (you)  6 open · 13
+  Estimate · 2 without · In review 1 (3) · Ready 1 (2) · Backlog 2 · review asked 1 · quiet 1 · closed 14d 3
+  (8)` (a stage's count, its sum in brackets; last, what they closed in the last 14 days), then `(no one)`.
+  `--by FIELD`: a line an option of a Project's single-select field instead, then `(not set)`; when no one is
+  assigned, the second line names the fields. `--who LOGIN|@me|none` (by a field: an option, or none): those
+  items, a line each as `items` gives it after `[stage · estimate]`, then the pull requests that ask them for a
+  review, then what was closed lately. `--sum FIELD|none`; the filters `--milestone`, `--label`, `--repo`,
+  `--field`; `--json` (with `by`, the `bys` it can take, and each block's `closed`).
 - `show [P] <item>` → one item whole, read fresh: body, the last comments, sub-issues, parent, blockers, pull
   requests; a pull request's checks (a failing GitHub Actions job with the end of its log, or `logNote` when
   GitHub has none: it keeps logs 90 days), reviews and their open threads, whether it merges, its files; a
@@ -93,8 +96,9 @@ request rules look at those and also at the open pull requests of its repos that
 Worked out from the snapshot alone, from what Now looks at (in a GitHub Project: the board's items and the
 pull requests that close an issue on it), open, through the filter.
 
-- **A person**: an open item's assignee, an open pull request's author, or someone asked for a review on one;
-  not a bot (`…[bot]`) and not a team. Listed when they have something.
+- **A person**: an open item's assignee, an open pull request's author, someone asked for a review on one, or
+  someone who closed something lately; not a bot (`…[bot]`) and not a team. Listed when they have something;
+  those with nothing open come after the rest.
 - **Theirs** (`open`): the issues, drafts and pull requests assigned to them, and the pull requests they
   opened. A pull request that closes an issue that is theirs too is on that issue's line, not one of its own.
   An item with two assignees is in both, and counted once in the total.
@@ -109,6 +113,16 @@ pull requests that close an issue on it), open, through the filter.
   hours, days, 工时, 点数, 估, 見積, ポイント, 工数), else the first number field; `--sum` names another, or
   `none`. Repos have no number field: People only counts. `without`: their issues and drafts with no value
   in it. `quiet`: what `assigned-quiet` names.
+- **Closed in the last 14 days** (`closed`: count, sum, rows): issues closed as completed (not as not planned
+  or duplicates) and pull requests merged (not closed unmerged), never drafts, of the same items (in a GitHub
+  Project: on it, archived ones too, and the merged pull requests that close an issue on it), through the
+  filter. An issue is its assignees' now (who had it when it closed is not known; none: No one's); a merged
+  pull request its author's and assignees', not a bot's; one that closes an issue of the same block is on its
+  row. The first sync reads the window whole.
+- **By a field** (`--by`, By on the page): a GitHub Project's single-select field but Status, instead of the
+  person: a block an option in the field's order (not by size), then Not set for no value. A pull request off
+  the board has none: it goes with the issue it closes in the same set, on its row, else to Not set. Stages,
+  sums, `without`, `quiet` and `closed` as by a person; no `you` and no reviews. Repos have only the person.
 
 Say which field was summed when you give the numbers. The numbers are the project's own: a Status as it was
 set and an estimate as it was filled in, not a judgement of anyone's work; report them as they are.
@@ -198,8 +212,8 @@ is the person's draft: not yours until it is sent. A group becomes its items at 
 the comment keeps them.
 
 - `comments [P]` → the open threads, each with `id`, `n`, `project`, `about` (`item`, `items`, `group`,
-  `part`, `project`; a person in People is a `group` `{view: "people", who: <login, or null for no one>}`
-  whose items are theirs, not the reviews asked of them), `items` (each `key`, `title`, `state` as when it was sent, and `now` when it changed
+  `part`, `project`; a block in People is a `group` `{view: "people", by: <field; none by the person>, who:
+  <login or option, or null>}` whose items are its open ones, not the reviews asked of them nor those closed), `items` (each `key`, `title`, `state` as when it was sent, and `now` when it changed
   since, or `gone`), `part` (`kind` `check` / `review` / `file`, its `name`), `group` and `label`, `messages`,
   `state` (`pending`: leave it; `queued`: sent, no agent took it; `taken`; `answered`: you spoke last) and
   `batch` (the threads sent together share it). `--all` adds the resolved ones.
@@ -225,8 +239,9 @@ merge, files; or its sub-issues, parent, blockers and pull requests; its descrip
 List, a line an item with checkboxes, grouped by milestone (a Project: by Status, or another field) with the
 Project's fields as columns, or People, a block a person (the gh login first): their numbers by stage, a bar
 colored by stage (full for the largest sum), then their items (stage, estimate, iteration, pull requests,
-quiet; 12, then Show more) and the reviews asked of them; No one folded; Sum picks the number field. The
-filter on the left counts in People too, and the server works it out, as `people` does. Right: Comments, Review (a finding lights its items up; comment on them) or
+quiet; 12, then Show more), the reviews asked of them and what was closed in the last 14 days (Show n); No one
+folded; By picks the person or a single-select field and Sum the number field, both kept for the project in
+this browser. The filter on the left counts in People too, and the server works it out, as `people` does. Right: Comments, Review (a finding lights its items up; comment on them) or
 Changes (what was sent, with Undo). Keys: J / K next and previous, X check, C comment, O open on GitHub, R
 read again, / filter, Esc back. In English, Chinese and Japanese, by the browser's language.
 
