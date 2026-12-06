@@ -1,20 +1,17 @@
 ---
 name: tome-project
 description: >-
-  Look after a GitHub project's issues and pull requests (one or several repos, or a GitHub Project board)
-  from a local page in the browser: Now groups what waits for the person by why (reviews asked of them,
-  their pull requests that need work, what is ready to merge, new issues not triaged, assigned work gone
-  quiet, bots), List shows every open item checkable and grouped by milestone or a Project's Status,
-  People shows each person's items by stage and estimate, one item opens whole (a failing check with the end of
-  its log, reviews, conflicts, files, sub-issues), review names the troubles rule by rule, and the person
-  points at an item, the checked ones, a group or a part of one and comments. You answer, and change
-  labels, assignees, milestones, types, parents, blockers, closing and a Project's fields only on what
-  they pointed at, each recorded with its old value and undoable. Use when the user asks what waits for
-  them on GitHub, to triage or tidy issues and pull requests, to look at or manage a GitHub Project, to
-  label / assign / close / move several issues, who works on what, 管理 GitHub 项目, 整理 issue 和 PR, 谁在做什么,
-  GitHub の Issue 整理, names tome-project, or gives a GitHub Project's address. Not for writing the code
-  that fixes an issue, not for reviewing a pull request's code line by line, and not for GitHub Actions or
-  repo settings.
+  Look after a GitHub project's issues and pull requests (repos, or a GitHub Project board) from a local
+  page in the browser: Now groups what waits for the person by why, List shows every open item, checkable,
+  People shows each person's items by stage and estimate, an item opens whole (checks, reviews,
+  conflicts), review names the project's troubles, and the person points at an item, several, a group or a
+  part of one and comments. You answer, and change labels, assignees, milestones, types, parents,
+  blockers, closing and a Project's fields only on what they pointed at, each undoable. Use when the user
+  asks what waits for them on GitHub, to triage or tidy issues and pull requests, to look at or manage a
+  GitHub Project, to label / assign / close / move several issues, who works on what, 管理 GitHub 项目, 整理
+  issue 和 PR, 谁在做什么, GitHub の Issue 整理, names tome-project, or gives a GitHub Project's address. Not for
+  writing the code that fixes an issue, reviewing a pull request's code, or GitHub Actions and repo
+  settings.
 ---
 
 # Project: GitHub's issues and pull requests on a page
