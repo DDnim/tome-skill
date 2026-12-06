@@ -17,6 +17,7 @@ Agent Tome 的 skill。每个 skill 是 `skills/<名字>/`：`SKILL.md` 告诉 a
 | `tome-game` | 设计中的游戏，一个能跑的文件夹：规则和画面是代码，像素图和关卡是文字，数值在一个文件里。在浏览器里玩一个场景、暂停、往回拖，拖滑块就用同样的操作在新数值下重跑一遍，指着一个东西、一格、一个像素或一个数值评论；agent 改文件并回复，自己也能不开画面去看、去数（任意一刻的图、bot 跑几百局）。游戏从模板开始，用你自己库里的引擎模块搭 |
 | `tome-video` | 按段落看一个视频工程：每段的台词、配音和画面静帧；直接拖动画面里的元素（马上写进工程的位置文件），改台词后由 agent 重新生成配音，或者在画面上评论、agent 改代码并回复 |
 | `tome-project` | 几个 repo 或一个 GitHub Project 的 issue 和 PR：Now 按原因列出等你处理的（请你 review 的、要处理的 PR、可以合并的、没分类的、没动静的、bot 的），List 一行一条、可勾选、按里程碑或 Status 分组，点开一条看全部（失败的检查带日志、review、冲突、文件）；Review 列出项目的问题；指着条目、一组或其中一部分评论，agent 回答，并只在你指的条目上改标签、负责人、里程碑或 Project 的字段，每一处都能撤销 |
+| `tome-studio-abstract` | studio 的运行时：一个 studio 是为一类工作（写小说、bug 溯源、定价…）做的 skill，在 `studio.json` 里写有哪些东西、怎么连、怎么看（关系图、时间线、看板、表、稿子）、怎么检查、有哪些动作；复制进 studio 的运行时在浏览器里打开一个作品，指着东西、连线、字段或一段正文评论，按一下由 agent 或脚本来做的动作，改了的地方描绿、能撤，新写的东西画虚线、等你收下 |
 
 ## 安装
 
@@ -34,9 +35,10 @@ ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
+ln -s "$PWD/skills/tome-studio-abstract" ~/.claude/skills/tome-studio-abstract
 ```
 
-`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit`、`tome-video`、`tome-sheet`、`tome-game` 和 `tome-project` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
+`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit`、`tome-video`、`tome-sheet`、`tome-game`、`tome-project` 和 `tome-studio-abstract` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -348,6 +350,25 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 - 打开 GitHub Project 要 gh 有 `project` 权限。没有的话页面用一句话说明，并给出你要跑的命令（`gh auth refresh -s project`）；在那之前 repo 照常能开。
 - 一台机器一个进程。只听 127.0.0.1（默认 4840，被占就往上找）。自己的记录都在 `~/.tome-project/`（`$TOME_PROJECT_HOME` 可以换地方）：打开过的项目、它们的副本和改动记录、在跑的进程（`servers/main.json`，`kind: "project"`）、评论。不往 repo 里写，也不存 token。
 - 测试：`cd apps/project && npm test`（对着一个从编造的 GitHub 回答的假 `gh`，在 `apps/project/test/`）。
+
+## tome-studio-abstract：studio
+
+studio 是为一类工作手写的 skill：`studio.json` 写作品由什么组成（一个东西一个 Markdown 文件、CSV 的一行、旁边带说明的文件）、怎么连、怎么看（关系图、时间线、看板、表、稿子）、用什么规则检查、用什么动作改；studio 自己的 `SKILL.md` 写 agent 怎么做它的动作。这个 skill 里是运行时（复制进每个 studio 的 `scripts/`）和写 studio 的说明。用它做的三个 studio（写小说、bug 溯源、定价）放在另一个 repo 里。
+
+```sh
+node skills/tome-studio-abstract/scripts/studio.mjs sync path/to/tome-novel   # 把运行时复制进 studio 的 scripts/（studio 自己的脚本留着）；--check 只说哪些不一样
+cd path/to/tome-novel
+node scripts/studio.mjs check [work]          # 语法，以及一个作品：东西、连线、格式问题、每条规则找到了什么
+node scripts/studio.mjs new | open path/to/work   # 没在跑就启动页面，打印 {"url": "http://127.0.0.1:4852/w/<id>", …}
+node scripts/studio.mjs comments path/to/work --wait   # 等人发评论或按动作，打印后结束
+node scripts/studio.mjs comment-reply <id> "…"         # 回答；打印这一轮改了什么、哪些新东西等着收下
+```
+
+- **规则**由运行时用自己的小语言算（顺着链接读字段，`count`、`sum`、`incoming`、`prev`、`days` 等，碰不到外面）。**ask** 是人交给 agent 判断的问题。
+- **动作**：agent 的进评论队列，照 studio 的 `SKILL.md` 做；脚本的马上在作品文件夹里跑，在线程里说做了什么。
+- **一轮（turn）**：agent 或脚本改了的地方描绿，⌘Z 能撤（旧版本留在作品的 `.studio/`）；新写的东西画虚线，等你收下。
+- 一个 studio 一个进程。只听 127.0.0.1（`studio.json` 的 port，没有就 4850，被占就往上找）；记录在 `~/.tome-<名字>/`。
+- **测试**：`cd apps/studio && npm test`。
 
 ## 许可
 

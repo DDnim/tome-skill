@@ -17,6 +17,7 @@
 | `tome-game` | 設計中のゲームを、動くフォルダーとして持つ：ルールと描画はコード、ドット絵とステージはテキスト、数値は 1 つのファイル。ブラウザーでシーンを遊び、止め、巻き戻し、スライダーを動かすと同じ操作が新しい数値でやり直され、物・タイル・ピクセル・数値を指してコメントする。エージェントはファイルを直して返信し、画面なしで自分でも見て数える（任意の瞬間の画像、bot による数百回のプレイ）。ゲームはテンプレートから始め、自分のライブラリのエンジンモジュールで組む |
 | `tome-video` | 動画プロジェクトをセグメントごとに：各セグメントのセリフ・音声・静止画。画面の要素をドラッグで動かし（プロジェクトの位置ファイルにすぐ書かれる）、セリフを直すとエージェントが音声を作り直し、画面の場所にコメントするとエージェントがコードを直して返信 |
 | `tome-project` | いくつかのリポジトリ、または GitHub Project の Issue とプルリクエスト：Now はあなた待ちのものを理由ごとに（レビュー依頼、対応が必要なプルリクエスト、マージできるもの、未分類、止まっているもの、bot）、List は全件を 1 行ずつチェックできて、マイルストーンや Status ごとに。1 件を開くとまるごと（失敗したチェックとログ、レビュー、コンフリクト、ファイル）。Review が問題を並べる。アイテム・グループ・その一部を指してコメントすると、エージェントが答え、指したものだけラベル・担当者・マイルストーン・Project のフィールドを変える。どれも取り消せる |
+| `tome-studio-abstract` | スタジオのランタイム：スタジオは、ひとつの種類の仕事（小説、バグの原因追跡、価格設定…）のためのスキルで、もの・つながり・ビュー（グラフ、タイムライン、ボード、表、原稿）・チェック・アクションを `studio.json` に書いたもの。スタジオにコピーされたランタイムが作品をブラウザで開き、もの・つながり・フィールド・本文の一節を指してコメントし、エージェントかスクリプトがやるアクションを押すと、変わったところは緑で取り消せ、新しいものは受け取るまで点線で出る |
 
 ## インストール
 
@@ -34,9 +35,10 @@ ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
+ln -s "$PWD/skills/tome-studio-abstract" ~/.claude/skills/tome-studio-abstract
 ```
 
-`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet`・`tome-game`・`tome-project` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
+`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet`・`tome-game`・`tome-project`・`tome-studio-abstract` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -348,6 +350,25 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 - **GitHub Project には gh の `project` スコープが必要**です。なければページが一文で伝え、あなたが実行するコマンド（`gh auth refresh -s project`）を示します。その間もリポジトリは普段どおり開けます。
 - **コンピューターごとに 1 プロセス**です。127.0.0.1 だけで待ち受けます（4840、使用中なら空いている次のポート）。自分の記録は `~/.tome-project/` にあります（`$TOME_PROJECT_HOME` で場所を変えられます）：開いたプロジェクト、その写しと変更の記録、動いているプロセス（`servers/main.json`、`kind: "project"`）、コメント。リポジトリには書かず、トークンも保存しません。
 - **テスト**：`cd apps/project && npm test`（作り物の GitHub から答える偽の `gh` を相手に。`apps/project/test/`）。
+
+## tome-studio-abstract：スタジオ
+
+スタジオは、ひとつの種類の仕事のために手で書くスキルです。`studio.json` に、作品が何でできているか（1 つ 1 つの Markdown ファイル、CSV の行、横にメモのあるファイル）、どうつながるか、どう見るか（グラフ、タイムライン、ボード、表、原稿）、どんなルールで確かめ、どんなアクションで変えるかを書き、スタジオの `SKILL.md` にエージェントのアクションのやり方を書きます。このスキルにはランタイム（各スタジオの `scripts/` にコピーされます）と、スタジオの書き方があります。これで作った 3 つのスタジオ（小説、バグの原因追跡、価格設定）は別のリポジトリにあります。
+
+```sh
+node skills/tome-studio-abstract/scripts/studio.mjs sync path/to/tome-novel   # ランタイムをスタジオの scripts/ にコピー（スタジオ自身のスクリプトは残る）。--check は違いを言うだけ
+cd path/to/tome-novel
+node scripts/studio.mjs check [work]          # 文法と、作品のもの・つながり・形式の問題・各ルールが見つけたもの
+node scripts/studio.mjs new | open path/to/work   # 動いていなければページを起動し、出力 {"url": "http://127.0.0.1:4852/w/<id>", …}
+node scripts/studio.mjs comments path/to/work --wait   # コメントかアクションが来るまで待ち、出力して終了
+node scripts/studio.mjs comment-reply <id> "…"         # 返信。そのターンで変わったものと、受け取り待ちの新しいものを出力
+```
+
+- **ルール**はランタイムが自前の小さな言語で計算します（リンク越しのフィールド、`count`・`sum`・`incoming`・`prev`・`days` など。外には何もできません）。**ask** は人がエージェントに渡す問いです。
+- **アクション**：エージェントのものはコメントの列に入り、スタジオの `SKILL.md` のとおりに行われます。スクリプトのものはすぐ作品のフォルダーで走り、やったことをスレッドに書きます。
+- **ターン**：エージェントやスクリプトが変えたところは緑で、⌘Z で戻せます（古い版は作品の `.studio/` に残ります）。新しく書いたものは受け取るまで点線です。
+- **スタジオごとに 1 プロセス**。127.0.0.1 だけで待ち受けます（`studio.json` の port、なければ 4850、使用中なら空いている次）。記録は `~/.tome-<名前>/` にあります。
+- **テスト**：`cd apps/studio && npm test`。
 
 ## ライセンス
 

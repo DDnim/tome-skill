@@ -17,6 +17,7 @@ Skills for coding agents, made for Agent Tome and usable without it. Each skill 
 | `tome-game` | A game being designed, as a folder that runs: rules and picture as code, pixel art and levels as text, numbers in a file. In the browser you play a scene, stop it, take it back, move a slider and see the same keys played again under the new number, and point at a thing, a tile, a pixel or a number to comment; the agent changes the files and replies, and looks and counts for itself without a screen (a picture of any moment, hundreds of bot runs). Games start from templates and are built from engine modules in a library of your own |
 | `tome-video` | A video project segment by segment: each segment's line, voice and a still of its picture; drag the picture's elements into place (written to the project's layout at once), edit a line and the agent makes its voice again, or comment on a place in the picture and the agent changes the code and replies |
 | `tome-project` | GitHub's issues and pull requests of some repos, or a GitHub Project: Now groups what waits for you by why (reviews asked of you, pull requests that need work, ready to merge, not triaged, quiet, bots), List shows every open item checkable and grouped by milestone or Status, one item opens whole (failing checks with their log, reviews, conflicts, files); Review names the troubles; point at items, a group or a part of one and comment, and the agent answers and changes labels, assignees, milestones or a Project's fields on what you pointed at, each undoable |
+| `tome-studio-abstract` | The runtime of studios: a studio is a skill for one kind of work (a novel, tracing a bug, pricing…) written as a `studio.json` of things, links, views (graph, timeline, board, table, manuscript), checks and moves; the runtime, copied into the studio, opens a work in the browser, where you point at a thing, a link, a field or a passage and comment, press a move the agent or a script does, and see what it changed green and undoable, its new things dashed until you take them |
 
 ## Install
 
@@ -34,9 +35,10 @@ ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
+ln -s "$PWD/skills/tome-studio-abstract" ~/.claude/skills/tome-studio-abstract
 ```
 
-`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video`, `tome-sheet`, `tome-game` and `tome-project` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
+`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video`, `tome-sheet`, `tome-game`, `tome-project` and `tome-studio-abstract` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -352,6 +354,25 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 - **A GitHub Project needs gh's `project` scope.** Without it the page says so in one sentence with the command (`gh auth refresh -s project`) for you to run; repos open as usual meanwhile.
 - **One process per computer.** It listens on 127.0.0.1 only (4840, or the next free port up). Its own notes are in `~/.tome-project/` (`$TOME_PROJECT_HOME` moves it): the opened projects, their copies and change logs, the running process (`servers/main.json`, `kind: "project"`), the comments. It never writes in a repo and never stores a token.
 - **Tests**: `cd apps/project && npm test` (against a fake `gh` that answers from a made-up GitHub, `apps/project/test/`).
+
+## tome-studio-abstract: studios
+
+A studio is a skill for one kind of work, written by hand: `studio.json` says what things the work is made of (one Markdown file each, the rows of a CSV file, or files with a note beside them), how they link, how they are seen (graph, timeline, board, table, a manuscript), what rules check them and what moves change them; the studio's `SKILL.md` says how the agent does its moves. This skill holds the runtime, copied into each studio's `scripts/`, and the reference for writing a studio. Three studios made with it are kept in a repo of their own (a novel, tracing a bug, pricing).
+
+```sh
+node skills/tome-studio-abstract/scripts/studio.mjs sync path/to/tome-novel   # copies the runtime into the studio's scripts/ (its own scripts stay); --check only says what differs
+cd path/to/tome-novel
+node scripts/studio.mjs check [work]          # the grammar, and a work: its things, links, format problems and what each rule finds
+node scripts/studio.mjs new | open path/to/work   # starts the studio's page if needed; prints {"url": "http://127.0.0.1:4852/w/<id>", …}
+node scripts/studio.mjs comments path/to/work --wait   # waits for a comment or a move, prints it and ends
+node scripts/studio.mjs comment-reply <id> "…"         # answers; prints what the turn changed and the new things that wait to be taken
+```
+
+- **Rules** are worked out by the runtime in a small language of its own (fields through links, `count`, `sum`, `incoming`, `prev`, `days`…; nothing that reaches out). **Asks** are questions the person hands to the agent.
+- **Moves**: an agent's goes to the comment queue and is done as the studio's `SKILL.md` says; a script's runs at once in the work's folder and says in its thread what it did.
+- **Turns**: what the agent or a script changed is drawn green and ⌘Z puts it back (old versions are kept in the work's `.studio/`); a new thing it wrote is drawn dashed until you take it.
+- **One process per studio.** Each listens on 127.0.0.1 only (its `studio.json` port, or 4850, or the next free one up); its notes are in `~/.tome-<name>/`.
+- **Tests**: `cd apps/studio && npm test`.
 
 ## License
 
