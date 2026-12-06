@@ -4,16 +4,17 @@ description: >-
   Look after a GitHub project's issues and pull requests (one or several repos, or a GitHub Project board)
   from a local page in the browser: Now groups what waits for the person by why (reviews asked of them,
   their pull requests that need work, what is ready to merge, new issues not triaged, assigned work gone
-  quiet, bots), List shows every open item checkable and grouped by milestone or a Project's Status, one
-  item opens whole (a failing check with the end of its log, reviews, conflicts, files, sub-issues), review
-  names the troubles rule by rule, and the person points at an item, the checked ones, a group or a part of
-  one and comments. You answer, and change labels, assignees, milestones, types, parents, blockers, closing
-  and a Project's fields only on what they pointed at, each recorded with its old value and undoable. Use
-  when the user asks what waits for them on GitHub, to triage or tidy issues and pull requests, to look at
-  or manage a GitHub Project, to label / assign / close / move several issues, 管理 GitHub 项目, 整理
-  issue 和 PR, GitHub の Issue 整理, names tome-project, or gives a GitHub Project's address. Not for
-  writing the code that fixes an issue, not for reviewing a pull request's code line by line, and not for
-  GitHub Actions or repo settings.
+  quiet, bots), List shows every open item checkable and grouped by milestone or a Project's Status,
+  People shows each person's items by stage and estimate, one item opens whole (a failing check with the end of
+  its log, reviews, conflicts, files, sub-issues), review names the troubles rule by rule, and the person
+  points at an item, the checked ones, a group or a part of one and comments. You answer, and change
+  labels, assignees, milestones, types, parents, blockers, closing and a Project's fields only on what
+  they pointed at, each recorded with its old value and undoable. Use when the user asks what waits for
+  them on GitHub, to triage or tidy issues and pull requests, to look at or manage a GitHub Project, to
+  label / assign / close / move several issues, who works on what, 管理 GitHub 项目, 整理 issue 和 PR, 谁在做什么,
+  GitHub の Issue 整理, names tome-project, or gives a GitHub Project's address. Not for writing the code
+  that fixes an issue, not for reviewing a pull request's code line by line, and not for GitHub Actions or
+  repo settings.
 ---
 
 # Project: GitHub's issues and pull requests on a page
@@ -47,6 +48,12 @@ Project's address or its title; left out when only one is open.
   waits for the person, with why; `--needs everyone`), `--milestone T|none`, `--label L|none`,
   `--assignee LOGIN|@me|none`, `--repo NAME`, `--field Status=Ready` (`Status=`: none), `--kind
   issue|pr|draft`, `--state open|closed|all`, `--json`.
+- `people [P]` → who has what (below): a line a total (`# 4 people · 22 open · 35 Estimate`, the field summed
+  named there), then a line a person, the gh login first: `monalisa (you)  6 open · 13 Estimate · 2 without ·
+  In review 1 (3) · Ready 1 (2) · Backlog 2 · review asked 1 · quiet 1` (a stage's count, its sum in
+  brackets), then `(no one)`. `--who LOGIN|@me|none`: that person's items, a line each as `items` gives it
+  after `[stage · estimate]`, then the pull requests that ask them for a review. `--sum FIELD|none`; the
+  filters `--milestone`, `--label`, `--repo`, `--field`; `--json`.
 - `show [P] <item>` → one item whole, read fresh: body, the last comments, sub-issues, parent, blockers, pull
   requests; a pull request's checks (a failing GitHub Actions job with the end of its log, or `logNote` when
   GitHub has none: it keeps logs 90 days), reviews and their open threads, whether it merges, its files; a
@@ -83,6 +90,31 @@ An item is in the first group it fits. `items --needs me` gives the same, with `
 In a GitHub Project, List (and `items`) shows the items on its board, not archived. Now and Review's pull
 request rules look at those and also at the open pull requests of its repos that close an issue on the board
 (the pull request's closing issues), even when the pull request itself is not on the board.
+
+## People: what is in each person's hands
+
+Worked out from the snapshot alone, from what Now looks at (in a GitHub Project: the board's items and the
+pull requests that close an issue on it), open, through the filter.
+
+- **A person**: an open item's assignee, an open pull request's author, or someone asked for a review on one;
+  not a bot (`…[bot]`) and not a team. Listed when they have something.
+- **Theirs** (`open`): the issues, drafts and pull requests assigned to them, and the pull requests they
+  opened. A pull request that closes an issue that is theirs too is on that issue's line, not one of its own.
+  An item with two assignees is in both, and counted once in the total.
+- **Reviews asked of them**: open pull requests, not drafts and not their own, that ask them for a review.
+  Apart: not in `open` or the sum.
+- **No one**: the open issues and drafts nobody is assigned. Pull requests have an author, so they are not here.
+- **The stage**: in a GitHub Project with a Status field, the item's Status as it is set, its options from
+  the last one back, then no Status (a pull request off the board has none). Elsewhere, from the pull
+  requests: `in review` (a pull request ready for review, or an issue with one open), `in work` (a draft,
+  or an issue whose open pull requests are all drafts), `not started` (an issue with none open).
+- **The sum**: a Project's number field, the first named like an estimate (estimate, points, size, effort,
+  hours, days, 工时, 点数, 估, 見積, ポイント, 工数), else the first number field; `--sum` names another, or
+  `none`. Repos have no number field: People only counts. `without`: their issues and drafts with no value
+  in it. `quiet`: what `assigned-quiet` names.
+
+Say which field was summed when you give the numbers. The numbers are the project's own: a Status as it was
+set and an estimate as it was filled in, not a judgement of anyone's work; report them as they are.
 
 ## Review
 
@@ -161,15 +193,16 @@ it, say what changed (`what` of each `done`) and what was refused and why.
 
 ## Comments
 
-On the page the person points at an item (C on it), the items they checked in List (X, then C), a group (a
-group's heading in Now or List, or a finding in Review), or a part of an item (a check, a review thread, a
+On the page the person points at an item (C on it), the items they checked in List or People (X, then C), a
+group (a group's heading in Now or List, a person's block in People, or a finding in Review), or a part of an item (a check, a review thread, a
 file), and writes; or writes about the whole project. **Send** (⌘↵) sends that one comment alone, **Add to
 pending** (⌥↵) keeps it, **Send all** (⇧⌘↵) sends every pending one together, as one batch. A pending comment
 is the person's draft: not yours until it is sent. A group becomes its items at the moment it is sent, and
 the comment keeps them.
 
 - `comments [P]` → the open threads, each with `id`, `n`, `project`, `about` (`item`, `items`, `group`,
-  `part`, `project`), `items` (each `key`, `title`, `state` as when it was sent, and `now` when it changed
+  `part`, `project`; a person in People is a `group` `{view: "people", who: <login, or null for no one>}`
+  whose items are theirs, not the reviews asked of them), `items` (each `key`, `title`, `state` as when it was sent, and `now` when it changed
   since, or `gone`), `part` (`kind` `check` / `review` / `file`, its `name`), `group` and `label`, `messages`,
   `state` (`pending`: leave it; `queued`: sent, no agent took it; `taken`; `answered`: you spoke last) and
   `batch` (the threads sent together share it). `--all` adds the resolved ones.
@@ -188,12 +221,15 @@ To change what a comment asks for, `apply` with `"for": "<its id>"`.
 ## The page
 
 Top: the project's name, its repos or Project, when it was read (click, or R, to read again), whether an agent
-is online, and Review, Changes and Comment. Left: Filter (/), the views (Now and List), milestones with their
-progress, labels and repos; for a GitHub Project its iterations and single-select fields. Middle: Now, the
+is online, and Review, Changes and Comment. Left: Filter (/), the views (Now, List and People, with how many
+people), milestones with their progress, labels and repos; for a GitHub Project its iterations and single-select fields. Middle: Now, the
 groups with the chosen item beside them (its checks with the failing job's log, reviews and open threads,
 merge, files; or its sub-issues, parent, blockers and pull requests; its description and last comments), or
 List, a line an item with checkboxes, grouped by milestone (a Project: by Status, or another field) with the
-Project's fields as columns. Right: Comments, Review (a finding lights its items up; comment on them) or
+Project's fields as columns, or People, a block a person (the gh login first): their numbers by stage, a bar
+colored by stage (full for the largest sum), then their items (stage, estimate, iteration, pull requests,
+quiet; 12, then Show more) and the reviews asked of them; No one folded; Sum picks the number field. The
+filter on the left counts in People too, and the server works it out, as `people` does. Right: Comments, Review (a finding lights its items up; comment on them) or
 Changes (what was sent, with Undo). Keys: J / K next and previous, X check, C comment, O open on GitHub, R
 read again, / filter, Esc back. In English, Chinese and Japanese, by the browser's language.
 
