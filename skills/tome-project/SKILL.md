@@ -318,14 +318,19 @@ exactly as shown, after reading the item again (an edit is not sent when the tex
   one's branch, another owner's repo, approving one's own.
 - In Changes they stand apart, with no checkbox: Apply never sends one, and no command does. Its button
   ("Merge #67…") reads the facts from GitHub then: the base, the head commit, checks, review, conflicts,
-  whether the branch is deleted after; the labels lost; an issue's comments and sub-issues. A second button
-  that says what it does ("Merge #67 into main (squash)") sends it after reading it again: a merge only of the
-  head commit shown. Failing checks or no approval do not stop it (GitHub's branch rules do); they show red. A
+  whether the branch is deleted after; a branch's last commit and the open pull requests on it; the labels
+  lost; an issue's comments and sub-issues; a review's words and the head commit. A second button that says
+  what it does ("Merge #67 into main (squash)") sends it after reading it again, only if what was shown is
+  still so: a merge into the base shown at the head commit shown, a review on that commit, a branch at the
+  commit shown. Failing checks or no approval do not stop it (GitHub's branch rules do); they show red. A
   page shared over Tailscale cannot press either. "Merge…" on an open pull request is the person's own.
 - Sent, it is in `changes` with no undo. No clear answer from GitHub: `unsure`, never sent again by itself;
   pressed again, it is looked for on GitHub first (merged, branch gone, issue moved or gone, their review
   there) and never sent twice.
 - Say in a line what waits and that its button is the person's to press. Never say it is done before it is.
+- Never do one of these by another way: never call the page's addresses yourself, and never merge, delete a
+  branch or an issue, move an issue or send a review with `gh` (or `git push --delete`) in a shell. Only the
+  person's button sends them.
 
 ### The person's marks
 

@@ -339,10 +339,15 @@ export const keyOf = (repo, number) => `${repo}#${number}`;
  * or `12` (in the only repo, or the first that has it), a GitHub address of
  * it, or `draft:<id>`. Null when the snapshot has no such item.
  */
+/** The item of that key, or null: only the snapshot's own keys (never `__proto__` and the like). */
+export const itemAt = (snap, key) => (typeof key === "string" && Object.hasOwn(snap?.items ?? {}, key) ? snap.items[key] : null);
+/** What an item's key looks like: `owner/name#12`, or `draft:<id>`. */
+export const ITEM_KEY = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+|draft:[A-Za-z0-9_-]+)$/;
+
 export function findItem(snap, word) {
   const w = String(word ?? "").trim();
   const items = snap.items ?? {};
-  if (items[w]) return items[w];
+  if (Object.hasOwn(items, w)) return items[w];
   const url = /^https?:\/\/github\.com\/([^/]+\/[^/]+)\/(?:issues|pull)\/(\d+)/i.exec(w);
   const full = url ? [null, url[1], url[2]] : /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#(\d+)$/.exec(w);
   if (full) return Object.values(items).find((i) => i.repo?.toLowerCase() === full[1].toLowerCase() && i.number === Number(full[2])) ?? null;

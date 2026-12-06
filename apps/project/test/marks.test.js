@@ -326,6 +326,59 @@ test("Review's Move these: the cards behind the facts move at once, each in Chan
   assert.equal(gh.get().projects["org:octo-org:7"].items.find((it) => `${it.content?.repo}#${it.content?.number}` === first.item).values.Status, first.from);
 });
 
+test("Move these sends over what the person was shown only: a card moved on GitHub since (the page not read again) is not moved over that, and says why", async () => {
+  const gh = setup((w) => {
+    w.scopes = ["repo", "project"];
+    w.projects["org:octo-org:7"].items.find((it) => it.id === "PVTI_49").values.Status = "Todo";
+    w.repos["octo-org/app"].pulls.find((p) => p.number === 67).closes = [49];
+  });
+  const { entry, snap } = await openProject();
+  const ctx = {};
+  const [mv] = review(snap()).find((f) => f.rule === "column-behind").moves;
+  const valueOf = (key) => gh.get().projects["org:octo-org:7"].items.find((it) => `${it.content?.repo}#${it.content?.number}` === key).values.Status;
+  // Someone sets it on GitHub after the page read it.
+  const other = ["Todo", "In progress", "Ready", "Done"].find((x) => x !== mv.from && x !== mv.to);
+  gh.change((w) => (w.projects["org:octo-org:7"].items.find((it) => `${it.content?.repo}#${it.content?.number}` === mv.item).values.Status = other));
+  const since = recorder();
+  const r = json(await handle(ctx, req("POST", `/api/marks/move?id=${entry.id}`, { moves: [{ item: mv.item, from: mv.from, to: mv.to }] })));
+  await Promise.all([...(ctx.sending ?? [])]);
+  assert.equal(r.started.length, 1, "the page's snapshot still says it is as shown");
+  assert.equal(valueOf(mv.item), other, "what was set on GitHub stays");
+  assert.deepEqual(mutations(since()), []);
+  assert.equal(new Changes(entry.id).load().list.filter((c) => c.item === mv.item).length, 0);
+  const m = new Marks(entry.id).load().list.find((x) => x.content.item === mv.item);
+  assert.equal(m.content.op.from, mv.from, "the mark keeps what the person was shown");
+  assert.equal(m.state, "failed");
+  assert.deepEqual(m.problem, { by: "check", code: "changed" });
+  // Marked again by the person (their own S), it is sent over what is there now.
+  await mark(ctx, entry, { items: [mv.item], kind: "field", field: "Status", to: mv.to });
+  const again = json(await handle(ctx, req("POST", `/api/marks/send?id=${entry.id}`, { picks: new Marks(entry.id).load().list.filter((x) => x.content.item === mv.item).map((x) => ({ id: x.id, rev: x.rev })) })));
+  await Promise.all([...(ctx.sending ?? [])]);
+  assert.equal(again.started.length, 1, JSON.stringify(again));
+  assert.equal(valueOf(mv.item), mv.to);
+  assert.equal(new Changes(entry.id).load().list.find((c) => c.item === mv.item).from, other);
+});
+
+test("an item's key is one of the project's own: __proto__ and the like are a bad request (400), not a crash, and nothing is kept", async () => {
+  setup((w) => (w.scopes = ["repo", "project"]));
+  const { entry } = await openProject();
+  const ctx = {};
+  for (const items of [["__proto__"], ["constructor"], ["toString"], ["hasOwnProperty"], [K(52), "__proto__"]]) {
+    const r = await handle(ctx, req("POST", `/api/marks/set?id=${entry.id}`, { items, kind: "label", name: "bug", to: "add" }));
+    assert.equal(r.status, 400, `${items}: ${r.body}`);
+  }
+  // A key of the right shape that is not the project's: turned down by name.
+  const gone = json(await handle(ctx, req("POST", `/api/marks/set?id=${entry.id}`, { items: [K(9999)], kind: "label", name: "bug", to: "add" })));
+  assert.deepEqual(gone.refused, [{ item: K(9999), code: "gone" }]);
+  // Move these and a close's duplicate: the same keys are no item.
+  const mv = await handle(ctx, req("POST", `/api/marks/move?id=${entry.id}`, { moves: [{ item: "__proto__", from: null, to: "Done" }, { item: "constructor", from: null, to: "Done" }] }));
+  assert.equal(mv.status, 200, String(mv.body));
+  assert.deepEqual(json(mv).refused.map((x) => x.code), ["not-in-project", "not-in-project"]);
+  const dup = await handle(ctx, req("POST", `/api/marks/set?id=${entry.id}`, { items: [K(52)], kind: "close", reason: "duplicate", duplicateOf: "__proto__" }));
+  assert.equal(dup.status, 400, String(dup.body));
+  assert.deepEqual(new Marks(entry.id).load().list, []);
+});
+
 test("the marks' calls only from the page: other origins, sites and hosts, GET, a body that is not JSON, no write header are refused; nothing is kept, gh is never asked", async () => {
   setup();
   const { entry } = await openRepos();

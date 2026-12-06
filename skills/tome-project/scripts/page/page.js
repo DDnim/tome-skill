@@ -23,7 +23,7 @@
 // with its own button and a second one after its facts are read again.
 
 import { appliesOnKeys, arrive, canSend, checked, freshness, groupHead, lookAt, problemText, proposalBody, proposalHead, reasonText, retryIn, setChecked } from "./changes.js";
-import { OPEN as MARK_OPEN, filterOptions, markProblem, markRefused, markRequest, markWords, marksOn, methodWord, noteText, noUndoWord, ownFacts as factRows, ownOpenWord, ownSendWord, ownWhy, pendingEntries, pickerFor, sendableMarks, targetsOf, undoText, waitIn } from "./marks.js";
+import { OPEN as MARK_OPEN, confirmBody, filterOptions, markProblem, markRefused, markRequest, markWords, marksOn, methodWord, noteText, noUndoWord, ownFacts as factRows, ownOpenWord, ownSendWord, ownWhy, pendingEntries, pickerFor, sendableMarks, targetsOf, undoText, waitIn } from "./marks.js";
 import { tables } from "./words.js";
 
 const language = navigator.language || "en";
@@ -1591,7 +1591,7 @@ async function showProject(id) {
   function ownProblem(x) {
     const pr = x.problem;
     if (x.state === "unsure" || pr?.by === "lost") return retryIn(x) > 0 ? t("No clear answer came from GitHub, and it may still be answering: its button opens again in {n} s, and looks for it first.", { n: retryIn(x) }) : t("No clear answer came from GitHub. Its button looks for it there first, and never sends it twice.");
-    if (pr?.by === "check") return ownWhy(pr.code, t);
+    if (pr?.by === "check") return ownWhy(pr.code, t, x.do);
     if (pr?.by === "github" || (x.state === "failed" && x.error)) return t("GitHub turned it down: {words}", { words: x.error ?? "" });
     if (pr?.by === "changed") return t("It changed after its facts were read: open it again.");
     return null;
@@ -1601,8 +1601,10 @@ async function showProject(id) {
     const going = ["queued", "sending"].includes(x.state);
     const f = state.ownOpen === x.id ? state.ownFacts[x.id] : null;
     const lines = [];
-    if (x.do === "review" && x.content?.body) lines.push(`<blockquote>${esc(x.content.body)}</blockquote>`);
-    if (x.do === "review" && x.content?.event) lines.push(`<div class="pwhy">${esc(ownSendWord(x, { event: x.content.event }, { t, refOf: refOfKey }))}</div>`);
+    // Its facts open: the words and kind are the facts' (read with the rev that is sent), not the list's.
+    const read = Boolean(f?.data);
+    if (!read && x.do === "review" && x.content?.body) lines.push(`<blockquote>${esc(x.content.body)}</blockquote>`);
+    if (!read && x.do === "review" && x.content?.event) lines.push(`<div class="pwhy">${esc(ownSendWord(x, { event: x.content.event }, { t, refOf: refOfKey }))}</div>`);
     const problem = ownProblem(x);
     if (problem) lines.push(`<div class="${x.state === "unsure" ? "pwarn" : "perr"}">${esc(problem)}</div>`);
     if (state.ownSaid[x.id]) lines.push(`<div class="perr">${esc(state.ownSaid[x.id])}</div>`);
@@ -1617,10 +1619,12 @@ async function showProject(id) {
       // A transfer: the labels lost there are made there instead, if the person checks it.
       const all = [...(f.data.facts.lost ?? []), ...(f.data.facts.made ?? [])];
       const facts = x.do === "transfer" && typeof f.create === "boolean" ? { ...f.data.facts, lost: f.create ? [] : all, made: f.create ? all : [] } : f.data.facts;
-      act = `<dl class="ofacts"><dt class="ohead">${esc(t("On GitHub now"))}</dt><dd class="ohead">${esc(clock(new Date().toISOString()))}</dd>${factRows(x, facts, { t }).map((r) => `<dt>${esc(r.k)}</dt><dd${r.bad ? ' class="bad"' : ""}>${esc(r.v)}</dd>`).join("")}</dl>`;
+      act = `<dl class="ofacts"><dt class="ohead">${esc(t("On GitHub now"))}</dt><dd class="ohead">${esc(clock(new Date().toISOString()))}</dd>${factRows(x, facts, { t }).map((r) => `<dt>${esc(r.k)}</dt><dd${r.bad || r.long ? ` class="${[r.bad ? "bad" : "", r.long ? "long" : ""].filter(Boolean).join(" ")}"` : ""}>${esc(r.v)}</dd>`).join("")}</dl>`;
       if (x.do === "merge" && (facts.methods?.length ?? 0) > 1) act += `<div class="omethod"><small>${esc(t("How"))}</small><span class="seg">${facts.methods.map((m) => `<button class="${m === f.method ? "on" : ""}" data-own-method="${esc(m)}" data-own="${esc(x.id)}">${esc(methodWord(m, t))}</button>`).join("")}</span></div>`;
       if (x.do === "transfer" && all.length) act += `<label class="omake"><input type="checkbox" data-own-make="${esc(x.id)}"${facts.made?.length ? " checked" : ""}> ${esc(t("Make the missing labels there"))}</label>`;
-      if (!facts.can) act += `<div class="perr">${esc(ownWhy(facts.why, t))}</div><div class="oact"><button class="sbtn" data-own-cancel="${esc(x.id)}">${esc(t("Cancel"))}</button><button class="sbtn" data-own-open="${esc(x.id)}">${esc(t("Read again"))}</button></div>`;
+      // Changed since its facts were read (the agent proposed it again): read again, never sent as it was read.
+      if (x.rev && f.data.rev !== x.rev) act += `<div class="perr">${esc(t("It changed after its facts were read: open it again."))}</div><div class="oact"><button class="sbtn" data-own-cancel="${esc(x.id)}">${esc(t("Cancel"))}</button><button class="sbtn" data-own-open="${esc(x.id)}">${esc(t("Read again"))}</button></div>`;
+      else if (!facts.can) act += `<div class="perr">${esc(ownWhy(facts.why, t, x.do))}</div><div class="oact"><button class="sbtn" data-own-cancel="${esc(x.id)}">${esc(t("Cancel"))}</button><button class="sbtn" data-own-open="${esc(x.id)}">${esc(t("Read again"))}</button></div>`;
       else act += `<div class="oact"><button class="sbtn" data-own-cancel="${esc(x.id)}">${esc(t("Cancel"))}</button><button class="sbtn danger own-send" data-own-send="${esc(x.id)}"${f.sending ? " disabled" : ""}>${esc(ownSendWord(x, facts, { t, refOf: refOfKey, method: f.method }))}</button></div><div class="onote">${esc(t("It cannot be taken back: there is no Undo."))}</div>`;
     }
     return (
@@ -1643,7 +1647,7 @@ async function showProject(id) {
     }
     if (state.side === "changes") renderChanges();
   }
-  /** The second button: sent by this page's server alone, as its facts were read (its rev; a merge, the head commit shown). */
+  /** The second button: sent by this page's server alone, as its facts were read (its rev, and what they showed: confirmBody). */
   async function sendOwn(pid) {
     const f = state.ownFacts[pid];
     const x = proposals().find((y) => y.id === pid);
@@ -1651,7 +1655,7 @@ async function showProject(id) {
     f.sending = true;
     renderChanges();
     try {
-      const body = { proposal: pid, rev: f.data.rev, ...(f.data.facts.headOid ? { expectedHeadOid: f.data.facts.headOid } : {}), ...(x.do === "merge" && f.method ? { method: f.method } : {}), ...(x.do === "transfer" && typeof f.create === "boolean" ? { createLabels: f.create } : {}) };
+      const body = confirmBody(x, f.data, { method: f.method, create: f.create });
       const r = await api.confirm(id, body);
       const no = (r.refused ?? [])[0];
       if (no) state.ownSaid[pid] = no.changed ? t("It changed after its facts were read: open it again.") : no.wait ? t("Not sent: GitHub may still be answering its last try. Open it again in {n} s.", { n: no.wait }) : t("Not sent now: it is being sent already, or it no longer waits.");

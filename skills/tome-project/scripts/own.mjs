@@ -4,8 +4,10 @@
 // button on the page sends it, on this computer: never Apply, never a
 // command. Opening the button reads its facts fresh from GitHub (`facts`);
 // its second click sends it once they are read again and are still so
-// (`check`: a merge's head commit is still the one shown, and GitHub is told
-// it as expectedHeadOid). An answer that does not say whether it was made
+// (`check`: what the person was shown comes back with the click and must
+// still be so: a merge's head commit and base branch, a review's head
+// commit, a branch's tip commit; GitHub is told a merge's head commit as
+// expectedHeadOid and a review's as commitOID). An answer that does not say whether it was made
 // makes it unsure: it is looked for on GitHub (`look`) before the button
 // sends it again, and nothing sends it again by itself.
 //
@@ -32,7 +34,7 @@ const SKEW_MS = 30 * 1000;
 
 /** A pull request as GitHub has it now, with what merging it and deleting its branch need. */
 export const PR_NOW = `query PrNow($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { id nameWithOwner isArchived viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed deleteBranchOnMerge viewerDefaultMergeMethod
-  pullRequest(number: $number) { id number title state isDraft mergeable reviewDecision viewerDidAuthor isCrossRepository baseRefName headRefName headRefOid headRef { id } viewerCanDeleteHeadRef
+  pullRequest(number: $number) { id number title state isDraft mergeable reviewDecision viewerDidAuthor isCrossRepository baseRefName headRefName headRefOid headRef { id target { oid } } viewerCanDeleteHeadRef
     commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } } } } }`;
 /** An issue as GitHub has it now, with what moving and deleting it touch. */
 export const ISSUE_NOW = `query IssueNow($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { id nameWithOwner isArchived viewerPermission
@@ -41,6 +43,9 @@ export const ISSUE_NOW = `query IssueNow($owner: String!, $name: String!, $numbe
 export const ISSUE_WHERE = `query IssueWhere($id: ID!) { node(id: $id) { ... on Issue { id number url repository { nameWithOwner } } } }`;
 /** The repo an issue would move to. */
 export const REPO_TO = `query RepoTo($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id nameWithOwner isArchived viewerPermission owner { login } labels(first: 100) { nodes { name } } } }`;
+/** The open pull requests a branch is the head or the base of: deleting it touches them. */
+export const BRANCH_PRS = `query BranchPrs($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) {
+  asHead: pullRequests(states: OPEN, headRefName: $branch, first: 20) { nodes { number isCrossRepository } } asBase: pullRequests(states: OPEN, baseRefName: $branch, first: 20) { nodes { number } } } }`;
 /** A pull request's last reviews, to look for one an unclear answer may have made. */
 export const REVIEWS_NOW = `query ReviewsNow($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id reviews(last: 50) { nodes { id url body state submittedAt author { login } } } } } }`;
 
@@ -124,8 +129,20 @@ async function branchFacts(c, x) {
   const { r, pr } = got;
   const state = pr.state === "MERGED" ? "merged" : lower(pr.state);
   const exists = Boolean(pr.headRef?.id);
-  const why = state === "open" ? "open" : pr.isCrossRepository ? "cross-repo" : !exists ? "branch-gone" : r.isArchived ? "archived" : pr.viewerCanDeleteHeadRef !== true ? "permission" : null;
-  return { ...base, title: pr.title, branch: pr.headRefName, refId: pr.headRef?.id ?? null, state, exists, can: !why, why, warn: [] };
+  const tipOid = pr.headRef?.target?.oid ?? null;
+  // GitHub says no when commits came on the branch after the pull request was closed, and when the branch is protected or gh's login may not.
+  const why = state === "open" ? "open" : pr.isCrossRepository ? "cross-repo" : !exists ? "branch-gone" : r.isArchived ? "archived" : pr.viewerCanDeleteHeadRef !== true ? (tipOid && tipOid !== pr.headRefOid ? "tip-ahead" : "protected") : null;
+  // The open pull requests it is the head of (they are closed with it) or the base of.
+  let headOf = [];
+  let baseOf = [];
+  if (exists && !pr.isCrossRepository) {
+    const { owner, name } = split(x.item);
+    const d = await read(BRANCH_PRS, { owner, name, branch: pr.headRefName });
+    headOf = (d?.repository?.asHead?.nodes ?? []).filter((p) => p.isCrossRepository !== true && p.number !== pr.number).map((p) => p.number);
+    baseOf = (d?.repository?.asBase?.nodes ?? []).map((p) => p.number);
+  }
+  const warn = [headOf.length ? "head-of-open" : null, baseOf.length ? "base-of-open" : null].filter(Boolean);
+  return { ...base, title: pr.title, branch: pr.headRefName, refId: pr.headRef?.id ?? null, tipOid, prHeadOid: pr.headRefOid, headOf, baseOf, state, exists, can: !why, why, warn };
 }
 
 async function transferFacts(c, x) {
@@ -162,7 +179,7 @@ async function reviewFacts(c, x) {
   const state = pr.state === "MERGED" ? "merged" : lower(pr.state);
   const own = pr.viewerDidAuthor === true;
   const why = state !== "open" ? state : r.isArchived ? "archived" : own && x.event !== "comment" ? "own" : null;
-  return { ...base, id: pr.id, title: pr.title, state, own, can: !why, why, warn: [] };
+  return { ...base, id: pr.id, title: pr.title, headOid: pr.headRefOid, state, own, can: !why, why, warn: [] };
 }
 
 /** Turned down by a check right before sending: the reason's code for the page, English for the rest. */
@@ -174,6 +191,8 @@ const WHY = {
   "archived-to": "the repo it would go to is archived",
   draft: "it is a draft: mark it ready for review first",
   permission: "gh's login may not do this there",
+  protected: "GitHub does not let this branch be deleted from here (it is protected, or gh's login may not)",
+  "tip-ahead": "commits came on the branch after the pull request was closed, and GitHub does not let it be deleted from here",
   conflicts: "it has conflicts with its base branch",
   unknown: "GitHub is still working out whether it merges: open it again in a moment",
   method: "that way of merging is not allowed in the repo",
@@ -184,7 +203,9 @@ const WHY = {
   "same-repo": "it is in that repo already",
   "other-owner": "GitHub moves an issue only to a repo of the same owner",
   own: "one's own pull request takes only a comment review",
-  "head-moved": "new commits came since you read it: open it again and read what it merges",
+  "head-moved": "new commits came since you read it: open it again and read what it is on now",
+  "base-moved": "its base branch was changed since you read it: open it again and read where it merges now",
+  "tip-moved": "new commits came on the branch since you read it: open it again and read what is deleted now",
 };
 const held = (why) => new Fail("Invalid", `not sent: ${WHY[why] ?? why}`, { hold: why });
 
@@ -207,6 +228,8 @@ export const OWN = {
       // The way the person chose on the page, if any; else the proposed one, or the repo's own.
       const f = await mergeFacts(c, { ...x, method: x.own?.method ?? x.method });
       if (!f.can) throw held(f.why);
+      // Into the base branch the person read, at the head commit they read: else it is not sent.
+      if (!x.own?.expectedBase || x.own.expectedBase !== f.base) throw held("base-moved");
       if (!x.own?.expectedHeadOid || x.own.expectedHeadOid !== f.headOid) throw held("head-moved");
       Object.assign(x, { prId: f.id, chosen: f.method, base: f.base, headOid: f.headOid });
     },
@@ -232,7 +255,9 @@ export const OWN = {
     async check(c, p, x) {
       const f = await branchFacts(c, x);
       if (!f.can) throw held(f.why);
-      Object.assign(x, { refId: f.refId, branch: f.branch });
+      // The branch at the commit the person read: new commits on it since, it is not deleted.
+      if (!x.own?.expectedTipOid || x.own.expectedTipOid !== f.tipOid) throw held("tip-moved");
+      Object.assign(x, { refId: f.refId, branch: f.branch, tipOid: f.tipOid });
     },
     async send(c, p, x) {
       try {
@@ -241,7 +266,7 @@ export const OWN = {
         // Deleted already (by an earlier try): what was wanted.
         if (!(e instanceof GhError && e.kind === "notfound") || (await branchFacts(c, x)).exists) throw e;
       }
-      return { key: x.item, branch: x.branch };
+      return { key: x.item, branch: x.branch, tipOid: x.tipOid };
     },
     async look(c, p, x) {
       const f = await branchFacts(c, x);
@@ -325,12 +350,14 @@ export const OWN = {
     async check(c, p, x) {
       const f = await reviewFacts(c, x);
       if (!f.can) throw held(f.why);
-      x.prId = f.id;
+      // On the head commit the person read: new commits since, it is not sent (and GitHub is told the commit).
+      if (!x.own?.expectedHeadOid || x.own.expectedHeadOid !== f.headOid) throw held("head-moved");
+      Object.assign(x, { prId: f.id, headOid: f.headOid });
     },
     async send(c, p, x) {
-      const d = await ghChange("mutation AddReview($input: AddPullRequestReviewInput!) { addPullRequestReview(input: $input) { pullRequestReview { id url state submittedAt } } }", { input: { pullRequestId: x.prId, event: x.event.toUpperCase().replace("-", "_"), body: x.body } });
+      const d = await ghChange("mutation AddReview($input: AddPullRequestReviewInput!) { addPullRequestReview(input: $input) { pullRequestReview { id url state submittedAt } } }", { input: { pullRequestId: x.prId, commitOID: x.headOid, event: x.event.toUpperCase().replace("-", "_"), body: x.body } });
       const r = d.addPullRequestReview?.pullRequestReview;
-      return { key: x.item, reviewId: r?.id ?? null, url: r?.url ?? null, event: x.event, body: x.body };
+      return { key: x.item, reviewId: r?.id ?? null, url: r?.url ?? null, event: x.event, body: x.body, headOid: x.headOid };
     },
     async look(c, p, x, { from, claimed, login }) {
       const { owner, name, number } = split(x.item);

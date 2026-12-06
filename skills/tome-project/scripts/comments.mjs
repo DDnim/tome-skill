@@ -19,7 +19,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Proposals } from "./proposals.mjs";
-import { atomicWrite, Fail, homeDir, now, readJson } from "./store.mjs";
+import { atomicWrite, Fail, homeDir, itemAt, now, readJson } from "./store.mjs";
 import { expandGroup } from "./views.mjs";
 
 const MAX_COMMENT = 8000;
@@ -43,7 +43,7 @@ export const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a
 
 const PARTS = ["check", "review", "file", "comment", "sub-issue", "body"];
 const pin = (snap, key) => {
-  const i = snap.items?.[key];
+  const i = itemAt(snap, key);
   return i ? { key, title: i.title, state: i.kind === "pr" && i.state === "open" && i.draft ? "draft" : i.state } : null;
 };
 

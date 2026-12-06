@@ -356,9 +356,9 @@ export async function handle(ctx, req) {
       }
       if (route === "POST /api/proposals/own") return json(200, { proposal: await ownProposal(entry, loadSnapshot(entry.id), b) });
       if (route === "POST /api/proposals/confirm") {
-        // The second click: {proposal, rev, expectedHeadOid?, method?, createLabels?}, what the person read and chose. Sent alone, by this process.
+        // The second click: {proposal, rev, expectedHeadOid?, expectedBase?, expectedTipOid?, method?, createLabels?}, what the person read and chose. Sent alone, by this process.
         if (typeof b.proposal !== "string") return bad("proposal");
-        const own = { ...(typeof b.expectedHeadOid === "string" ? { expectedHeadOid: b.expectedHeadOid } : {}), ...(typeof b.method === "string" ? { method: b.method.toLowerCase() } : {}), ...(typeof b.createLabels === "boolean" ? { createLabels: b.createLabels } : {}) };
+        const own = { ...(typeof b.expectedHeadOid === "string" ? { expectedHeadOid: b.expectedHeadOid } : {}), ...(typeof b.expectedBase === "string" ? { expectedBase: b.expectedBase } : {}), ...(typeof b.expectedTipOid === "string" ? { expectedTipOid: b.expectedTipOid } : {}), ...(typeof b.method === "string" ? { method: b.method.toLowerCase() } : {}), ...(typeof b.createLabels === "boolean" ? { createLabels: b.createLabels } : {}) };
         const r = startSend(entry, [{ id: b.proposal, rev: b.rev }], { by: "page", own });
         if (r.started.length) sendLater(ctx, entry, r.run);
         return json(200, { started: r.started, refused: r.refused });

@@ -23,7 +23,7 @@
 
 import { graphql } from "./gh.mjs";
 import { directWhat, Proposals, retryAt, revOf, startSend } from "./proposals.mjs";
-import { Fail, now, shortRef } from "./store.mjs";
+import { Fail, ITEM_KEY, itemAt, now, shortRef } from "./store.mjs";
 
 export const ASSIGNABLE = `query Assignable($owner: String!, $name: String!, $q: String) { repository(owner: $owner, name: $name) { assignableUsers(first: 20, query: $q) { nodes { login name } } } }`;
 
@@ -128,7 +128,7 @@ function checked(snap, b) {
     const reason = String(b.reason ?? "completed").toLowerCase().replace(/[\s-]+/g, "_");
     if (!["completed", "not_planned", "duplicate"].includes(reason)) throw new Fail("Invalid", "reason is completed, not_planned or duplicate");
     if (reason !== "duplicate") return { kind, b: { reason } };
-    const d = snap.items?.[b.duplicateOf];
+    const d = itemAt(snap, b.duplicateOf);
     if (!d || d.kind !== "issue") throw new Fail("Invalid", "duplicateOf: another issue of this project");
     return { kind, b: { reason, duplicateOf: d.key } };
   }
@@ -147,13 +147,15 @@ function checked(snap, b) {
 export function setMarks(entry, snap, body) {
   const keys = Array.isArray(body?.items) ? [...new Set(body.items.map(String))] : [];
   if (!keys.length || keys.length > MAX_ITEMS) throw new Fail("Invalid", `items: 1 to ${MAX_ITEMS} of the project's`);
+  // An item's key, or the request is not the page's: `__proto__` and the like are no item.
+  if (!keys.every((k) => ITEM_KEY.test(k))) throw new Fail("Invalid", "items: the keys of the project's items (owner/name#12, draft:<id>)");
   const { kind, b } = checked(snap, body);
   const slot = slotOf(kind, b);
   const refused = [];
   const store = new Marks(entry.id);
   const marks = store.change((v) => {
     for (const key of keys) {
-      const item = snap.items?.[key];
+      const item = itemAt(snap, key);
       if (!item) {
         refused.push({ item: key, code: "gone" });
         continue;
@@ -231,7 +233,7 @@ const shownMark = (m) => ({
 export function marksView(entry, snap) {
   const list = new Marks(entry.id).load().list.filter((m) => OPEN.includes(m.state) || busy(m)).map(shownMark);
   for (const m of list) {
-    const item = snap.items?.[m.item];
+    const item = itemAt(snap, m.item);
     const repo = item?.repo ? snap.repos?.[item.repo] : null;
     if (!item) m.warn = "gone";
     else if (repo?.archived && m.do !== "field") m.warn = "archived";
@@ -261,7 +263,7 @@ export function moveThese(entry, snap, moves) {
   const picks = store.change((v) => {
     const out = [];
     for (const mv of moves) {
-      const item = snap.items?.[String(mv?.item ?? "")];
+      const item = itemAt(snap, String(mv?.item ?? ""));
       if (!item || item.inProject !== true) {
         refused.push({ item: mv?.item ?? null, code: "not-in-project" });
         continue;
@@ -281,7 +283,8 @@ export function moveThese(entry, snap, moves) {
         refused.push({ item: item.key, code: "marked" });
         continue;
       }
-      const op = { do: "field", field: status, to };
+      // What the person was shown it is now goes with it: moved on GitHub since, it is not moved over that.
+      const op = { do: "field", field: status, to, from: mv.from ?? null };
       const m = { id: `m${v.next}`, at: now(), by: "page", for: "review", do: "field", slot: `field:${status}`, content: { item: item.key, op }, what: whatOf(snap, item, op), target: { key: item.key, title: item.title }, needs: [], state: "waiting" };
       v.next += 1;
       m.rev = revOf(m);

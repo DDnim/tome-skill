@@ -916,7 +916,8 @@ const TOO_SOON = "GitHub may still be answering its last try: it is looked for, 
  * `store`: the proposals, or the person's marks (marks.mjs), sent the same
  * way. What cannot be taken back (OWN) is never sent with the rest: only
  * `own` sends it, one at a time, with what the person confirmed on its own
- * button ({expectedHeadOid, method} of a merge).
+ * button (what it was shown: a merge's {expectedHeadOid, expectedBase, method}, a
+ * review's {expectedHeadOid}, a branch's {expectedTipOid}, a transfer's {createLabels}).
  */
 export function startSend(entry, picks, { by = "page", store = new Proposals(entry.id), own = null } = {}) {
   if (!Array.isArray(picks) || !picks.length || picks.length > 100) throw new Fail("Invalid", "picks: [{id, rev}, …], at most 100");

@@ -3,6 +3,7 @@
 // option marks, a mark's words, the entries of "Not sent yet", what Send all
 // sends, the facts a button shows, and the server's codes in the page's words.
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -128,7 +129,7 @@ test("what cannot be taken back: its buttons say what they send, and its facts s
 });
 
 test("every code the server gives has the page's words, in Chinese and Japanese too", () => {
-  const why = ["gone", "merged", "closed", "archived", "archived-to", "draft", "permission", "conflicts", "unknown", "method", "open", "cross-repo", "branch-gone", "no-repo", "same-repo", "other-owner", "own", "head-moved"];
+  const why = ["gone", "merged", "closed", "archived", "archived-to", "draft", "permission", "protected", "tip-ahead", "conflicts", "unknown", "method", "open", "cross-repo", "branch-gone", "no-repo", "same-repo", "other-owner", "own", "head-moved", "base-moved", "tip-moved"];
   const fallback = page.ownWhy("?", t);
   for (const c of why) assert.notEqual(page.ownWhy(c, t), fallback, c);
   for (const c of ["changed", "not-in-project", "undone", "undoing", "undo-of-undo", "own", "no-undo", "draft-made-issue"]) assert.notEqual(page.undoText({ refused: "English", code: c }, t), "English", c);
@@ -140,7 +141,64 @@ test("every code the server gives has the page's words, in Chinese and Japanese 
       assert.ok(tables[lang][s], `${lang}: ${s}`);
       return t(tables[lang][s], v);
     };
-    for (const c of why) page.ownWhy(c, tl);
+    for (const c of why) page.ownWhy(c, tl, "review");
     page.ownFacts({ do: "merge" }, { checks: "success", review: "APPROVED", mergeable: "CONFLICTING" }, { t: tl });
+    page.ownFacts({ do: "delete-branch" }, { branch: "topic-63", tipOid: "e".repeat(40), state: "closed", headOf: [72], baseOf: [64] }, { t: tl });
+    page.ownFacts({ do: "review" }, { event: "approve", headOid: "2".repeat(40), body: "x" }, { t: tl });
+    for (const code of ["changed", "missing", "archived", "gone", "not-applicable", "not-in-project"]) assert.notEqual(page.markProblem({ state: "failed", problem: { by: "check", code } }, tl), tl("Not sent: a check before sending turned it down."), code);
   }
+});
+
+test("what is sent is what was shown: a review's facts give its words (read with its rev) and head commit, a branch's its last commit and the open pull requests on it; the second click carries them back", () => {
+  // The list may hold older words than the facts: the facts' are shown, and sent.
+  const rv = { id: "p5", do: "review", content: { item: "octo-org/app#72", event: "comment", body: "Old words." } };
+  const fr = { event: "approve", body: "New words.", headOid: "2".repeat(40) };
+  assert.deepEqual(page.ownFacts(rv, fr, { t }), [
+    { k: "Kind", v: "approve", bad: false },
+    { k: "Head commit", v: "2222222", bad: false },
+    { k: "Words", v: "New words.", bad: false, long: true },
+  ]);
+  assert.deepEqual(page.confirmBody(rv, { rev: "r5", facts: fr }), { proposal: "p5", rev: "r5", expectedHeadOid: "2".repeat(40) });
+  // A branch: its last commit (red when it is not the pull request's), and who uses it.
+  const br = { id: "p2", do: "delete-branch", content: { item: "octo-org/app#63" } };
+  const fb = { branch: "topic-63", tipOid: "e".repeat(40), prHeadOid: "b".repeat(40), state: "merged", headOf: [72], baseOf: [64, 66] };
+  assert.deepEqual(page.ownFacts(br, fb, { t }).map((r) => [r.k, r.v, r.bad]), [
+    ["Branch", "topic-63", false],
+    ["Its last commit", "eeeeeee", true],
+    ["Pull request", "merged", false],
+    ["Open pull requests from it", "#72 (closed with it)", true],
+    ["Open pull requests into it", "#64, #66", true],
+  ]);
+  assert.deepEqual(page.confirmBody(br, { rev: "r2", facts: fb }), { proposal: "p2", rev: "r2", expectedTipOid: "e".repeat(40) });
+  // A merge: its base and head commit, and the way chosen; a transfer: the labels made there; a deletion: nothing more.
+  const fm = { base: "main", headOid: "c".repeat(40), method: "squash" };
+  assert.deepEqual(page.confirmBody({ id: "p1", do: "merge" }, { rev: "r1", facts: fm }, { method: "rebase" }), { proposal: "p1", rev: "r1", expectedHeadOid: "c".repeat(40), expectedBase: "main", method: "rebase" });
+  assert.deepEqual(page.confirmBody({ id: "p3", do: "transfer" }, { rev: "r3", facts: { to: "octo-org/web" } }, { create: true }), { proposal: "p3", rev: "r3", createLabels: true });
+  assert.deepEqual(page.confirmBody({ id: "p4", do: "delete-issue" }, { rev: "r4", facts: { headOid: "x" } }), { proposal: "p4", rev: "r4" });
+  // New commits: a review's reason says what is reviewed, a merge's what is merged.
+  assert.notEqual(page.ownWhy("head-moved", t, "review"), page.ownWhy("head-moved", t, "merge"));
+});
+
+test("the page's own words for what cannot be taken back and Move these: no English verb left in Chinese and Japanese", () => {
+  const english = /\b(Merge|merge|Delete|Move|Review|review|Send|squash|rebase|commit)\b/;
+  for (const lang of ["zh", "ja"]) {
+    const tl = (w, v = {}) => t(tables[lang][w] ?? w, v);
+    const ref = { t: tl, refOf };
+    const said = [];
+    for (const d of ["merge", "delete-branch", "transfer", "delete-issue", "review"]) {
+      const x = { do: d, content: { item: "octo-org/app#60", to: "octo-org/web" } };
+      said.push(page.ownOpenWord(x, ref), page.ownSendWord(x, { base: "main", method: "squash", branch: "topic-60", to: "octo-org/web", event: "approve" }, ref));
+    }
+    for (const m of ["merge", "squash", "rebase"]) said.push(page.methodWord(m, tl));
+    for (const w of ["Review the pull request", "Move these {n}", "Move these, from Review"]) said.push(tl(w, { n: 2 }));
+    for (const w of said) assert.doesNotMatch(w, english, `${lang}: ${w}`);
+  }
+});
+
+test("on a narrow screen, or a phone with no keys, the bar under the checked items says its words and not its keys", () => {
+  const css = fs.readFileSync(path.join(dir, "../../../skills/tome-project/scripts/page/page.css"), "utf8");
+  const narrow = css.split("\n").filter((l) => l.startsWith("@media") && l.includes(".selbar"));
+  assert.ok(narrow.length, "a rule for the bar when narrow");
+  for (const l of narrow) assert.doesNotMatch(l, /\.selbar \.w \{ display: none/, l);
+  assert.ok(narrow.some((l) => /max-width: 899px/.test(l) && /\(hover: none\)/.test(l) && /\.selbar kbd \{ display: none; \}/.test(l)), narrow.join("\n"));
 });

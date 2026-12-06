@@ -648,6 +648,8 @@ export async function sendDirect(c, entry, item, kind, rawOp, { by, for: forWhat
   const from = K.value(n, op);
   const to = K.target(op);
   if (same(from, to)) return { unchanged: true, what: `${K.what(from, to, op) || kind}: already so` };
+  // Sent over what the person was shown only (Review's Move these: `from`): changed on GitHub since, it is not sent.
+  if (rawOp && Object.hasOwn(rawOp, "from") && !same(from, rawOp.from ?? null)) throw new Fail("Invalid", `${shortRef(item)} changed on GitHub since it was shown (${K.what(rawOp.from ?? null, from, op) || kind}): not sent over that`, { hold: "changed" });
   const change = { id: null, at: null, by, for: forWhat, item: item.key, title: item.title, do: kind, op, from, to, what: K.what(from, to, op), undone: null, ...(proposal ? { proposal } : {}), ...(mark ? { mark } : {}) };
   const watch = watchOf(c, n, kind, op);
   if (watch) change.watch = watch;

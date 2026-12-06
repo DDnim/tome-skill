@@ -29,7 +29,8 @@
 // Project's `public`: who may read it. What cannot be taken back: a repo's
 // `mergeMethods` ({merge, squash, rebase}, all allowed unless false),
 // `defaultMergeMethod` (MERGE), `deleteBranchOnMerge`, `permission` (ADMIN);
-// a pull request's `headOid`, `branchGone`, `crossRepo`, `viewerCanDelete…`;
+// a pull request's `headOid`, `tipOid` (its branch's tip, when commits came on
+// it after it was closed), `branchGone`, `crossRepo`, `viewerCanDelete…`;
 // an issue's `canDelete` (true unless false). An issue moved keeps its id
 // (`world.moved`); one deleted is gone. The lookups (LookIssues,
 // LookComments, LookDrafts) come a page at a time, the page's size as the
@@ -469,11 +470,19 @@ function query(op, v, text) {
       baseRefName: p.base ?? "main",
       headRefName: p.head ?? `branch-${p.number}`,
       headRefOid: p.headOid ?? "0".repeat(40),
-      headRef: p.branchGone || p.crossRepo ? null : { id: `REF_${repo}:${p.head ?? `branch-${p.number}`}` },
-      viewerCanDeleteHeadRef: !p.branchGone && !p.crossRepo && p.viewerCanDeleteHeadRef !== false && ["WRITE", "MAINTAIN", "ADMIN"].includes(perm),
+      headRef: p.branchGone || p.crossRepo ? null : { id: `REF_${repo}:${p.head ?? `branch-${p.number}`}`, target: { oid: p.tipOid ?? p.headOid ?? "0".repeat(40) } },
+      // As GitHub: not when commits came on the branch after the pull request was closed (`tipOid` other than its head).
+      viewerCanDeleteHeadRef: !p.branchGone && !p.crossRepo && p.viewerCanDeleteHeadRef !== false && (p.tipOid ?? p.headOid) === p.headOid && ["WRITE", "MAINTAIN", "ADMIN"].includes(perm),
       commits: { nodes: [{ commit: { oid: p.headOid ?? "0".repeat(40), statusCheckRollup: rollup ? { state: rollup } : null } }] },
     };
     return out({ data: { repository: { id: ID.repo(repo), nameWithOwner: repo, isArchived: r.archived === true, viewerPermission: perm, mergeCommitAllowed: m.merge !== false, squashMergeAllowed: m.squash !== false, rebaseMergeAllowed: m.rebase !== false, deleteBranchOnMerge: r.deleteBranchOnMerge === true, viewerDefaultMergeMethod: r.defaultMergeMethod ?? "MERGE", pullRequest: pr } } });
+  }
+  if (op === "BranchPrs") {
+    const repo = `${v.owner}/${v.name}`;
+    const r = world.repos[repo];
+    if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
+    const open = r.pulls.filter((x) => (x.state ?? "OPEN") === "OPEN");
+    return out({ data: { repository: { asHead: { nodes: open.filter((x) => (x.head ?? `branch-${x.number}`) === v.branch).map((x) => ({ number: x.number, isCrossRepository: x.crossRepo === true })) }, asBase: { nodes: open.filter((x) => (x.base ?? "main") === v.branch).map((x) => ({ number: x.number })) } } } });
   }
   if (op === "IssueNow") {
     const repo = `${v.owner}/${v.name}`;
@@ -791,9 +800,13 @@ function mutation(field, input) {
     }
     case "deleteRef": {
       const m = /^REF_(.+):(.+)$/.exec(input.refId ?? "");
-      const p = m ? world.repos[m[1]]?.pulls.find((x) => (x.head ?? `branch-${x.number}`) === m[2]) : null;
-      if (!p || p.branchGone) throw new No(`Could not resolve to a node with the global id of '${input.refId}'`, "NOT_FOUND");
-      p.branchGone = true;
+      const on = m ? (world.repos[m[1]]?.pulls ?? []).filter((x) => !x.crossRepo && (x.head ?? `branch-${x.number}`) === m[2]) : [];
+      if (!on.length || on.every((x) => x.branchGone)) throw new No(`Could not resolve to a node with the global id of '${input.refId}'`, "NOT_FOUND");
+      // As GitHub: every pull request from the branch loses it, and an open one is closed.
+      for (const x of on) {
+        x.branchGone = true;
+        if ((x.state ?? "OPEN") === "OPEN") x.state = "CLOSED";
+      }
       return done();
     }
     case "transferIssue": {
@@ -829,7 +842,7 @@ function mutation(field, input) {
       if (t.item.author === world.viewer && input.event !== "COMMENT") throw new No(`Can not ${input.event === "APPROVE" ? "approve" : "request changes on"} your own pull request`, "UNPROCESSABLE");
       const state = { COMMENT: "COMMENTED", APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED" }[input.event] ?? "COMMENTED";
       const list = (t.item.reviews ??= []);
-      const review = { id: `PRR_${t.item.number}_${list.length}`, by: world.viewer, state, at: nowIso(), body: input.body ?? "" };
+      const review = { id: `PRR_${t.item.number}_${list.length}`, by: world.viewer, state, at: nowIso(), body: input.body ?? "", commit: input.commitOID ?? t.item.headOid ?? "0".repeat(40) };
       list.push(review);
       touch(t.item);
       return { pullRequestReview: { id: review.id, url: `https://github.com/${t.repo}/pull/${t.item.number}#pullrequestreview-${list.length}`, state, submittedAt: review.at } };

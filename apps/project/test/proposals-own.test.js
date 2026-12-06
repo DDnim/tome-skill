@@ -2,8 +2,9 @@
 // deleted, an issue moved or deleted, a review. The agent's apply proposes
 // them and nothing is sent; Apply never sends one; only its own button does,
 // from this computer: the first click reads the facts fresh from GitHub, the
-// second sends it once they are read again and still so (a merge with the
-// head commit the person saw). New commits, a conflict, a draft, one's own
+// second sends it once they are read again and still so (a merge into the
+// base and at the head commit the person saw, a review on that commit, a
+// branch at its last commit seen). New commits, a base changed, a conflict, a draft, one's own
 // pull request to approve: not sent, with the reason as a code. An unclear
 // answer is looked for before the button sends again, and nothing sends it
 // again by itself. A page shared over Tailscale is refused, and so is any
@@ -34,6 +35,7 @@ const { apply, undo, Changes } = await import(path.join(scripts, "apply.mjs"));
 const { Proposals, revOf, OWN_KINDS } = await import(path.join(scripts, "proposals.mjs"));
 const { Comments } = await import(path.join(scripts, "comments.mjs"));
 const { handle, HERE, markHere } = await import(path.join(scripts, "project.mjs"));
+const { confirmBody } = await import(path.join(scripts, "page/marks.js"));
 
 const K = (n, repo = "octo-org/app") => `${repo}#${n}`;
 let n = 0;
@@ -85,9 +87,9 @@ async function facts(ctx, entry, id) {
   assert.equal(r.status, 200, r.body.toString());
   return json(r);
 }
-/** The second click, with what the first showed; then what the page's process does. */
+/** The second click, with what the first showed (as the page sends it); then what the page's process does. */
 async function confirm(ctx, entry, f, extra = {}) {
-  const r = await handle(ctx, req("POST", `/api/proposals/confirm?id=${entry.id}`, { proposal: f.proposal, rev: f.rev, ...(f.facts.headOid ? { expectedHeadOid: f.facts.headOid } : {}), ...extra }));
+  const r = await handle(ctx, req("POST", `/api/proposals/confirm?id=${entry.id}`, { ...confirmBody({ id: f.proposal, do: f.facts.kind }, f), ...extra }));
   assert.equal(r.status, 200, r.body.toString());
   await Promise.all([...(ctx.sending ?? [])]);
   return json(r);
@@ -289,6 +291,98 @@ test("read again before it is sent: new commits since it was read, a conflict, a
   assert.equal(stale.refused[0].changed, true);
 });
 
+test("a review is on the head commit the person read: new commits since, not sent; read again, GitHub is told that commit", async () => {
+  const gh = setup((w) => Object.assign(pr(w, 72), { headOid: "1".repeat(40) }));
+  const { entry, snap } = await openRepos();
+  const ctx = {};
+  const [rv] = await propose(entry, snap, [{ do: "review", item: "#72", event: "approve", body: "Looks right." }]);
+  const since = recorder();
+  const f = await facts(ctx, entry, rv);
+  assert.equal(f.facts.headOid, "1".repeat(40));
+  assert.equal(f.facts.body, "Looks right.", "the words sent, read with its rev");
+  assert.deepEqual(confirmBody({ id: rv, do: "review" }, f), { proposal: rv, rev: f.rev, expectedHeadOid: "1".repeat(40) });
+  // Pushed after the person read it: not approved.
+  gh.change((w) => (pr(w, 72).headOid = "2".repeat(40)));
+  await confirm(ctx, entry, f);
+  assert.equal(kept(entry, rv).state, "failed");
+  assert.deepEqual(kept(entry, rv).problem, { by: "check", code: "head-moved" });
+  // Without the commit it was read at: not sent either.
+  const g = await facts(ctx, entry, rv);
+  await confirm(ctx, entry, { ...g, facts: { ...g.facts, headOid: undefined } });
+  assert.deepEqual(kept(entry, rv).problem, { by: "check", code: "head-moved" });
+  assert.deepEqual(mutations(since()), [], "nothing was sent");
+  assert.equal((pr(gh.get(), 72).reviews ?? []).length, 0);
+  // Read again: sent on the commit shown, and GitHub is told it.
+  const h = await facts(ctx, entry, rv);
+  assert.equal(h.facts.headOid, "2".repeat(40));
+  await confirm(ctx, entry, h);
+  assert.equal(mutations(since(), "addPullRequestReview")[0].input.commitOID, "2".repeat(40));
+  assert.deepEqual(pr(gh.get(), 72).reviews.map((x) => [x.state, x.commit]), [["APPROVED", "2".repeat(40)]]);
+});
+
+test("a merge goes into the base branch the person read: changed to another since, not sent; read again, merged into the one shown", async () => {
+  const gh = setup((w) => Object.assign(pr(w, 67), { headOid: "c".repeat(40), base: "main" }));
+  const { entry, snap } = await openRepos();
+  const ctx = {};
+  const [merge] = await propose(entry, snap, [{ do: "merge", item: "#67" }]);
+  const since = recorder();
+  const f = await facts(ctx, entry, merge);
+  assert.equal(f.facts.base, "main");
+  assert.deepEqual(confirmBody({ id: merge, do: "merge" }, f, { method: "squash" }), { proposal: merge, rev: f.rev, expectedHeadOid: "c".repeat(40), expectedBase: "main", method: "squash" });
+  gh.change((w) => (pr(w, 67).base = "release-1.x"));
+  await confirm(ctx, entry, f);
+  assert.deepEqual(kept(entry, merge).problem, { by: "check", code: "base-moved" });
+  assert.equal(pr(gh.get(), 67).state, "OPEN");
+  // Without the base it was read with: not sent either.
+  const g = await facts(ctx, entry, merge);
+  assert.equal(g.facts.base, "release-1.x");
+  await confirm(ctx, entry, { ...g, facts: { ...g.facts, base: undefined } });
+  assert.deepEqual(kept(entry, merge).problem, { by: "check", code: "base-moved" });
+  assert.deepEqual(mutations(since()), []);
+  // Read again: merged, into the base it showed.
+  await confirm(ctx, entry, await facts(ctx, entry, merge));
+  assert.equal(pr(gh.get(), 67).state, "MERGED");
+  assert.match(new Changes(entry.id).load().list.find((c) => c.proposal === merge).what, /^merged app#67 into release-1\.x/);
+});
+
+test("a branch is deleted at the last commit the person read: new commits since, it stays; the open pull requests on it are shown; GitHub's no in its own words", async () => {
+  const gh = setup((w) => {
+    Object.assign(pr(w, 63), { head: "topic-63", headOid: "a".repeat(40) });
+    // An open pull request from the same branch, and one stacked on it.
+    Object.assign(pr(w, 72), { head: "topic-63" });
+    Object.assign(pr(w, 64), { base: "topic-63" });
+  });
+  const { entry, snap } = await openRepos();
+  const ctx = {};
+  const [del] = await propose(entry, snap, [{ do: "delete-branch", item: "#63" }]);
+  const since = recorder();
+  const f = await facts(ctx, entry, del);
+  assert.deepEqual([f.facts.branch, f.facts.tipOid, f.facts.headOf, f.facts.baseOf, f.facts.warn, f.facts.can], ["topic-63", "a".repeat(40), [72], [64], ["head-of-open", "base-of-open"], true]);
+  assert.deepEqual(confirmBody({ id: del, do: "delete-branch" }, f), { proposal: del, rev: f.rev, expectedTipOid: "a".repeat(40) });
+  // New commits on it after the person read it: not deleted.
+  gh.change((w) => (pr(w, 63).headOid = "b".repeat(40)));
+  await confirm(ctx, entry, f);
+  assert.deepEqual(kept(entry, del).problem, { by: "check", code: "tip-moved" });
+  const g = await facts(ctx, entry, del);
+  await confirm(ctx, entry, { ...g, facts: { ...g.facts, tipOid: undefined } });
+  assert.deepEqual(kept(entry, del).problem, { by: "check", code: "tip-moved" });
+  assert.deepEqual(mutations(since()), []);
+  assert.notEqual(pr(gh.get(), 63).branchGone, true);
+  // GitHub says no: commits came after the pull request was closed; else protected, or no permission.
+  gh.change((w) => (pr(w, 63).tipOid = "e".repeat(40)));
+  const ahead = await facts(ctx, entry, del);
+  assert.deepEqual([ahead.facts.can, ahead.facts.why, ahead.facts.tipOid, ahead.facts.prHeadOid], [false, "tip-ahead", "e".repeat(40), "b".repeat(40)]);
+  gh.change((w) => Object.assign(pr(w, 63), { tipOid: "b".repeat(40), viewerCanDeleteHeadRef: false }));
+  const no = await facts(ctx, entry, del);
+  assert.deepEqual([no.facts.can, no.facts.why], [false, "protected"]);
+  // Read again once GitHub lets it: deleted.
+  gh.change((w) => delete pr(w, 63).viewerCanDeleteHeadRef);
+  await confirm(ctx, entry, await facts(ctx, entry, del));
+  assert.equal(pr(gh.get(), 63).branchGone, true);
+  assert.equal(pr(gh.get(), 72).state, "CLOSED", "the open one from it was closed with it, as its facts said");
+  assert.deepEqual(mutations(since()).map((c) => c.field), ["deleteRef"]);
+});
+
 test("an unclear answer: never sent again by itself; its button looks on GitHub first, and finds what the first try made", async () => {
   const gh = setup((w) => {
     w.lose = [{ field: "mergePullRequest", made: true }, { field: "addPullRequestReview", made: false }];
@@ -434,4 +528,11 @@ test("a transfer: the labels the other repo lacks are lost there, unless the per
   assert.deepEqual(there.labels, ["docs"]);
   // Not a word of the proposal changed: what the agent proposed is what was sent, with the person's choice.
   assert.equal(kept(entry, move).content.createLabels, false);
+});
+
+test("SKILL.md: the agent never does one of these another way: not the page's addresses, not gh or git in a shell", () => {
+  const md = fs.readFileSync(path.join(scripts, "../SKILL.md"), "utf8");
+  const part = md.slice(md.indexOf("### What cannot be taken back"), md.indexOf("### The person's marks"));
+  assert.match(part, /never call the page's addresses yourself/);
+  assert.match(part, /never merge, delete a\s+branch or an issue, move an issue or send a review with `gh` \(or `git push --delete`\) in a shell/);
 });

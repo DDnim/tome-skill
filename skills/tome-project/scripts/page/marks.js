@@ -210,6 +210,7 @@ export function markProblem(m, t) {
       gone: () => t("The item is not on GitHub any more."),
       "not-applicable": () => t("This kind of change does not apply to this item."),
       "not-in-project": () => t("The item is not in the Project."),
+      changed: () => t("It changed on GitHub after you saw it: not sent over that. Look again, then mark it again."),
     }[code];
     return said ? said() : t("Not sent: a check before sending turned it down.");
   }
@@ -238,7 +239,7 @@ export function markRefused(code, t) {
 // ---- what cannot be taken back ----
 
 /** Why its button does not send it now, in the page's words: a fact read from GitHub, or a check right before sending. */
-export function ownWhy(code, t) {
+export function ownWhy(code, t, kind = null) {
   return (
     {
       gone: () => t("It is not on GitHub any more."),
@@ -248,6 +249,8 @@ export function ownWhy(code, t) {
       "archived-to": () => t("The repo it would go to is archived."),
       draft: () => t("It is a draft: mark it ready for review on GitHub first."),
       permission: () => t("gh's login may not do this there."),
+      protected: () => t("GitHub does not let this branch be deleted from here (it is protected, or gh's login may not)."),
+      "tip-ahead": () => t("Commits came on the branch after the pull request was closed: GitHub does not let it be deleted from here."),
       conflicts: () => t("It has conflicts with its base branch."),
       unknown: () => t("GitHub is still working out whether it merges: read it again in a moment."),
       method: () => t("The repo does not allow that way of merging."),
@@ -258,7 +261,9 @@ export function ownWhy(code, t) {
       "same-repo": () => t("It is in that repo already."),
       "other-owner": () => t("GitHub moves an issue only to a repo of the same owner."),
       own: () => t("Your own pull request takes only a comment review."),
-      "head-moved": () => t("New commits came since you read it: read it again, and see what it merges now."),
+      "head-moved": () => (kind === "review" ? t("New commits came since you read it: read it again, and see what you review now.") : t("New commits came since you read it: read it again, and see what it merges now.")),
+      "base-moved": () => t("Its base branch was changed since you read it: read it again, and see where it merges now."),
+      "tip-moved": () => t("New commits came on the branch since you read it: read it again, and see what is deleted now."),
     }[code]?.() ?? t("Not sent: a check before sending turned it down.")
   );
 }
@@ -294,8 +299,9 @@ export function ownSendWord(x, f, { t, refOf, method = null }) {
 }
 
 /**
- * The facts its button shows, read from GitHub just now: [{k, v, bad?}]
- * (`bad`: shown red; it does not stop the button). Escaping is the page's.
+ * The facts its button shows, read from GitHub just now: [{k, v, bad?, long?}]
+ * (`bad`: shown red; it does not stop the button; `long`: text kept as it is
+ * written). Escaping is the page's.
  */
 export function ownFacts(x, f, { t }) {
   const out = [];
@@ -310,8 +316,12 @@ export function ownFacts(x, f, { t }) {
     row(t("Conflicts"), f.mergeable === "CONFLICTING" ? t("yes") : f.mergeable === "MERGEABLE" ? t("none") : t("not known yet"), f.mergeable === "CONFLICTING");
     row(t("Its branch after"), f.deleteBranch ? t("deleted (the repo's setting)") : t("kept"));
   } else if (x.do === "delete-branch") {
+    const refs = (ns) => ns.map((n) => `#${n}`).join(", ");
     row(t("Branch"), f.branch ?? "");
+    if (f.tipOid) row(t("Its last commit"), short(f.tipOid), Boolean(f.prHeadOid && f.tipOid !== f.prHeadOid));
     row(t("Pull request"), f.state === "merged" ? t("merged") : f.state === "closed" ? t("closed") : t("open"));
+    if (f.headOf?.length) row(t("Open pull requests from it"), t("{refs} (closed with it)", { refs: refs(f.headOf) }), true);
+    if (f.baseOf?.length) row(t("Open pull requests into it"), refs(f.baseOf), true);
   } else if (x.do === "transfer") {
     row(t("From"), f.from ?? "");
     row(t("To"), f.to ?? "");
@@ -323,8 +333,30 @@ export function ownFacts(x, f, { t }) {
     row(t("Sub-issues"), String(f.subIssues ?? 0), (f.subIssues ?? 0) > 0);
   } else if (x.do === "review") {
     row(t("Kind"), EVENT_WORD[f.event]?.(t) ?? f.event ?? "");
+    row(t("Head commit"), short(f.headOid));
+    // The words sent: these, read with its rev, not the list's (which may be older or newer).
+    if (f.body) out.push({ k: t("Words"), v: f.body, bad: false, long: true });
   }
   return out;
+}
+
+/**
+ * The second click's request: its rev and what the facts showed (a merge's
+ * head commit and base branch, a review's head commit, a branch's last
+ * commit), which the server sends it over only if they are still so; and
+ * what the person chose on it (a way of merging, labels made there).
+ */
+export function confirmBody(x, data, { method = null, create = null } = {}) {
+  const f = data?.facts ?? {};
+  return {
+    proposal: x.id,
+    rev: data?.rev ?? null,
+    ...((x.do === "merge" || x.do === "review") && f.headOid ? { expectedHeadOid: f.headOid } : {}),
+    ...(x.do === "merge" && f.base ? { expectedBase: f.base } : {}),
+    ...(x.do === "delete-branch" && f.tipOid ? { expectedTipOid: f.tipOid } : {}),
+    ...(x.do === "merge" && method ? { method } : {}),
+    ...(x.do === "transfer" && typeof create === "boolean" ? { createLabels: create } : {}),
+  };
 }
 
 // ---- the change log ----

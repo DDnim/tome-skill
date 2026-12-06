@@ -499,6 +499,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .prop.own .ofacts dd { margin: 0; overflow-wrap: anywhere; }
 .prop.own .ofacts .ohead { font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.04em; }
 .prop.own .ofacts dd.bad { color: var(--bad); font-weight: 600; }
+.prop.own .ofacts dd.long { white-space: pre-wrap; max-height: 12em; overflow: auto; font-size: 12px; }
 .prop.own .omethod { display: flex; gap: 8px; align-items: center; }
 .prop.own .omethod small { color: var(--dim); }
 .prop.own .oact { align-self: stretch; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
@@ -508,7 +509,8 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .sbtn.danger { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; white-space: normal; height: auto; min-height: 26px; text-align: left; }
 .logln .never { color: var(--bad); font-size: 12px; }
 .read .kind .own-merge { font-size: 12px; }
-@media (max-width: 899px) { .selbar .w { display: none; } .selbar { gap: 10px; } }
+/* Narrow, or a touch screen with no keys: the bar says its words, not its keys (it scrolls when they do not fit). */
+@media (max-width: 899px), (hover: none) { .selbar kbd { display: none; } .selbar { gap: 12px; } }
 
 /* narrower: the side panel opens over the page; narrow (the card's sidebar, a phone): the rail too, and an item opens whole */
 .top .menu, .side .close { display: none; }
