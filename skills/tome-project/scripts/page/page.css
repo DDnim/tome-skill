@@ -415,6 +415,15 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .prop .px:hover { color: var(--bad); }
 .prop .tag { display: inline-block; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--dim); font: 500 10px/15px -apple-system, sans-serif; white-space: nowrap; }
 .prop .tag.pub { border-color: var(--warn); color: var(--warn); }
+.prop .tag.fresh { border-color: var(--pin); color: var(--pin-text); border-style: dashed; }
+.prop .pdiff { margin-top: 6px; }
+.prop .pdiff small { display: block; color: var(--dim); font-size: 11px; margin-bottom: 2px; }
+.prop .dls { max-height: 260px; overflow: auto; border-radius: 6px; background: var(--soft); font: 12px/1.5 var(--mono); }
+.prop .dl { display: flex; gap: 6px; padding: 0 8px; white-space: pre-wrap; word-break: break-word; color: var(--dim); }
+.prop .dl i { flex: none; width: 10px; font-style: normal; text-align: center; }
+.prop .dl.add { background: var(--new-wash); color: var(--text); }
+.prop .dl.del { background: var(--bad-wash); color: var(--text); text-decoration: line-through; text-decoration-color: var(--bad); }
+.prop .dl.skip { color: var(--dim); font-style: italic; justify-content: center; }
 .prop .tag.st-failed, .prop .tag.st-unsure { border-color: var(--bad); color: var(--bad); }
 .prop .tag.st-queued, .prop .tag.st-sending { border-color: var(--queue-text); color: var(--queue-text); }
 .prop blockquote { margin: 6px 0 0; padding: 6px 8px; background: var(--soft); border-radius: 6px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }

@@ -16,6 +16,7 @@
 // only what the person clicks: Apply of the proposals they checked, each
 // exactly as shown here, and Undo.
 
+import { appliesOnKeys, canSend, checked, diffRows, freshness, groupHead, lineDiff, lookAt, problemText, reasonText, setChecked } from "./changes.js";
 import { tables } from "./words.js";
 
 const language = navigator.language || "en";
@@ -253,6 +254,7 @@ async function showProject(id) {
     sideOpen: false, // narrower than 1100px: the side panel is shown over the page
     railOpen: false, // narrower than 900px: the rail too
     propCheck: new Map(), // Changes: a proposal checked (true) or left out (false) by the person; else one that waits is checked
+    propSeen: new Map(), // Changes: the rev of each proposal the person has seen (kept in this browser): only that rev is checked
     propCur: null, // Changes: the proposal the keys are on
     propFocus: false, // the keys move through the proposals (J / K, Space, C), not the items
     propOrder: [], // Changes: the proposals as they are shown
@@ -377,9 +379,28 @@ async function showProject(id) {
   const SENDABLE = ["waiting", "failed", "unsure"];
   const SAID_KINDS = ["comment", "new-issue", "edit", "draft", "draft-edit", "draft-to-issue"];
   const waitingProps = () => proposals().filter((x) => OPEN_STATES.includes(x.state));
-  const canSend = (x) => SENDABLE.includes(x.state) && !x.stale;
-  // One that waits is checked unless the person left it out; one GitHub turned down, or with no answer, only when checked again.
-  const isChecked = (x) => canSend(x) && (state.propCheck.has(x.id) ? state.propCheck.get(x.id) : x.state === "waiting");
+  // Checked only at the rev the person saw: one that came while Changes was open, or that the agent changed since, waits for their check.
+  const isChecked = (x) => checked(x, { check: state.propCheck, seen: state.propSeen });
+  const SEEN = `tome-project:seen:${id}`;
+  try {
+    for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem(SEEN) ?? "{}"))) state.propSeen.set(k, v);
+  } catch {
+    // Nothing kept: every proposal is seen when Changes opens.
+  }
+  function keepSeen() {
+    const open = new Set(waitingProps().map((x) => x.id));
+    for (const k of [...state.propSeen.keys()]) if (!open.has(k)) state.propSeen.delete(k);
+    try {
+      localStorage.setItem(SEEN, JSON.stringify(Object.fromEntries(state.propSeen)));
+    } catch {
+      // A browser that keeps nothing: seen for this visit only.
+    }
+  }
+  /** Changes opens: what waits is seen now (and checked), except what the agent changed since the person saw it. */
+  function openChanges() {
+    lookAt(waitingProps(), state.propSeen);
+    keepSeen();
+  }
   const checkedProps = () => waitingProps().filter(isChecked);
   const busy = () => proposals().some((x) => ["queued", "sending"].includes(x.state));
   const changesShown = () => state.side === "changes" && (!MID.matches || state.sideOpen);
@@ -394,6 +415,7 @@ async function showProject(id) {
   }
   /** Changes, with the keys on one proposal (a dashed tag, a Tree's new row). */
   function focusProposal(pid) {
+    if (!changesShown()) openChanges();
     state.side = "changes";
     state.sideOpen = true;
     state.railOpen = false;
@@ -444,6 +466,7 @@ async function showProject(id) {
     }
     const b = e.target.closest("[data-side]");
     if (b) {
+      if (b.dataset.side === "changes" && !changesShown()) openChanges();
       state.sideOpen = MID.matches && state.side === b.dataset.side ? !state.sideOpen : true;
       state.railOpen = false;
       state.side = b.dataset.side;
@@ -1465,7 +1488,7 @@ async function showProject(id) {
 
   // Changes: on top what the agent proposed and waits for the person (dashed, not on GitHub yet), by the comment it
   // answers; each checked unless left out, shown whole as it will be sent. Below, what was sent, with Undo.
-  const PROP_STATE = { queued: () => t("Waiting to send"), sending: () => t("Sending…"), failed: () => t("GitHub said no"), unsure: () => t("No answer"), sent: () => t("Sent"), left: () => t("Left out"), withdrawn: () => t("Withdrawn") };
+  const PROP_STATE = { queued: () => t("Waiting to send"), sending: () => t("Sending…"), failed: () => t("Not sent"), unsure: () => t("No clear answer"), sent: () => t("Sent"), left: () => t("Left out"), withdrawn: () => t("Withdrawn") };
   const KIND_WORD = { comment: () => t("Comment on"), "new-issue": () => t("New issue in"), edit: () => t("Edit"), draft: () => t("New draft"), "draft-edit": () => t("Edit the draft"), "draft-to-issue": () => t("Turn the draft into an issue of") };
   const refWordOf = (v) => (v && typeof v === "object" ? t("the new issue {id}", { id: v.proposal }) : refOfKey(String(v)));
   function propBody(x) {
@@ -1487,11 +1510,17 @@ async function showProject(id) {
       return `<div class="nt">${esc(c.title)}</div>${c.body ? quote(c.body) : ""}${facts.length ? `<div class="pf">${facts.join("")}</div>` : ""}`;
     }
     if (x.do === "edit" || x.do === "draft-edit") {
-      // What it is now beside what it would be.
-      return ["title", "body"]
-        .filter((k) => k in c)
-        .map((k) => `<div class="vs"><div class="pwas"><small>${esc(k === "title" ? t("Title now") : t("Description now"))}</small><div class="tx">${esc(c.before?.[k] ?? "")}</div></div><div class="pnew"><small>${esc(k === "title" ? t("New title") : t("New description"))}</small><div class="tx">${esc(c[k])}</div></div></div>`)
-        .join("");
+      // The title now beside the new one; the description as the lines it takes out and puts in, with a few kept around them.
+      let out = "";
+      if ("title" in c) out += `<div class="vs"><div class="pwas"><small>${esc(t("Title now"))}</small><div class="tx">${esc(c.before?.title ?? "")}</div></div><div class="pnew"><small>${esc(t("New title"))}</small><div class="tx">${esc(c.title)}</div></div></div>`;
+      if ("body" in c) {
+        const d = lineDiff(c.before?.body ?? "", c.body);
+        const plus = d.filter((r) => r.t === "+").length;
+        const minus = d.filter((r) => r.t === "-").length;
+        const rows = diffRows(d).map((r) => (r.t === "…" ? `<div class="dl skip">${esc(t("{n} lines as they are", { n: r.n }))}</div>` : `<div class="dl${r.t === "+" ? " add" : r.t === "-" ? " del" : ""}"><i aria-hidden="true">${r.t === "=" ? "" : r.t === "+" ? "+" : "−"}</i><span>${esc(r.s)}</span></div>`));
+        out += `<div class="pdiff"><small>${esc(t("Description: {minus} lines out, {plus} in", { minus, plus }))}</small><div class="dls">${rows.join("")}</div></div>`;
+      }
+      return out;
     }
     return "";
   }
@@ -1500,17 +1529,20 @@ async function showProject(id) {
     const on = isChecked(x);
     const target = x.target?.key ? `<code>${esc(refOfKey(x.target.key))}</code>` : x.content?.repo ? `<code>${esc(x.content.repo.split("/")[1])}</code>` : "";
     const head = SAID_KINDS.includes(x.do) ? `<b>${esc(KIND_WORD[x.do]())}</b>${target}${x.target?.key && x.target.title ? `<span class="pt">${esc(x.target.title)}</span>` : ""}` : `${target}<span>${esc(x.what.split(" · ").slice(1).join(" · ") || x.what)}</span>`;
+    // New (came while Changes was open) or revised (the agent changed it since you saw it): not checked until you check it.
+    const fresh = freshness(x, state.propSeen);
     const tags = [
       x.public ? `<span class="tag pub" title="${esc(t("Anyone can read what is written there."))}">${esc(t("public"))}</span>` : "",
-      x.revised ? `<span class="tag">${esc(t("revised"))}</span>` : "",
+      fresh === "new" ? `<span class="tag fresh" title="${esc(t("It came while Changes was open: check it to send it."))}">${esc(t("new"))}</span>` : "",
+      fresh === "revised" ? `<span class="tag fresh" title="${esc(t("The agent changed it after you saw it: read it, and check it to send it."))}">${esc(t("revised"))}</span>` : "",
       x.state !== "waiting" ? `<span class="tag st-${esc(x.state)}">${esc(PROP_STATE[x.state]?.() ?? x.state)}</span>` : "",
     ].join("");
     const lines = [];
-    if (x.why) lines.push(`<div class="pwhy">${esc(x.why)}</div>`);
+    const why = reasonText(x, t);
+    if (why) lines.push(`<div class="pwhy">${esc(why)}</div>`);
     if (x.mentions?.length) lines.push(`<div class="notify">${esc(t("Will notify: {who}", { who: x.mentions.map((m) => `@${m}`).join(" ") }))}</div>`);
-    if (x.error) lines.push(`<div class="perr">${esc(x.state === "failed" ? t("GitHub said: {words}", { words: x.error }) : x.error)}</div>`);
-    if (x.state === "unsure") lines.push(`<div class="pwarn">${esc(t("No answer came, so it may or may not be on GitHub. Apply looks for it there first and never sends it twice."))}</div>`);
-    if (x.note) lines.push(`<div class="pwarn">${esc(x.note)}</div>`);
+    const problem = problemText(x, t);
+    if (problem) lines.push(`<div class="${problem.kind === "github" ? "perr" : "pwarn"}">${esc(problem.text)}</div>`);
     if (state.propSaid[x.id]) lines.push(`<div class="perr">${esc(state.propSaid[x.id])}</div>`);
     const spin = ["queued", "sending"].includes(x.state) ? `<i class="ic refresh spin" aria-hidden="true"></i>` : "";
     return (
@@ -1537,10 +1569,8 @@ async function showProject(id) {
       const keys = [...groups.keys()].sort((a, b) => (a === "chat") - (b === "chat") || (groups.get(a)[0].for?.n ?? 0) - (groups.get(b)[0].for?.n ?? 0));
       for (const k of keys) {
         const g = groups.get(k);
-        const said = g.find((x) => x.said)?.said ?? "";
-        const from = k === "chat" ? `<span class="chip">${esc(t("Said in the chat"))}</span>` : `<span class="pin">${g[0].for.n}</span><span class="q">${esc(said)}</span>`;
         state.propOrder.push(...g.map((x) => x.id));
-        html += `<div class="prop"><div class="from">${from}</div>${g.map(propOp).join("")}</div>`;
+        html += `<div class="prop"><div class="from">${groupHead(g, { esc, t })}</div>${g.map(propOp).join("")}</div>`;
       }
       html += `<div class="cap">${esc(t("Sent · on GitHub"))}</div>`;
     }
@@ -1567,7 +1597,15 @@ async function showProject(id) {
     renderChanges();
     try {
       const r = await api.apply(id, picks);
-      for (const x of r.refused ?? []) state.propSaid[x.id] = x.changed ? t("It changed after you looked at it: read it again, then apply.") : x.why;
+      // Why one was not started, in the page's words.
+      for (const x of r.refused ?? [])
+        state.propSaid[x.id] = x.changed
+          ? t("It changed after you looked at it: read it again, then apply.")
+          : x.stale
+            ? t("Not sent: it was edited on GitHub after this was proposed. Ask the agent to propose it again from the text it has now (C on it).")
+            : x.waits
+              ? t("Not sent: it waits for {id}. Check that one too, or apply it first.", { id: x.waits })
+              : t("Not sent now: it is being sent already, or it no longer waits.");
       for (const x of r.started ?? []) {
         delete state.propSaid[x];
         state.propCheck.delete(x);
@@ -1583,7 +1621,9 @@ async function showProject(id) {
   function toggleProposal(pid) {
     const x = proposals().find((y) => y.id === pid);
     if (!x || !canSend(x)) return;
-    state.propCheck.set(pid, !isChecked(x));
+    // What the person sees now is what they check (or leave out).
+    setChecked(x, !isChecked(x), { check: state.propCheck, seen: state.propSeen });
+    keepSeen();
     renderChanges();
   }
   function stepProposal(d) {
@@ -1926,8 +1966,8 @@ async function showProject(id) {
   document.addEventListener("keydown", (e) => {
     if (keyAction(e) === "all" && !e.target.closest?.(".composer")) {
       e.preventDefault();
-      // With Changes open, the same keys apply the checked proposals; else they send the pending comments.
-      if (changesShown() && waitingProps().length) return void applyChecked();
+      // With Changes open and no text box taking the keys, the same keys apply the checked proposals; else they send the pending comments.
+      if (appliesOnKeys({ inField: Boolean(e.target.closest?.("input, textarea, select, [contenteditable]")), changesOpen: changesShown(), waiting: waitingProps().length })) return void applyChecked();
       return void sendAll();
     }
     if (e.target.closest?.("input, textarea, select") || e.metaKey || e.ctrlKey || e.altKey) {
@@ -2032,6 +2072,7 @@ async function showProject(id) {
   renderTop();
   renderRail();
   renderMain();
+  if (changesShown()) openChanges();
   renderSide();
   await loadComments(true);
   if (state.sel) loadDetail(state.sel);
