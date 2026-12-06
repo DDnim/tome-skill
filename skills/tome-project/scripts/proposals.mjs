@@ -22,6 +22,12 @@
 // looked for on GitHub before it is sent again); left (the person did not
 // want it); withdrawn (the agent took it back). `queued` {at, pid, rev}:
 // the person applied it and it waits its turn: nothing changes it then.
+// `sending` {at, pid}: `at` is renewed while it is sent, so no other
+// process takes one still being sent for one whose answer never came.
+// `tried` {first, at, unclear}: when it was first and last sent, and the
+// first try whose answer did not say whether it was made: only then is it
+// looked for, among what was made after that try, before it is sent again,
+// and not within RETRY_MS of the last try (that request may still land).
 // `problem` {by, code, …}: why it is not sent, for the page to say in its
 // own words (`error`, `note`: the same for the agent).
 //
@@ -44,34 +50,52 @@ export const PERSON_MAX = 30;
 const SENDABLE = ["waiting", "failed", "unsure"];
 const MAX_TITLE = 256;
 const MAX_BODY = 65536;
-/** A proposal left "sending" this long (or by a process that is gone) had no answer: unsure. */
-const STUCK_MS = 3 * 60 * 1000;
-/** What is looked for after a lost answer: made after it was first sent, give or take this (GitHub's clock and this one's). */
+/** A proposal "sending" whose `at` was not renewed this long (or by a process that is gone) had no answer: unsure. Renewed every sixth of it while it is sent. */
+const stuckMs = () => Number(process.env.TOME_PROJECT_STUCK_MS ?? 3 * 60 * 1000);
+/** One whose answer was not clear is not sent again until this long after it was last sent: gh gives a request 90 s, and one whose process ended may still land. */
+const retryMs = () => Number(process.env.TOME_PROJECT_RETRY_MS ?? 120 * 1000);
+/** What is looked for after an unclear answer: made after that try, give or take this (GitHub's clock and this one's). */
 const SKEW_MS = 30 * 1000;
+/** Looked for a page at a time, back to that try; past this many read without reaching it, it cannot be told whether it was made. */
+const LOOK_PAGE = 50;
+const LOOK_MAX = 300;
 /** How long a sent, left or withdrawn proposal stays on the page. */
 const SHOWN_MS = 3 * 24 * 3600 * 1000;
-/** The ones this process is sending now, and those it has queued to send. */
+/** The ones this process is sending now, and those it has queued to send (`<proposals file>|<id>`). */
 const ACTIVE = new Set();
 const QUEUED = new Set();
+const mark = (file, id) => `${file}|${id}`;
 let jobs = 0;
 
 // ---- the store ----
 
-const sendingNow = (p) => Boolean(p.sending) && (p.sending.pid === process.pid ? ACTIVE.has(p.id) : alive(p.sending.pid) && Date.now() - Date.parse(p.sending.at) < STUCK_MS);
+/** Being sent by a process that runs and renews it (this one's own: while it sends it). */
+const sendingNow = (p, file) => Boolean(p.sending) && (p.sending.pid === process.pid ? ACTIVE.has(mark(file, p.id)) : alive(p.sending.pid) && Date.now() - Date.parse(p.sending.at) < stuckMs());
 /** Queued by a process that still has it in its queue: only that process's end, or its death, frees it (never its age). */
-const queuedNow = (p) => Boolean(p.queued) && (p.queued.pid === process.pid ? QUEUED.has(p.id) || ACTIVE.has(p.id) : alive(p.queued.pid));
+const queuedNow = (p, file) => Boolean(p.queued) && (p.queued.pid === process.pid ? QUEUED.has(mark(file, p.id)) || ACTIVE.has(mark(file, p.id)) : alive(p.queued.pid));
+/** An unclear one: when it may be sent again (ISO), while that is still to come; else null. */
+export function retryAt(p, at = Date.now()) {
+  if (p.state !== "unsure" || !p.tried?.at) return null;
+  const t = Date.parse(p.tried.at) + retryMs();
+  return t > at ? new Date(t).toISOString() : null;
+}
 
 export class Proposals {
   constructor(id) {
     this.file = path.join(dataDir(id), "proposals.json");
   }
-  /** The proposals; one left "sending" by a process that is gone (or too long) is unsure: its answer never came. One queued by a process that is gone waits again. */
+  /** The proposals; one left "sending" by a process that is gone (or that stopped renewing it) is unsure: its answer never came. One queued by a process that is gone waits again. */
   load() {
     const v = readJson(this.file);
     const data = v && Array.isArray(v.list) ? { next: Number(v.next) || v.list.length + 1, list: v.list } : { next: 1, list: [] };
     for (const p of data.list) {
-      if (p.state === "sending" && !sendingNow(p)) Object.assign(p, { state: "unsure", sending: null, error: "No answer came from GitHub: the page's process ended, or waited too long, while it was being sent. It may or may not have been made.", problem: { by: "lost", code: "no-answer" } });
-      if (p.queued && !queuedNow(p)) p.queued = null;
+      if (p.state === "sending" && !sendingNow(p, this.file)) {
+        Object.assign(p, { state: "unsure", sending: null, error: "No answer came from GitHub: the page's process ended, or stopped, while it was being sent. It may or may not have been made.", problem: { by: "lost", code: "no-answer" } });
+        if (p.tried) p.tried.unclear ??= p.tried.at;
+      }
+      // Kept before `unclear` was: an unsure one's tries were unclear from the first.
+      if (p.state === "unsure" && p.tried && !p.tried.unclear) p.tried.unclear = p.tried.first ?? p.tried.at;
+      if (p.queued && !queuedNow(p, this.file)) p.queued = null;
       delete p.queuedAt;
     }
     return data;
@@ -263,9 +287,10 @@ async function logins(c, v, what) {
 
 export const ITEM_TEXT = `query ItemText($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { isArchived item: issueOrPullRequest(number: $number) { __typename ... on Issue { id number title body state url } ... on PullRequest { id number title body state url } } } }`;
 export const DRAFT_TEXT = `query DraftText($id: ID!) { node(id: $id) { ... on ProjectV2Item { id type content { __typename ... on DraftIssue { id title body } ... on Issue { id number url repository { nameWithOwner } } } } } }`;
-export const LOOK_ISSUES = `query LookIssues($owner: String!, $name: String!, $login: String!) { repository(owner: $owner, name: $name) { issues(first: 10, orderBy: {field: CREATED_AT, direction: DESC}, filterBy: {createdBy: $login}) { nodes { id number url title body createdAt author { login } } } } }`;
-export const LOOK_COMMENTS = `query LookComments($id: ID!) { node(id: $id) { __typename ... on Issue { comments(last: 20) { nodes { id url body createdAt author { login } } } } ... on PullRequest { comments(last: 20) { nodes { id url body createdAt author { login } } } } } }`;
-export const LOOK_DRAFTS = `query LookDrafts($id: ID!) { node(id: $id) { ... on ProjectV2 { items(last: 30) { nodes { id type content { __typename ... on DraftIssue { id title body createdAt creator { login } } } } } } } }`;
+export const LOOK_ISSUES = `query LookIssues($owner: String!, $name: String!, $login: String!, $cursor: String) { repository(owner: $owner, name: $name) { issues(first: ${LOOK_PAGE}, after: $cursor, orderBy: {field: CREATED_AT, direction: DESC}, filterBy: {createdBy: $login}) { pageInfo { hasNextPage endCursor } nodes { id number url title body createdAt author { login } } } } }`;
+const COMMENTS_PAGE = `comments(last: ${LOOK_PAGE}, before: $cursor) { pageInfo { hasPreviousPage startCursor } nodes { id url body createdAt author { login } } }`;
+export const LOOK_COMMENTS = `query LookComments($id: ID!, $cursor: String) { node(id: $id) { __typename ... on Issue { ${COMMENTS_PAGE} } ... on PullRequest { ${COMMENTS_PAGE} } } }`;
+export const LOOK_DRAFTS = `query LookDrafts($id: ID!, $cursor: String) { node(id: $id) { ... on ProjectV2 { items(last: ${LOOK_PAGE}, before: $cursor) { pageInfo { hasPreviousPage startCursor } nodes { id type createdAt content { __typename ... on DraftIssue { id title body createdAt creator { login } } } } } } } }`;
 export const COMMENT_NOW = `query CommentNow($id: ID!) { node(id: $id) { __typename ... on IssueComment { id body } } }`;
 export const DRAFT_WHOLE = `query DraftWhole($id: ID!) { node(id: $id) { ... on ProjectV2Item { id content { __typename ... on DraftIssue { id title body assignees(first: 20) { nodes { login } } } ... on Issue { id number url repository { nameWithOwner } } } ${FIELD_VALUES} } } }`;
 
@@ -276,6 +301,29 @@ const sameText = (a, b) => norm(a) === norm(b);
 function me(c) {
   if (!c.snap.viewer) throw new Fail("Invalid", "who is logged in to gh is not known yet: read the project again, then send it");
   return c.snap.viewer;
+}
+
+/**
+ * Reads back a page at a time (`read(cursor)` → {nodes, times, more, next})
+ * until it reaches what was made before `from` (less SKEW_MS), or the
+ * start: every node read. `ordered`: the pages come newest first, each
+ * node older than the one before (issues, comments), and one older node
+ * ends it; else (a Project's items, in the order they are placed) a whole
+ * page older does. Past LOOK_MAX read without reaching it: Fail with
+ * `look: "too-far"` (it cannot be told whether it was made).
+ */
+async function lookBack(read, from, { ordered = true } = {}) {
+  const since = Date.parse(from) - SKEW_MS;
+  const older = (t) => Boolean(t) && Date.parse(t) < since;
+  const out = [];
+  let cursor = null;
+  for (;;) {
+    const page = await read(cursor);
+    out.push(...page.nodes);
+    if ((ordered ? page.times.some(older) : page.times.length > 0 && page.times.every(older)) || !page.more) return out;
+    if (out.length >= LOOK_MAX) throw new Fail("Invalid", `${out.length} of the person's were made since it was sent, and it was not looked for further back`, { look: "too-far" });
+    cursor = page.next;
+  }
 }
 
 /** An issue's or a pull request's title and body as GitHub has them now: {id, kind, title, body, state, url, archived}, or null when it is gone. */
@@ -582,10 +630,28 @@ function resolved(c, store, content) {
 }
 
 const lostOrNot = (e) => e instanceof GhError && e.kind === "lost";
-/** When it was first sent: what is looked for was made after it. */
+/** When it was first sent. */
 const firstTry = (p) => p.tried?.first ?? p.tried?.at ?? null;
-/** Made when it was sent or after (`from`: when it was sent; the two clocks may differ a little). */
+/** Made when that try was sent or after (`from`: when it was sent; the two clocks may differ a little). */
 const after = (iso, from) => Date.parse(iso) >= Date.parse(from ?? 0) - SKEW_MS;
+
+/** What other changes in the log made, of the kind looked for: a comment, issue or draft one of them made is not this one's. */
+function claimedBy(entry, p) {
+  const out = new Set();
+  for (const ch of new Changes(entry.id).load().list) {
+    if (ch.proposal === p.id || !ch.made) continue;
+    if (p.do === "comment" && ch.do === "comment" && ch.made.commentId) out.add(ch.made.commentId);
+    if (p.do === "new-issue" && (ch.do === "new-issue" || ch.do === "draft-to-issue") && ch.made.id) out.add(ch.made.id);
+    if (p.do === "draft" && ch.do === "draft" && ch.made.itemId) out.add(ch.made.itemId);
+  }
+  return out;
+}
+/** The change this proposal recorded already, if any (its process ended after recording it, before it was marked sent). */
+const recordOf = (entry, id) => new Changes(entry.id).load().list.find((ch) => ch.proposal === id && !ch.undoOf) ?? null;
+/** Looks for what an unclear try of it may have made: made after that try, by the person, not another change's. */
+const lookFor = (c, entry, p, x) => SAID[p.do].look(c, p, x, { from: p.tried.unclear, claimed: claimedBy(entry, p) });
+/** Why a look did not tell: {by: "lost", code: "too-far" | "look-failed"}. */
+const lookProblem = (e) => ({ by: "lost", code: e?.look === "too-far" ? "too-far" : "look-failed" });
 const projectId = (c) => {
   if (!c.snap.project?.id) throw new Fail("Invalid", "this project is no longer a GitHub Project");
   return c.snap.project.id;
@@ -611,11 +677,16 @@ const SAID = {
       const n = d.addComment?.commentEdge?.node;
       return { commentId: n?.id ?? null, url: n?.url ?? null, subject: x.item, body: x.body };
     },
-    async look(c, p, x) {
+    async look(c, p, x, { from, claimed }) {
       if (!x.subject) await SAID.comment.check(c, p, x);
       const login = me(c);
-      const d = await graphql(LOOK_COMMENTS, { id: x.subject });
-      const hit = (d.node?.comments?.nodes ?? []).filter((n) => n.author?.login === login && sameText(n.body, x.body) && after(n.createdAt, firstTry(p))).at(-1);
+      const nodes = await lookBack(async (cursor) => {
+        const d = await graphql(LOOK_COMMENTS, { id: x.subject, cursor });
+        const got = d.node?.comments;
+        const nodes = (got?.nodes ?? []).slice().reverse();
+        return { nodes, times: nodes.map((n) => n.createdAt), more: got?.pageInfo?.hasPreviousPage === true, next: got?.pageInfo?.startCursor ?? null };
+      }, from);
+      const hit = nodes.filter((n) => n.author?.login === login && sameText(n.body, x.body) && after(n.createdAt, from) && !claimed.has(n.id)).at(-1);
       return hit ? { commentId: hit.id, url: hit.url, subject: x.item, body: x.body } : null;
     },
     what: (c, p) => `comment on ${refWord(c.snap, p.content.item)}`,
@@ -689,11 +760,16 @@ const SAID = {
       }
       if (missed.length) made.partial = missed.join("; ");
     },
-    async look(c, p, x) {
+    async look(c, p, x, { from, claimed }) {
       const [owner, name] = x.repo.split("/");
       const login = me(c);
-      const d = await graphql(LOOK_ISSUES, { owner, name, login });
-      const hit = (d.repository?.issues?.nodes ?? []).find((n) => n.author?.login === login && sameText(n.title, x.title) && sameText(n.body, x.body) && after(n.createdAt, firstTry(p)));
+      const nodes = await lookBack(async (cursor) => {
+        const d = await graphql(LOOK_ISSUES, { owner, name, login, cursor });
+        const got = d.repository?.issues;
+        const nodes = got?.nodes ?? [];
+        return { nodes, times: nodes.map((n) => n.createdAt), more: got?.pageInfo?.hasNextPage === true, next: got?.pageInfo?.endCursor ?? null };
+      }, from);
+      const hit = nodes.filter((n) => n.author?.login === login && sameText(n.title, x.title) && sameText(n.body, x.body) && after(n.createdAt, from) && !claimed.has(n.id)).at(-1);
       if (!hit) return null;
       const made = { id: hit.id, number: hit.number, url: hit.url, key: keyOf(x.repo, hit.number), repo: x.repo, title: x.title, body: x.body };
       await SAID["new-issue"].follow(c, p, x, made);
@@ -741,11 +817,20 @@ const SAID = {
       const it = d.addProjectV2DraftIssue?.projectItem;
       return { itemId: it?.id ?? null, draftId: it?.content?.id ?? null, key: `draft:${it?.id}`, title: x.title, body: x.body, assignees: x.assignees ?? [] };
     },
-    async look(c, p, x) {
+    async look(c, p, x, { from, claimed }) {
       const login = me(c);
-      const d = await graphql(LOOK_DRAFTS, { id: projectId(c) });
-      // Only a draft the person made, after it was first sent: one made by another, or with no maker or time, is not it.
-      const hit = (d.node?.items?.nodes ?? []).filter((n) => n.content?.__typename === "DraftIssue" && n.content.creator?.login === login && n.content.createdAt && after(n.content.createdAt, firstTry(p)) && sameText(n.content.title, x.title) && sameText(n.content.body, x.body)).at(-1);
+      const nodes = await lookBack(
+        async (cursor) => {
+          const d = await graphql(LOOK_DRAFTS, { id: projectId(c), cursor });
+          const got = d.node?.items;
+          const nodes = (got?.nodes ?? []).slice().reverse();
+          return { nodes, times: nodes.map((n) => n.createdAt ?? n.content?.createdAt ?? null), more: got?.pageInfo?.hasPreviousPage === true, next: got?.pageInfo?.startCursor ?? null };
+        },
+        from,
+        { ordered: false },
+      );
+      // Only a draft the person made, after that try, that no other change made: one made by another, or with no maker or time, is not it.
+      const hit = nodes.filter((n) => n.content?.__typename === "DraftIssue" && n.content.creator?.login === login && n.content.createdAt && after(n.content.createdAt, from) && !claimed.has(n.id) && sameText(n.content.title, x.title) && sameText(n.content.body, x.body)).at(-1);
       return hit ? { itemId: hit.id, draftId: hit.content.id, key: `draft:${hit.id}`, title: x.title, body: x.body, assignees: x.assignees ?? [] } : null;
     },
   },
@@ -800,13 +885,15 @@ function recordSaid(entry, c, p, made, by) {
 }
 
 const CHANGED = "it changed after you looked at it: read it again, then send it";
+const TOO_SOON = "GitHub may still be answering its last try: it is looked for, and sent if it is not there, once that time has passed";
 
 /**
  * Starts sending what the person checked on the page: `picks` [{id, rev}],
  * the revs they saw. Refused at once (and not sent): one whose content is
  * not what that rev was worked out from (`changed`), one that is not
- * waiting, failed or unsure, a stale edit, one already being sent, one that
- * waits for another that is neither sent nor checked. The rest are queued,
+ * waiting, failed or unsure, a stale edit, one already being sent, an
+ * unclear one within RETRY_MS of its last try (`wait`: the seconds left),
+ * one that waits for another that is neither sent nor checked. The rest are queued,
  * each with the rev the person accepted, in the order they go (what another
  * waits for first); `run()` sends them after any batch this process is
  * sending already, one at a time, a second apart. Nothing changes a queued
@@ -822,10 +909,11 @@ export function startSend(entry, picks, { by = "page" } = {}) {
       const id = typeof pick?.id === "string" ? pick.id : "";
       const p = v.list.find((x) => x.id === id);
       if (!p) refused.push({ id, why: "there is no such proposal" });
-      else if (p.queued || QUEUED.has(id) || p.state === "sending") refused.push({ id, why: "it is being sent already" });
+      else if (p.queued || QUEUED.has(mark(store.file, id)) || p.state === "sending") refused.push({ id, why: "it is being sent already" });
       else if (!SENDABLE.includes(p.state)) refused.push({ id, why: `it is ${p.state}` });
       else if (p.stale) refused.push({ id, why: "it was edited on GitHub after it was proposed: ask the agent to propose it again from the text it has now", stale: true });
       else if (typeof pick.rev !== "string" || pick.rev !== revOf(p)) refused.push({ id, why: CHANGED, changed: true });
+      else if (retryAt(p)) refused.push({ id, why: TOO_SOON, wait: Math.ceil((Date.parse(retryAt(p)) - Date.now()) / 1000) });
       else if (!chosen.includes(p)) chosen.push(p);
     }
     for (let again = true; again; ) {
@@ -853,7 +941,7 @@ export function startSend(entry, picks, { by = "page" } = {}) {
     const at = now();
     for (const p of order) {
       p.queued = { at, pid: process.pid, rev: revOf(p) };
-      QUEUED.add(p.id);
+      QUEUED.add(mark(store.file, p.id));
     }
     const queue = order.map((p) => ({ id: p.id, rev: p.queued.rev }));
     return { started: queue.map((q) => q.id), refused, run: () => sendQueued(entry, store, queue, { by }) };
@@ -887,7 +975,7 @@ async function sendBatch(entry, store, queue, { by }) {
     jobs -= 1;
     if (!jobs) pace.gap = 0;
     const ids = queue.map((q) => q.id);
-    for (const id of ids) QUEUED.delete(id);
+    for (const id of ids) QUEUED.delete(mark(store.file, id));
     store.change((v) => {
       const stuck = v.list.filter((p) => ids.includes(p.id) && p.queued?.pid === process.pid);
       for (const p of stuck) p.queued = null;
@@ -903,10 +991,13 @@ const held = (e) => ({ by: "check", code: e.hold ?? "other" });
 
 /**
  * One proposal, with the rev the person accepted: its content is still what
- * that rev was worked out from, what it waits for was made, it was looked
- * for on GitHub when it was sent before (failed or unsure: never sent
- * twice), read again; then marked sending (on disk, in the same step that
- * checks its rev once more), and sent: sent, failed or unsure.
+ * that rev was worked out from; a change it recorded already is it (its
+ * process ended before it was marked sent); not within RETRY_MS of an
+ * unclear try; what it waits for was made; when an earlier try's answer was
+ * not clear, it is looked for on GitHub first (never sent twice; one GitHub
+ * clearly turned down is sent again without looking); read again; then
+ * marked sending (on disk, in the same step that checks its rev once more,
+ * and renewed while it is sent), and sent: sent, failed or unsure.
  */
 async function sendOne(c, entry, store, { id, rev }, { by }) {
   let p = store.get(id);
@@ -918,6 +1009,15 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
   if (revOf(p) !== rev) {
     set({ note: `not sent: ${CHANGED}`, problem: { by: "changed", code: "changed" } });
     return { skipped: "changed" };
+  }
+  const own = recordOf(entry, id);
+  if (own) {
+    set({ state: "sent", sending: null, error: null, note: null, problem: null, sent: { at: now(), change: own.id, ...(own.made ? { made: own.made } : {}), found: true } });
+    return { change: own.id };
+  }
+  if (retryAt(p)) {
+    set({ note: `not sent: ${TOO_SOON}`, problem: { by: "lost", code: "too-soon" } });
+    return { skipped: "too-soon" };
   }
   for (const n of p.needs ?? []) {
     const d = store.find(n);
@@ -939,14 +1039,14 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
     set({ state: "sent", sending: null, error: null, note: null, problem: null, sent: { at: now(), change: change.id, made, ...extra } });
     return { change: change.id };
   };
-  // Sent before (GitHub said no, or no clear answer came): it may be there all the same. Looked for first, never sent twice.
-  if (said && p.tried && (p.state === "unsure" || p.state === "failed")) {
+  // An earlier try's answer did not say whether it was made: it may be there. Looked for first, never sent twice.
+  if (said && p.tried?.unclear) {
     try {
-      const found = await said.look(c, p, x);
+      const found = await lookFor(c, entry, p, x);
       if (found) return sent(found, { found: true });
     } catch (e) {
       if (!(e instanceof GhError || e instanceof Fail)) throw e;
-      set({ note: `not sent again: GitHub could not be read to look for the first one (${e.message})`, problem: { by: "lost", code: "look-failed" } });
+      set({ note: e.look ? `not sent again: ${e.message}: look on GitHub; if it is not there, propose it again` : `not sent again: GitHub could not be read to look for the first one (${e.message})`, problem: lookProblem(e) });
       return { unsure: true };
     }
   }
@@ -964,7 +1064,7 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
   const go = store.change((v) => {
     const y = v.list.find((z) => z.id === id);
     if (!y || !SENDABLE.includes(y.state) || revOf(y) !== rev) return false;
-    Object.assign(y, { queued: null, state: "sending", sending: { at: now(), pid: process.pid }, tried: { first: firstTry(y) ?? now(), at: now() }, error: null, note: null, problem: null, stale: false });
+    Object.assign(y, { queued: null, state: "sending", sending: { at: now(), pid: process.pid }, tried: { ...y.tried, first: firstTry(y) ?? now(), at: now() }, error: null, note: null, problem: null, stale: false });
     return y;
   });
   if (!go) {
@@ -972,7 +1072,22 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
     return { skipped: "changed" };
   }
   p = go;
-  ACTIVE.add(id);
+  ACTIVE.add(mark(store.file, id));
+  // Renewed while it is sent (a new issue with its Project, fields and blockers may take minutes): no other process takes it for one whose answer never came.
+  const beat = setInterval(() => {
+    try {
+      store.change((v) => {
+        const y = v.list.find((z) => z.id === id);
+        if (y?.state !== "sending" || y.sending?.pid !== process.pid) return false;
+        y.sending.at = now();
+      });
+    } catch {
+      // Busy this moment: the next beat renews it.
+    }
+  }, Math.max(50, stuckMs() / 6));
+  beat.unref();
+  /** The answer did not say whether it was made: unsure, from this try on. */
+  const unclear = (fields) => set({ state: "unsure", sending: null, tried: { ...p.tried, unclear: p.tried?.unclear ?? p.tried?.at }, ...fields });
   try {
     if (!said) {
       const item = c.snap.items[x.item] ?? findItem(c.snap, x.item);
@@ -988,16 +1103,20 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
     return sent(await said.send(c, p, x));
   } catch (e) {
     if (lostOrNot(e)) {
-      set({ state: "unsure", sending: null, error: e.message, problem: { by: "lost", code: "no-answer" } });
-      if (said) {
-        try {
-          const found = await said.look(c, p, x);
-          if (found) return sent(found, { found: true });
-        } catch (err) {
-          if (!(err instanceof GhError || err instanceof Fail)) throw err;
-        }
+      unclear({ error: e.message, problem: { by: "lost", code: "no-answer" } });
+      if (!said) {
+        set({ note: "GitHub does not have it so: it may be sent again (sending it again changes nothing more when it is so).", problem: { by: "lost", code: "no-answer" } });
+        return { unsure: true };
       }
-      set({ note: said ? "Not found on GitHub when looked for: look there, then send it again (it is looked for again first)." : "GitHub does not have it so: it may be sent again (sending it again changes nothing more when it is so)." });
+      try {
+        const found = await lookFor(c, entry, p, x);
+        if (found) return sent(found, { found: true });
+      } catch (err) {
+        if (!(err instanceof GhError || err instanceof Fail)) throw err;
+        set({ note: err.look ? `not looked for far enough: ${err.message}` : `it could not be looked for on GitHub (${err.message})`, problem: lookProblem(err) });
+        return { unsure: true };
+      }
+      set({ note: "Not found on GitHub when looked for, so far: it is looked for again before it is sent again.", problem: { by: "lost", code: "not-found" } });
       return { unsure: true };
     }
     if (e instanceof GhError) {
@@ -1009,10 +1128,11 @@ async function sendOne(c, entry, store, { id, rev }, { by }) {
       set({ state: "failed", sending: null, error: e.message, problem: held(e) });
       return { failed: e.message };
     }
-    set({ state: "unsure", sending: null, error: String(e?.message ?? e), problem: { by: "lost", code: "no-answer" } });
+    unclear({ error: String(e?.message ?? e), problem: { by: "lost", code: "no-answer" } });
     throw e;
   } finally {
-    ACTIVE.delete(id);
+    clearInterval(beat);
+    ACTIVE.delete(mark(store.file, id));
   }
 }
 
@@ -1102,14 +1222,14 @@ export async function undoSaid(entry, snap, change, { by = "agent" } = {}) {
       throw e;
     });
     if (!d.node) return no(`the comment on ${refWord(snap, m.subject)} is gone already`);
-    if (d.node.body !== m.body) return no(`the comment on ${refWord(snap, m.subject)} was edited since: left as it is`);
+    if (!sameText(d.node.body, m.body)) return no(`the comment on ${refWord(snap, m.subject)} was edited since: left as it is`);
     await ghChange("mutation DeleteComment($input: DeleteIssueCommentInput!) { deleteIssueComment(input: $input) { clientMutationId } }", { input: { id: m.commentId } });
     words = "the comment deleted";
   } else if (change.do === "new-issue") {
     const cur = await readText(m.key);
     if (!cur) return no(`${refWord(snap, m.key)} is not on GitHub any more`);
     if (cur.state !== "OPEN") return no(`${refWord(snap, m.key)} is closed already: left as it is`);
-    if (cur.title !== m.title || cur.body !== m.body) return no(`${refWord(snap, m.key)} was edited since: left as it is`);
+    if (!sameText(cur.title, m.title) || !sameText(cur.body, m.body)) return no(`${refWord(snap, m.key)} was edited since: left as it is`);
     await mutate("closeIssue", { issueId: m.id, stateReason: "NOT_PLANNED" });
     words = `${refWord(snap, m.key)} closed as not planned`;
     also = ["An issue cannot be taken away once it is made: it is closed as not planned, and stays on GitHub."];
@@ -1117,7 +1237,7 @@ export async function undoSaid(entry, snap, change, { by = "agent" } = {}) {
   } else if (change.do === "edit" || change.do === "draft-edit") {
     const cur = change.do === "edit" ? await readText(change.item) : await readDraft(change.item.slice("draft:".length));
     if (!cur || cur.issue) return no(`${change.do === "edit" ? refWord(snap, change.item) : "the draft"} is not there any more`);
-    if (Object.entries(m.after).some(([k, v]) => cur[k] !== v)) return no(`${change.do === "edit" ? refWord(snap, change.item) : "the draft"} was edited since: left as it is`);
+    if (Object.entries(m.after).some(([k, v]) => !sameText(cur[k], v))) return no(`${change.do === "edit" ? refWord(snap, change.item) : "the draft"} was edited since: left as it is`);
     if (change.do === "edit" && m.kind === "pr") await ghChange("mutation UpdatePullRequestText($input: UpdatePullRequestInput!) { updatePullRequest(input: $input) { pullRequest { id } } }", { input: { pullRequestId: m.id, ...m.before } });
     else if (change.do === "edit") await ghChange("mutation UpdateIssueText($input: UpdateIssueInput!) { updateIssue(input: $input) { issue { id } } }", { input: { id: m.id, ...m.before } });
     else await ghChange("mutation UpdateDraft($input: UpdateProjectV2DraftIssueInput!) { updateProjectV2DraftIssue(input: $input) { draftIssue { id } } }", { input: { draftIssueId: m.draftId, ...m.before } });
@@ -1171,6 +1291,7 @@ const shown = (p) => ({
   public: p.public === true,
   mentions: p.mentions ?? [],
   rev: revOf(p),
+  ...(retryAt(p) ? { retryAt: retryAt(p) } : {}),
   ...(p.reason ? { reason: p.reason } : {}),
   ...(p.revised ? { revised: p.revised } : {}),
   ...(p.error ? { error: p.error } : {}),

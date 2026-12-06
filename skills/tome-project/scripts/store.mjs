@@ -7,6 +7,7 @@
 //   data/<id>/proposals.json   what an agent proposed, waiting for the person to send it from the page
 //   data/<id>/sync.lock        while a sync of it runs
 //   data/<id>/*.json.lock      for a moment, while one process reads, changes and writes that file
+//   data/<id>/*.json.lock.take for a moment, while one process takes over a lock left behind
 //   comments/<id>/comments.json  the person's comments and the agent's replies
 //   servers/                   the page's process (the shared page server)
 //
@@ -219,39 +220,91 @@ export function lock(id) {
   return null;
 }
 
-/** A file's lock older than this was left by a process that stopped in the middle: it is taken over. */
-const FILE_LOCK_STALE_MS = 10 * 1000;
+/** A lock older than this was left by a process that stopped: `fn` is synchronous and holds it for milliseconds. */
+const FILE_LOCK_STALE_MS = 2 * 1000;
 /** How long a process waits for a file's lock before it gives up. */
 const FILE_LOCK_WAIT_MS = 10 * 1000;
 const held = new Set();
 const nap = new Int32Array(new SharedArrayBuffer(4));
 
 /**
+ * Takes over a lock left behind, one process at a time: the one that makes
+ * `<lock>.take` (O_EXCL) reads the lock again there and removes it only when
+ * it is the very lock judged left (`seen`, its text): never one another
+ * process made in between. True when it is gone and may be made again.
+ * A `.take` whose process is gone, or older than a second, was left: it goes.
+ */
+export function takeOver(lockFile, seen) {
+  const guard = `${lockFile}.take`;
+  const mine = JSON.stringify({ pid: process.pid, at: now(), n: crypto.randomBytes(6).toString("hex") });
+  try {
+    fs.writeFileSync(guard, mine, { flag: "wx", mode: 0o600 });
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+    const by = readJson(guard);
+    const age = Date.now() - (fs.statSync(guard, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+    if (by ? !alive(by.pid) || age > 1000 : age > 1000) fs.rmSync(guard, { force: true });
+    return false;
+  }
+  try {
+    let still;
+    try {
+      still = fs.readFileSync(lockFile, "utf8");
+    } catch (e) {
+      if (e.code === "ENOENT") return true;
+      throw e;
+    }
+    if (still !== seen) return false;
+    fs.rmSync(lockFile, { force: true });
+    return true;
+  } finally {
+    let ours = null;
+    try {
+      ours = fs.readFileSync(guard, "utf8");
+    } catch {
+      // Removed as left behind: nothing of this process's is there.
+    }
+    if (ours === mine) fs.rmSync(guard, { force: true });
+  }
+}
+
+/**
  * Reads, changes and writes a file that more than one process writes (the
  * page's and the agent's `apply`): runs `fn` while holding `<file>.lock`,
  * made with O_EXCL, so no process writes back a copy it read before another
  * wrote. `fn` must not wait (no await): it reads the file again inside.
- * A lock left by a process that is gone, or older than 10 s, is taken over.
+ * A lock left by a process that is gone, or older than 2 s, is taken over
+ * (takeOver, one process at a time): a process waits at most about that
+ * long for one left behind.
  */
 export function withLock(file, fn) {
   if (held.has(file)) return fn();
   const lockFile = `${file}.lock`;
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const until = Date.now() + FILE_LOCK_WAIT_MS;
+  const mark = JSON.stringify({ pid: process.pid, at: now(), n: crypto.randomBytes(6).toString("hex") });
   for (;;) {
     try {
-      fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: now() }), { flag: "wx", mode: 0o600 });
+      fs.writeFileSync(lockFile, mark, { flag: "wx", mode: 0o600 });
       break;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
-      const by = readJson(lockFile);
+      let seen = null;
+      try {
+        seen = fs.readFileSync(lockFile, "utf8");
+      } catch {
+        continue;
+      }
+      let by = null;
+      try {
+        by = JSON.parse(seen);
+      } catch {
+        by = null;
+      }
       const age = Date.now() - (fs.statSync(lockFile, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
       // Being written this moment (no JSON yet) is not left behind.
       const left = by ? !alive(by.pid) || age > FILE_LOCK_STALE_MS : age > 1000;
-      if (left) {
-        fs.rmSync(lockFile, { force: true });
-        continue;
-      }
+      if (left && takeOver(lockFile, seen)) continue;
       if (Date.now() > until) throw new Fail("Busy", `${path.basename(file)} is being written by process ${by?.pid ?? "?"}: try again`);
       Atomics.wait(nap, 0, 0, 5);
     }
@@ -261,7 +314,13 @@ export function withLock(file, fn) {
     return fn();
   } finally {
     held.delete(file);
-    if (readJson(lockFile)?.pid === process.pid) fs.rmSync(lockFile, { force: true });
+    let still = null;
+    try {
+      still = fs.readFileSync(lockFile, "utf8");
+    } catch {
+      // Taken over already.
+    }
+    if (still === mark) fs.rmSync(lockFile, { force: true });
   }
 }
 

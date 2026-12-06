@@ -279,12 +279,16 @@ exactly as shown, after reading the item again (an edit is not sent when the tex
   and that nothing is on GitHub until they apply it. Do not paste the bodies again: the page shows them whole.
 - What the person sent is in `changes` (`by: "page"`, its `proposal`). Undo takes back what GitHub lets: a
   comment is deleted, an edited title or body set back (GitHub keeps the edit history), a new issue closed as
-  not planned (it stays), a draft deleted; a draft made an issue has no undo. Each only while it is still as
-  sent.
+  not planned (it stays), a draft deleted (not one whose fields or assignees someone set since); a draft made
+  an issue has no undo. Each only while it is still as sent, and once: an Undo already under way (the page's
+  or yours) refuses another.
 - An answer GitHub never gave, or an error that does not say whether it was made: the proposal is `unsure`,
-  never sent again by itself. Apply looks for it on GitHub first (the person's own newest issues, comments
-  and drafts, made after it was first sent) and sends it only when it is not there; so too for one GitHub
-  turned down after it was sent.
+  never sent again by itself, and not within 2 minutes of that try (the request may still land). Then Apply
+  looks for it on GitHub first: back through the person's own issues, the item's comments or the Project's
+  drafts made since that try, never one another change made, and sends it only when it is not there. When
+  more than 300 were made there since, it is not sent: the page asks the person to look on GitHub and, if it
+  is not there, to have you propose it again (a new proposal). One GitHub clearly turned down (no access,
+  invalid) is sent again without looking.
 - Refused, with why: a review, a Project's status update (said in the person's name, not proposed here);
   merging, deleting a branch, moving or deleting an issue, locking: anything that cannot be taken back. Tell
   the person what you would do; they do it on GitHub.

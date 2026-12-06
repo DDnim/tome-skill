@@ -21,7 +21,7 @@
 import path from "node:path";
 import { change as ghChange, graphql, GhError } from "./gh.mjs";
 import { propose, PERSON, PERSON_MAX, Proposals, refsIn, undoSaid } from "./proposals.mjs";
-import { atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, saveSnapshot, shortRef, withLock } from "./store.mjs";
+import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, saveSnapshot, shortRef, withLock } from "./store.mjs";
 import { VALUE_TYPES } from "./sync.mjs";
 
 export const CHAT_MAX = 5;
@@ -764,11 +764,46 @@ export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) 
  * step a Project's workflow was seen taking after it (`also`). When it has
  * changed since: {refused: why}, and nothing is sent.
  */
+/** The changes this process is putting back now (`<log file>|<id>`). */
+const UNDOING = new Set();
+/** Being put back by a process that still runs it (this one's own: only while it does). */
+const undoingNow = (change, file) => Boolean(change.undoing) && (change.undoing.pid === process.pid ? UNDOING.has(`${file}|${change.id}`) : alive(change.undoing.pid));
+
+/**
+ * Puts a change back (the page's Undo, the agent's `undo`). It is claimed
+ * first, in one step under the log's lock (`undoing`): of two Undos of the
+ * same change at once, from any processes, only the one that claimed it
+ * does it; the other is refused.
+ */
 export async function undo(entry, snap, id, { by = "agent" } = {}) {
   const log = new Changes(entry.id);
-  const change = log.get(id);
-  if (change.undoOf) return { refused: `${id} is itself the undo of ${change.undoOf}: an undo is not undone (send the change again instead)`, change: id };
-  if (change.undone) return { refused: `${id} was put back already (${change.undone.by})`, change: id };
+  const mark = `${log.file}|${id}`;
+  const claim = log.change((v) => {
+    const change = v.list.find((x) => x.id === id);
+    if (!change) throw new Fail("NotFound", `no change ${id}`);
+    if (change.undoOf) return { refused: `${id} is itself the undo of ${change.undoOf}: an undo is not undone (send the change again instead)` };
+    if (change.undone) return { refused: `${id} was put back already (${change.undone.by})` };
+    if (undoingNow(change, log.file)) return { refused: `${id} is being put back already` };
+    change.undoing = { at: now(), pid: process.pid };
+    UNDOING.add(mark);
+    return { change: JSON.parse(JSON.stringify(change)) };
+  });
+  if (claim.refused) return { refused: claim.refused, change: id };
+  try {
+    return await undoClaimed(entry, snap, claim.change, { by });
+  } finally {
+    UNDOING.delete(mark);
+    log.change((v) => {
+      const change = v.list.find((x) => x.id === id);
+      if (change?.undoing?.pid !== process.pid) return false;
+      delete change.undoing;
+    });
+  }
+}
+
+async function undoClaimed(entry, snap, change, { by }) {
+  const log = new Changes(entry.id);
+  const id = change.id;
   if (PERSON.includes(change.do)) return undoSaid(entry, snap, change, { by });
   const K = KINDS[change.do];
   const item = snap.items[change.item] ?? (change.item.startsWith("draft:") ? { key: change.item, kind: "draft", title: change.title } : { key: change.item, kind: "issue", repo: change.item.split("#")[0], number: Number(change.item.split("#")[1]), title: change.title });
