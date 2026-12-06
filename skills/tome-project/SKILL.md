@@ -17,10 +17,12 @@ description: >-
 
 GitHub is the truth. This skill reads it with `gh`, logged in as the person, and keeps a copy on this computer
 (the snapshot) so the page and the commands answer at once. Its script starts a small page that shows the
-project and takes the person's comments. It changes GitHub only through `apply`, in two tiers: what can be put
-back, on what the person pointed at, goes at once; what is said in the person's name (a comment, a new issue,
-an edited title or body, a Project's draft), and changes nobody pointed at, wait on the page as proposals until
-the person checks them and presses Apply. What cannot be taken back (merging, deleting, moving) is refused.
+project and takes the person's comments. You change GitHub only through `apply`, in three tiers: what can be
+put back, on what the person pointed at, goes at once; what is said in the person's name (a comment, a new
+issue, an edited title or body, a Project's draft), and changes nobody pointed at, wait on the page as
+proposals until the person checks them and presses Apply; what cannot be taken back (a merge, a branch or an
+issue deleted, an issue moved, a review) waits too, and only its own button on the page, on this computer,
+sends it. The person also marks items with keys on the page and sends their marks themselves, without you.
 
 Tell the person what they see on the page and what you changed, never the mechanism.
 
@@ -190,7 +192,7 @@ Worked out from the snapshot alone; no model is asked.
 Report the findings grouped, the worst first (failing, conflicts, due), with the items. Propose; do not change.
 When the person asks to move the cards `column-behind` names, send its `moves` as `field` ops of `apply`.
 
-## Changing GitHub: apply, in two tiers
+## Changing GitHub: apply, in three tiers
 
 `apply` is the only way this skill changes GitHub. A batch:
 
@@ -289,9 +291,51 @@ exactly as shown, after reading the item again (an edit is not sent when the tex
   more than 300 were made there since, it is not sent: the page asks the person to look on GitHub and, if it
   is not there, to have you propose it again (a new proposal). One GitHub clearly turned down (no access,
   invalid) is sent again without looking.
-- Refused, with why: a review, a Project's status update (said in the person's name, not proposed here);
-  merging, deleting a branch, moving or deleting an issue, locking: anything that cannot be taken back. Tell
-  the person what you would do; they do it on GitHub.
+- Refused, with why: a Project's status update (said in the person's name, not proposed here) and locking.
+  Tell the person what you would do; they do it on GitHub.
+
+### What cannot be taken back: its own button
+
+```json
+{
+  "for": "chat",
+  "ops": [
+    {"do": "merge", "item": "#67", "method": "squash"},
+    {"do": "delete-branch", "item": "#63"},
+    {"do": "transfer", "item": "#44", "to": "web", "createLabels": false},
+    {"do": "delete-issue", "item": "#49"},
+    {"do": "review", "item": "#72", "event": "request-changes", "body": "…"}
+  ]
+}
+```
+
+- Always proposed, whatever `for` says, and answered in `waiting` with `why`: only the person sends them.
+  `merge`: `method` merge, squash or rebase (one the repo allows; none: its default). `delete-branch`: the
+  branch of a merged or closed pull request, in its own repo. `transfer`: to a repo of the same owner; the
+  labels it lacks are lost there unless `createLabels` (the person can choose it on the button too).
+  `delete-issue`. `review`: `event` comment, approve or request-changes, and a `body` (a comment needs one);
+  one's own pull request takes only a comment. Refused at once: a pull request not open to merge, an open
+  one's branch, another owner's repo, approving one's own.
+- In Changes they stand apart, with no checkbox: Apply never sends one, and no command does. Its button
+  ("Merge #67…") reads the facts from GitHub then: the base, the head commit, checks, review, conflicts,
+  whether the branch is deleted after; the labels lost; an issue's comments and sub-issues. A second button
+  that says what it does ("Merge #67 into main (squash)") sends it after reading it again: a merge only of the
+  head commit shown. Failing checks or no approval do not stop it (GitHub's branch rules do); they show red. A
+  page shared over Tailscale cannot press either. "Merge…" on an open pull request is the person's own.
+- Sent, it is in `changes` with no undo. No clear answer from GitHub: `unsure`, never sent again by itself;
+  pressed again, it is looked for on GitHub first (merged, branch gone, issue moved or gone, their review
+  there) and never sent twice.
+- Say in a line what waits and that its button is the person's to press. Never say it is done before it is.
+
+### The person's marks
+
+On the page the person marks the checked items (else the chosen one) with keys: L labels, M a milestone, A
+assignees, E close or reopen; in a GitHub Project S the Status and ⇧S another single-select or iteration
+field. A mark is dashed on its row and in Comments' "Not sent yet" until they press Send all (or Send this
+one); then the page's process sends it as `apply` sends a change at once (read again, `unchanged`, old value,
+Changes, Undo), `by: "page"` with its `mark`. Review's Move these moves the cards behind the facts the same
+way. Their words on the same item still go to you. `comments` lists their marks (`marks: true`, `pending`):
+their draft, not yours to send, apply or act on.
 
 Before a batch of more than a few changes, say in one line what you will change and on which items. After
 it, say what changed (`what` of each `done`), what waits for them in Changes, and what was refused and why.
@@ -348,10 +392,12 @@ folded; By picks the person or a single-select field and Sum the number field, b
 this browser. The filter on the left counts in People too, and the server works it out, as `people` does. Right: Comments, Review (a finding lights its items up; comment on them) or
 Changes: on top what you proposed, by the comment it answers, each checked (Space checks or leaves it out, ×
 leaves it out for good, J / K move through them, C comments on one, ⇧⌘↵ or Apply sends the checked ones), then
-what was sent, with Undo. A proposal is also a dashed tag on its row, card and item, and a dashed new row in
-the Tree under its parent. Keys: J / K next and previous (on the Board, in the column; H / L the
-next column), X check, C comment, O open on GitHub, R read again, / filter, Esc back. In English, Chinese and
-Japanese, by the browser's language.
+what cannot be taken back, each with its own button, then what was sent, with Undo. A proposal is also a
+dashed tag on its row, card and item, and a dashed new row in the Tree under its parent; the person's marks
+are dashed tags of their own color, and wait in Comments' "Not sent yet" with what they wrote on that item.
+Keys: J / K next and previous (on the Board, in the column; ← / → the next column), X check, C comment, L / M
+/ A / E mark (S and ⇧S in a Project: a picker; type to filter, ↑ ↓, ↵, Esc), O open on GitHub, R read again,
+/ filter, Esc back. In English, Chinese and Japanese, by the browser's language.
 
 ## A GitHub Project and gh's scopes
 
@@ -363,16 +409,16 @@ asks GitHub about a Project.
 
 ## What is not here
 
-- Anything said in the person's name without their Apply; reviews; merging, and changes that cannot be
-  undone: the person does those on GitHub. A proposal's words are not edited on the page: they comment on it.
-- Moving cards on the page (drag, or a button that moves the cards behind the facts: you move them with
-  `apply` when asked), saving views, a Project's status updates and its roadmap: later.
+- Anything said in the person's name without their Apply, and what cannot be taken back without its own
+  button on this computer. A proposal's words are not edited on the page: they comment on it.
+- A review's comments on lines of code, auto-merge, merge queues and updating a branch: on GitHub.
+- Dragging cards on the Board, saving views, a Project's status updates and its roadmap: later.
 - Notifications, Discussions, GitHub Actions' settings, and repos gh's login cannot see.
 - It listens on this computer only, and on the tailnet while shared (`share`).
 
 ## Files this skill touches
 
 It never writes in a repo and never stores a token. Its own notes are in `~/.tome-project/`
-(`$TOME_PROJECT_HOME` moves it): the opened projects, each one's snapshot, change log and proposals, the
-comments, the running page. Leave those files: the commands change them. GitHub is read through `gh` (`$TOME_PROJECT_GH`
+(`$TOME_PROJECT_HOME` moves it): the opened projects, each one's snapshot, change log, proposals and the person's
+marks, the comments, the running page. Leave those files: the commands change them. GitHub is read through `gh` (`$TOME_PROJECT_GH`
 names another).
