@@ -26,7 +26,12 @@
 // `world.refuse` turns one down, `world.lose` loses its answer (see
 // mutations()); `world.failQueries` [op]: those queries answer with an error
 // that says nothing (GitHub could not be read). A repo's `private`, a
-// Project's `public`: who may read it. The lookups (LookIssues,
+// Project's `public`: who may read it. What cannot be taken back: a repo's
+// `mergeMethods` ({merge, squash, rebase}, all allowed unless false),
+// `defaultMergeMethod` (MERGE), `deleteBranchOnMerge`, `permission` (ADMIN);
+// a pull request's `headOid`, `branchGone`, `crossRepo`, `viewerCanDelete…`;
+// an issue's `canDelete` (true unless false). An issue moved keeps its id
+// (`world.moved`); one deleted is gone. The lookups (LookIssues,
 // LookComments, LookDrafts) come a page at a time, the page's size as the
 // query asks, with offsets for cursors.
 
@@ -61,6 +66,12 @@ const ID = {
   repo: (repo) => `R_${repo}`,
 };
 function byId(id) {
+  // An issue moved to another repo keeps its id.
+  const moved = world.moved?.[id];
+  if (moved) {
+    const item = world.repos[moved.repo]?.issues.find((x) => x.number === moved.number);
+    return item ? { kind: "issue", repo: moved.repo, item } : null;
+  }
   const m = /^(I|PR)_(.+)#(\d+)$/.exec(id ?? "");
   if (!m) return null;
   const r = world.repos[m[2]];
@@ -118,7 +129,7 @@ function issueNode(repo, i) {
   const type = i.type ? (r.issueTypes ?? []).find((t) => t.name === i.type) : null;
   return {
     __typename: "Issue",
-    id: ID.issue(repo, i.number),
+    id: i.nodeId ?? ID.issue(repo, i.number),
     number: i.number,
     title: i.title,
     url: `https://github.com/${repo}/issues/${i.number}`,
@@ -216,7 +227,7 @@ function prNode(repo, p) {
     closingIssuesReferences: { nodes: (p.closes ?? []).map((n) => ref(repo, n)).filter(Boolean) },
     issues: { nodes: (p.closes ?? []).map((n) => ref(repo, n)).filter(Boolean) },
     commits: { nodes: [{ commit: { statusCheckRollup: rollup ? { state: rollup, contexts: counts(p.checks) } : null } }] },
-    head: { nodes: [{ commit: { oid: "0".repeat(40), statusCheckRollup: rollup ? { state: rollup, contexts: { nodes: checkNodes(p.checks) } } : null } }] },
+    head: { nodes: [{ commit: { oid: p.headOid ?? "0".repeat(40), statusCheckRollup: rollup ? { state: rollup, contexts: { nodes: checkNodes(p.checks) } } : null } }] },
     repository: { nameWithOwner: repo },
     body: p.body ?? "",
     thread: { totalCount: (p.thread ?? []).length, nodes: (p.thread ?? []).map(said) },
@@ -433,6 +444,62 @@ function query(op, v, text) {
     const r = world.repos[repo];
     if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
     return out({ data: { repository: { id: ID.repo(repo), isArchived: r.archived === true, labels: { nodes: (r.labels ?? []).map((l) => ({ id: ID.label(repo, l.name), name: l.name })) }, milestones: { nodes: (r.milestones ?? []).map((m) => ({ id: ID.milestone(repo, m.number), title: m.title, number: m.number, state: m.state ?? "OPEN" })) }, issueTypes: { nodes: (r.issueTypes ?? []).map((t) => ({ id: ID.type(t.name), name: t.name, isEnabled: true })) } } } });
+  }
+  // What cannot be taken back: a pull request with its repo's ways to merge, an issue with what deleting or moving it touches.
+  if (op === "PrNow" || op === "ReviewsNow") {
+    const repo = `${v.owner}/${v.name}`;
+    const r = world.repos[repo];
+    if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
+    const p = r.pulls.find((x) => x.number === v.number);
+    if (!p) return notFound(`Could not resolve to a PullRequest with the number of ${v.number}.`, { repository: { pullRequest: null } });
+    if (op === "ReviewsNow") return out({ data: { repository: { pullRequest: { id: ID.pr(repo, p.number), reviews: { nodes: (p.reviews ?? []).map((x, k) => ({ id: x.id ?? `PRR_${p.number}_${k}`, url: null, body: x.body ?? "", state: x.state, submittedAt: x.at, author: { login: x.by } })) } } } } });
+    const m = r.mergeMethods ?? {};
+    const perm = r.permission ?? (r.archived ? "READ" : "ADMIN");
+    const rollup = rollupState(p.checks);
+    const pr = {
+      id: ID.pr(repo, p.number),
+      number: p.number,
+      title: p.title,
+      state: p.state ?? "OPEN",
+      isDraft: p.isDraft === true,
+      mergeable: p.state && p.state !== "OPEN" ? "UNKNOWN" : p.mergeable ?? "MERGEABLE",
+      reviewDecision: p.reviewDecision ?? null,
+      viewerDidAuthor: p.author === world.viewer,
+      isCrossRepository: p.crossRepo === true,
+      baseRefName: p.base ?? "main",
+      headRefName: p.head ?? `branch-${p.number}`,
+      headRefOid: p.headOid ?? "0".repeat(40),
+      headRef: p.branchGone || p.crossRepo ? null : { id: `REF_${repo}:${p.head ?? `branch-${p.number}`}` },
+      viewerCanDeleteHeadRef: !p.branchGone && !p.crossRepo && p.viewerCanDeleteHeadRef !== false && ["WRITE", "MAINTAIN", "ADMIN"].includes(perm),
+      commits: { nodes: [{ commit: { oid: p.headOid ?? "0".repeat(40), statusCheckRollup: rollup ? { state: rollup } : null } }] },
+    };
+    return out({ data: { repository: { id: ID.repo(repo), nameWithOwner: repo, isArchived: r.archived === true, viewerPermission: perm, mergeCommitAllowed: m.merge !== false, squashMergeAllowed: m.squash !== false, rebaseMergeAllowed: m.rebase !== false, deleteBranchOnMerge: r.deleteBranchOnMerge === true, viewerDefaultMergeMethod: r.defaultMergeMethod ?? "MERGE", pullRequest: pr } } });
+  }
+  if (op === "IssueNow") {
+    const repo = `${v.owner}/${v.name}`;
+    const r = world.repos[repo];
+    if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
+    const i = r.issues.find((x) => x.number === v.number);
+    if (!i) return notFound(`Could not resolve to an Issue with the number of ${v.number}.`, { repository: { issue: null } });
+    const n = issueNode(repo, i);
+    return out({ data: { repository: { id: ID.repo(repo), nameWithOwner: repo, isArchived: r.archived === true, viewerPermission: r.permission ?? (r.archived ? "READ" : "ADMIN"), issue: { id: n.id, number: i.number, title: i.title, state: i.state ?? "OPEN", viewerCanDelete: i.canDelete !== false, comments: { totalCount: (i.thread ?? []).length }, subIssues: { totalCount: n.subs.nodes.length }, labels: { nodes: (i.labels ?? []).map((name) => ({ name })) }, repository: { nameWithOwner: repo } } } } });
+  }
+  if (op === "IssueWhere") {
+    const t = byId(v.id);
+    if (!t || t.kind !== "issue") return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", path: ["node"], message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: Could not resolve to a node\n" });
+    return out({ data: { node: { id: v.id, number: t.item.number, url: `https://github.com/${t.repo}/issues/${t.item.number}`, repository: { nameWithOwner: t.repo } } } });
+  }
+  if (op === "RepoTo") {
+    const repo = `${v.owner}/${v.name}`;
+    const r = world.repos[repo];
+    if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
+    return out({ data: { repository: { id: ID.repo(repo), nameWithOwner: repo, isArchived: r.archived === true, viewerPermission: r.permission ?? (r.archived ? "READ" : "ADMIN"), owner: { login: v.owner }, labels: { nodes: (r.labels ?? []).map((l) => ({ name: l.name })) } } } });
+  }
+  if (op === "Assignable") {
+    const repo = `${v.owner}/${v.name}`;
+    if (!world.repos[repo]) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
+    const q = String(v.q ?? "").toLowerCase();
+    return out({ data: { repository: { assignableUsers: { nodes: [world.viewer, ...(world.users ?? [])].filter((x, k, a) => a.indexOf(x) === k && x.toLowerCase().includes(q)).map((login) => ({ login, name: null })) } } } });
   }
   if (op === "UserId") {
     if (!(world.users ?? []).includes(v.login) && v.login !== world.viewer) return out({ data: { user: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a User with the login of '${v.login}'.` }] }, { code: 1 });
@@ -706,6 +773,66 @@ function mutation(field, input) {
       got.it.content = { repo, number };
       got.it.updatedAt = nowIso();
       return done({ item: { id: got.it.id, content: { id: ID.issue(repo, number), number, url: `https://github.com/${repo}/issues/${number}` } } });
+    }
+    case "mergePullRequest": {
+      const t = target(input.pullRequestId);
+      const r = world.repos[t.repo];
+      const p = t.item;
+      if ((p.state ?? "OPEN") !== "OPEN") throw new No("Pull request is not open", "UNPROCESSABLE");
+      if (p.isDraft) throw new No("Pull request is in draft state", "UNPROCESSABLE");
+      if (p.mergeable === "CONFLICTING") throw new No("Pull request is not mergeable", "UNPROCESSABLE");
+      if (input.expectedHeadOid && input.expectedHeadOid !== (p.headOid ?? "0".repeat(40))) throw new No("Head branch was modified. Review and try the merge again.", "UNPROCESSABLE");
+      const method = String(input.mergeMethod ?? "MERGE").toLowerCase();
+      if ((r.mergeMethods ?? {})[method] === false) throw new No(`${method} merges are not allowed on this repository`, "UNPROCESSABLE");
+      Object.assign(p, { state: "MERGED", mergedAt: nowIso(), closedAt: nowIso(), mergedWith: method });
+      if (r.deleteBranchOnMerge) p.branchGone = true;
+      touch(p);
+      return { pullRequest: { id: input.pullRequestId, state: "MERGED", mergedAt: p.mergedAt, mergeCommit: { oid: "m".repeat(40) } } };
+    }
+    case "deleteRef": {
+      const m = /^REF_(.+):(.+)$/.exec(input.refId ?? "");
+      const p = m ? world.repos[m[1]]?.pulls.find((x) => (x.head ?? `branch-${x.number}`) === m[2]) : null;
+      if (!p || p.branchGone) throw new No(`Could not resolve to a node with the global id of '${input.refId}'`, "NOT_FOUND");
+      p.branchGone = true;
+      return done();
+    }
+    case "transferIssue": {
+      const t = target(input.issueId);
+      const to = repoById(input.repositoryId);
+      const r = world.repos[to];
+      if (!r) throw new No(`Could not resolve to a node with the global id of '${input.repositoryId}'`, "NOT_FOUND");
+      if (t.kind !== "issue") throw new No("Only issues can be transferred", "UNPROCESSABLE");
+      const from = world.repos[t.repo];
+      from.issues = from.issues.filter((x) => x !== t.item);
+      const id = t.item.nodeId ?? ID.issue(t.repo, t.item.number);
+      const number = nextNumber(r);
+      const have = new Set((r.labels ?? []).map((l) => l.name));
+      const missing = (t.item.labels ?? []).filter((l) => !have.has(l));
+      if (input.createLabelsIfMissing) r.labels = [...(r.labels ?? []), ...missing.map((name) => ({ name, color: labelColor(t.repo, name) }))];
+      const moved = { ...t.item, number, nodeId: id, labels: input.createLabelsIfMissing ? t.item.labels : (t.item.labels ?? []).filter((l) => have.has(l)), milestone: null, parent: null, blockedBy: [] };
+      touch(moved);
+      r.issues.push(moved);
+      (world.moved ??= {})[id] = { repo: to, number };
+      return { issue: { id, number, url: `https://github.com/${to}/issues/${number}`, repository: { nameWithOwner: to } } };
+    }
+    case "deleteIssue": {
+      const t = target(input.issueId);
+      if (t.kind !== "issue") throw new No("Only issues can be deleted", "UNPROCESSABLE");
+      if (t.item.canDelete === false) throw new No("You don't have permission to delete this issue", "FORBIDDEN");
+      world.repos[t.repo].issues = world.repos[t.repo].issues.filter((x) => x !== t.item);
+      if (world.moved) for (const [k, x] of Object.entries(world.moved)) if (x.repo === t.repo && x.number === t.item.number) delete world.moved[k];
+      return done();
+    }
+    case "addPullRequestReview": {
+      const t = target(input.pullRequestId);
+      if (t.kind !== "pr") throw new No("not a pull request", "UNPROCESSABLE");
+      if (t.item.author === world.viewer && input.event !== "COMMENT") throw new No(`Can not ${input.event === "APPROVE" ? "approve" : "request changes on"} your own pull request`, "UNPROCESSABLE");
+      const state = { COMMENT: "COMMENTED", APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED" }[input.event] ?? "COMMENTED";
+      const list = (t.item.reviews ??= []);
+      const review = { id: `PRR_${t.item.number}_${list.length}`, by: world.viewer, state, at: nowIso(), body: input.body ?? "" };
+      list.push(review);
+      touch(t.item);
+      return { pullRequestReview: { id: review.id, url: `https://github.com/${t.repo}/pull/${t.item.number}#pullrequestreview-${list.length}`, state, submittedAt: review.at } };
     }
     case "deleteProjectV2Item": {
       const { p, it } = projectItem();
