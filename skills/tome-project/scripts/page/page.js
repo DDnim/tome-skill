@@ -748,14 +748,14 @@ async function showProject(id) {
       const color = OPTION_COLORS.includes(x.color) ? x.color.toLowerCase() : "gray";
       const face = none ? `<span class="av">–</span>` : byField ? `<span class="av opt o-${color}"></span>` : avatar(x.who);
       let html =
-        `<section class="pp" aria-label="${esc(blockName(d, x))}"><div class="ph${sel ? " sel" : ""}${pin ? " pinned" : ""}${none ? " none" : ""}" data-who="${esc(JSON.stringify(x.who))}">` +
+        `<section class="pp" aria-label="${esc(blockName(d, x))}"><div class="ph${sel ? " sel" : ""}${pin ? " pinned" : ""}${none ? " none" : ""}" data-block="${esc(JSON.stringify(x.who))}">` +
         `${face}<div class="who"><b>${esc(blockName(d, x))}</b>${x.you ? `<span class="you">${esc(t("you"))}</span>` : ""}<span class="tot">${esc(t("{n} open", { n: x.open }))}${d.field ? ` · ${esc(num(x.sum))} ${esc(d.field)}` : ""}</span>${flags.map((f) => `<span class="flag">${esc(f)}</span>`).join("")}${pin}</div>` +
         `<div class="load">${bar}</div><div class="st">${stages}${asked}${done}${sel ? `<span class="hint-c">${esc(t("C · comment on this group"))}</span>` : ""}</div></div>`;
       html += x.rows.slice(0, limit).map(rowOf).join("");
       if (limit > 0 && x.rows.length > 12) html += `<button class="more" data-more="${esc(key)}" data-to="${limit < x.rows.length ? "all" : 12}">${esc(limit < x.rows.length ? t("Show {n} more", { n: x.rows.length - limit }) : t("Show less"))}</button>`;
       if (x.reviews.length) html += `<div class="sub">${esc(t("Review asked of them"))}</div>` + x.reviews.map(askedOf).join("");
-      // Done lately: a line with the numbers (folded with the block when it is no one's), its rows when unfolded.
-      if (x.closed.count && (!none || limit > 0)) {
+      // Done lately: a line with the numbers (folded with no one's block while it has open rows to show), its rows when unfolded.
+      if (x.closed.count && (!none || limit > 0 || !x.open)) {
         const shown = state.peopleDone.has(key);
         html += `<div class="sub done"><span>${esc(t("Closed in the last {n} days", { n: d.closedDays }))} · ${esc(doneWords(x.closed))}</span><button class="show" data-done="${esc(key)}">${esc(shown ? t("Show less") : t("Show {n}", { n: x.closed.count }))}</button></div>`;
         if (shown) html += x.closed.rows.map(doneOf).join("");
@@ -848,10 +848,10 @@ async function showProject(id) {
       keepPeople();
       return void renderMain();
     }
-    const ph = e.target.closest(".ph[data-who]");
+    const ph = e.target.closest(".ph[data-block]");
     if (ph) {
       // A block: its open items, as the server counts them, become the comment's when it is sent.
-      const who = JSON.parse(ph.dataset.who);
+      const who = JSON.parse(ph.dataset.block);
       const d = state.people?.data;
       if (!d) return;
       const x = who === null ? d.none : d.people.find((y) => y.who === who);
