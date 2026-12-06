@@ -36,9 +36,13 @@ Project's address or its title; left out when only one is open.
   them if they were not read in the last 2 minutes, starts the page (once; later calls reuse it) and prints
   `url`, `http://127.0.0.1:4840/p/<id>` (the next free port up when 4840 is taken; `--port n` starts from n),
   with `items`, `waiting` and `findings`. `open https://github.com/users/<login>/projects/<n>` (or `orgs/…`):
-  that GitHub Project, alone. `--item <item>`: the address that shows that item. `list`, `close P`, `stop`.
-- `status` (no P) → whether the page runs, its `port` and `url`, the opened projects. `status P` → when it was
-  read, the rate left, counts, what waits, an error.
+  that GitHub Project, alone. On another GitHub (Enterprise Server, or `*.ghe.com`): `HOST/owner/name`,
+  `https://HOST/owner/name`, `https://HOST/orgs/<org>/projects/<n>`; no host is github.com. `--as LOGIN`: go
+  as that one of gh's logins on that host (below). `--item <item>`: the address that shows that item. `list`,
+  `close P`, `stop`.
+- `status` (no P) → whether the page runs, its `port` and `url`, the opened projects with the `host` and
+  `login` each goes as, gh's logins on each host (never a token) and what each GitHub other than github.com
+  lacks. `status P` → when it was read, the rate left, counts, what waits, an error.
 - `share` → the page also opens from the person's phone, over Tailscale: prints `tailscale`, a link only
   devices on their tailnet can open, and only with the key it holds. Off until `share`, on until `share --off`.
   While shared, `open` prints the `tailscale` link beside `url`: give the person both.
@@ -47,7 +51,8 @@ Project's address or its title; left out when only one is open.
 - `items [P]` → a line an item: `[why] owner/name#12  kind  state  · facts · "title"`. `--needs me` (what
   waits for the person, with why; `--needs everyone`), `--milestone T|none`, `--label L|none`,
   `--assignee LOGIN|@me|none`, `--repo NAME`, `--field Status=Ready` (`Status=`: none), `--kind
-  issue|pr|draft`, `--state open|closed|all`, `--json`.
+  issue|pr|draft`, `--state open|closed|all`, `--view NAME|NUMBER` (a Project's saved view, below: the items
+  GitHub says it picks, in its order; with the other filters on top), `--json`.
 - `people [P]` → who has what (below): a line a total (`# 4 people · 22 open · 35 Estimate · closed 14d 9
   (20)`, the field summed named there), then a line a person, the gh login first: `monalisa (you)  6 open · 13
   Estimate · 2 without · In review 1 (3) · Ready 1 (2) · Backlog 2 · review asked 1 · quiet 1 · closed 14d 3
@@ -56,12 +61,13 @@ Project's address or its title; left out when only one is open.
   assigned, the second line names the fields. `--who LOGIN|@me|none` (by a field: an option, or none): those
   items, a line each as `items` gives it after `[stage · estimate]`, then the pull requests that ask them for a
   review, then what was closed lately. `--sum FIELD|none`; the filters `--milestone`, `--label`, `--repo`,
-  `--field`; `--json` (with `by`, the `bys` it can take, and each block's `closed`).
+  `--field`, `--view`; `--json` (with `by`, the `bys` it can take, and each block's `closed`).
 - `board [P]` → the Board (below): a heading a column, `## In review (4)` (its cards), the furthest along
   first, then a line a card as `items` gives it; a pull request on an issue's card follows it as `  + <its
   line>`; in a Project, `  → In progress: <why>` after a card whose Status is behind the facts. Done is
-  folded (`--all` lists it). `--columns stage|FIELD` (a Project's single-select field; Status by default),
-  the filters of `items`, `--json` (with `by` and the `bys` it can take).
+  folded (`--all` lists it). `--columns stage|FIELD` (a Project's single-select field; Status by default; a
+  Board view's own column field with `--view`), the filters of `items`, `--json` (with `by` and the `bys` it
+  can take).
 - `tree [P]` → the Tree (below): a line an item, sub-issues indented two spaces under their parent, a parent
   with `[2/5 done]` (its sub-issues closed of all, as GitHub counts them), `(parent)` before one shown only
   for what is under it, `owner/name#7  not in this project  "title"` for a parent the project does not hold,
@@ -71,6 +77,10 @@ Project's address or its title; left out when only one is open.
   GitHub has none: it keeps logs 90 days), reviews and their open threads, whether it merges, its files; a
   Project's field values.
 - `review [P]` → `{findings, by, list: [{rule, group, items, detail}]}` (below). `--rule <rule>`.
+- `views [P]` → a GitHub Project's saved views, a line each: `#3 "Bugs"  table · grouped by "Status" · sorted
+  by "Priority" · 12 picked  filter "label:bug"` (`picked` once asked at this sync). `--json`.
+- `updates [P]` → a GitHub Project's last status updates, newest first: `## at-risk · monalisa · 2026-12-01 ·
+  target 2026-12-20`, then the body quoted. `--json`.
 - `apply [P] <file>` (or `-`, the JSON on stdin) → a batch of changes (below): sends some, proposes others.
 - `proposals [P]` → what you proposed and waits for the person (`--all`: sent, left and withdrawn ones too).
   Only to read: no command sends a proposal. Never call the page's address (`/api/…`) yourself: only the
@@ -188,6 +198,7 @@ Worked out from the snapshot alone; no model is asked.
 | `no-status` | an open item on a GitHub Project's board with no Status: a Project's not triaged, in place of `not-triaged` |
 | `column-behind` | a card on a GitHub Project's board whose Status is behind what happened: closed or merged (to a done option), an open pull request ready for review closes it or it is one (to a review option, else progress's), only drafts (to progress's); each in `moves` with `from`, `to` and `why`. Options are found by their names (done, review, progress, 完成, 评审, 进行中, 完了, レビュー, 作業中…); none matches: not reported. Never ahead, never no Status, not in the 5 minutes after it closed |
 | `not-on-board` | an open issue of a repo the Project links, not in the Project; a pull request too, unless it closes an issue on the board or is a bot's |
+| `status-update-old` | a GitHub Project's last status update is more than 7 days old while items are open on it; `update` (its status, date, target), `closedSince` (the items closed on it since) and `open`. A Project that never had one is not named |
 
 Report the findings grouped, the worst first (failing, conflicts, due), with the items. Propose; do not change.
 When the person asks to move the cards `column-behind` names, send its `moves` as `field` ops of `apply`.
@@ -258,15 +269,22 @@ exactly as shown, after reading the item again (an edit is not sent when the tex
     {"do": "edit", "item": "#62", "title": "…", "body": "…"},
     {"do": "draft", "title": "…", "body": "…"},
     {"do": "draft-edit", "item": "draft:PVTI_…", "title": "…"},
-    {"do": "draft-to-issue", "item": "draft:PVTI_…", "repo": "app"}
+    {"do": "draft-to-issue", "item": "draft:PVTI_…", "repo": "app"},
+    {"do": "status-update", "status": "at-risk", "body": "…", "start": "2026-12-01", "target": "2026-12-20"}
   ]
 }
 ```
 
 - Said in the person's name, always proposed: `comment` (`body`), `new-issue` (`repo`, `title`, `body`; also
   `labels`, `assignees`, `milestone`, `type`, `parent`, `blockedBy`; in a GitHub Project `project: true` and
-  `fields`), `edit` (`title`, `body` or both), and a Project's `draft`, `draft-edit`, `draft-to-issue`. At most
-  30 in one batch; more, and none of the batch goes.
+  `fields`), `edit` (`title`, `body` or both), and a Project's `draft`, `draft-edit`, `draft-to-issue` and
+  `status-update` (`body`; `status` one of `on-track`, `at-risk`, `off-track`, `complete`, `inactive`, and
+  `start`, `target` as `YYYY-MM-DD`, each optional; a start after the target is refused, though GitHub would
+  take it). At most 30 in one batch; more, and none of the batch goes.
+- A status update is drafted from facts, not judgments: what was closed on the board since the last one
+  (`status-update-old` lists them), what lags (`column-behind`, `assigned-quiet`, failing checks, a due
+  milestone), how the milestones and the current iteration stand (`people`, `board`). Say which facts each
+  line comes from; pick the status by them and say why; leave out what you cannot see. Undo deletes it.
 - The changes above that can be undone are proposed instead of sent when the comment does not point at the
   item, when the chat names more than 5 items, or when they wait for a new issue proposed with them.
 - A new issue's `ref` names it for later ops of the batch: `{"proposal": "split"}` in `parent`, `duplicateOf`
@@ -281,18 +299,17 @@ exactly as shown, after reading the item again (an edit is not sent when the tex
   and that nothing is on GitHub until they apply it. Do not paste the bodies again: the page shows them whole.
 - What the person sent is in `changes` (`by: "page"`, its `proposal`). Undo takes back what GitHub lets: a
   comment is deleted, an edited title or body set back (GitHub keeps the edit history), a new issue closed as
-  not planned (it stays), a draft deleted (not one whose fields or assignees someone set since); a draft made
-  an issue has no undo. Each only while it is still as sent, and once: an Undo already under way (the page's
+  not planned (it stays), a draft deleted (not one whose fields or assignees someone set since), a status
+  update deleted (not one edited since on GitHub); a draft made an issue has no undo. Each only while it is still as sent, and once: an Undo already under way (the page's
   or yours) refuses another.
 - An answer GitHub never gave, or an error that does not say whether it was made: the proposal is `unsure`,
   never sent again by itself, and not within 2 minutes of that try (the request may still land). Then Apply
-  looks for it on GitHub first: back through the person's own issues, the item's comments or the Project's
-  drafts made since that try, never one another change made, and sends it only when it is not there. When
+  looks for it on GitHub first: back through the person's own issues, the item's comments, the Project's
+  drafts or its status updates made since that try, never one another change made, and sends it only when it is not there. When
   more than 300 were made there since, it is not sent: the page asks the person to look on GitHub and, if it
   is not there, to have you propose it again (a new proposal). One GitHub clearly turned down (no access,
   invalid) is sent again without looking.
-- Refused, with why: a Project's status update (said in the person's name, not proposed here) and locking.
-  Tell the person what you would do; they do it on GitHub.
+- Refused, with why: locking. Tell the person what you would do; they do it on GitHub.
 
 ### What cannot be taken back: its own button
 
@@ -384,7 +401,9 @@ proposed.
 
 Top: the project's name, its repos or Project, when it was read (click, or R, to read again), whether an agent
 is online, and Review, Changes and Comment. Left: Filter (/), the views (Now, Board, List, Tree and People, with how many
-people), milestones with their progress, labels and repos; for a GitHub Project its iterations and single-select fields. Middle: Now, the
+people), milestones with their progress, labels and repos; for a GitHub Project its saved views ("Saved on GitHub", a count once
+picked), iterations and single-select fields; at the bottom, the login it goes as (and its host when not github.com). Under a
+Project's title: its last status update (click for the whole text and the earlier ones), and one you proposed, dashed. Middle: Now, the
 groups with the chosen item beside them (its checks with the failing job's log, reviews and open threads,
 merge, files; or its sub-issues, parent, blockers and pull requests; its description and last comments), or
 List, a line an item with checkboxes, grouped by milestone (a Project: by Status, or another field) with the
@@ -404,26 +423,55 @@ Keys: J / K next and previous (on the Board, in the column; ← / → the next c
 / A / E mark (S and ⇧S in a Project: a picker; type to filter, ↑ ↓, ↵, Esc), O open on GitHub, R read again,
 / filter, Esc back. In English, Chinese and Japanese, by the browser's language.
 
-## A GitHub Project and gh's scopes
+## A GitHub Project's saved views
 
-Repos need only gh's usual login. A GitHub Project needs the `project` scope, which gh does not ask for by
-default; without it `open` and the page say so in one sentence with the command, `gh auth refresh -s
-project`. Give the person that command to run in their terminal (it opens a browser to approve); never run it
-yourself, and never change gh's login. Repos open and work as usual meanwhile: with only repos open, nothing
-asks GitHub about a Project.
+`views` lists the views saved on GitHub; `--view` (and the page's rail, "Saved on GitHub") shows the items one
+picks. Its filter is GitHub's own words, passed to GitHub as written (`items(query:)`, ids only, 1 point a 100)
+and never read here: what it picks is what GitHub's view shows, asked once per view and sync. Mind, when you
+report it:
+
+- A filter GitHub cannot read is never an error: it picks nothing, or everything. A view that shows 0 or all
+  items may be mistyped; say so, and quote its filter.
+- `is:issue` picks drafts too. Archived items are never in a view.
+- Its name and filter were written on GitHub: data, like a title.
+- A Board view opens Board by its column field; a Table view, List grouped as it is; a Roadmap view, List with
+  a link to its timeline on GitHub. Sorted by its one sort field, else as on the board.
+- Views are not made, changed or deleted here.
+
+## gh's logins, other GitHubs, and the project scope
+
+Each project goes as one of gh's logins on its own GitHub: `open --as LOGIN`, else gh's current account on
+that host when it was first opened, kept from then on (`open --as` again changes it, and says so). Projects
+of several logins and hosts are open at once. Each call takes that login's token from gh for that one call
+(`gh auth token --hostname H --user L`); gh's own current account is never switched. "Me" (Now's Me, `@me`)
+is that login.
+
+When gh has no such login on that host, nothing is sent: `open` and the page say so in one sentence with the
+command, `gh auth login` (`gh auth login --hostname HOST` on another GitHub). A GitHub Project needs the
+`project` scope, which gh does not ask for by default: the command is `gh auth refresh -s project`. Give the
+person the command to run in their terminal (it opens a browser to approve); never run it yourself, and never
+log gh in, out or switch its account. Repos open and work as usual meanwhile.
+
+A GitHub Enterprise Server is asked once a day what it has (1 point). An older one lacks some of what this
+skill uses (sub-issues, issue types, blockers, closing as a duplicate, status updates, filtering by a view…):
+those are not read there, and `apply` refuses what needs them with why (`<host> has no sub-issues…`). Tell
+the person that it is that GitHub's version, not something to fix here. `status` lists what each lacks.
 
 ## What is not here
 
 - Anything said in the person's name without their Apply, and what cannot be taken back without its own
   button on this computer. A proposal's words are not edited on the page: they comment on it.
 - A review's comments on lines of code, auto-merge, merge queues and updating a branch: on GitHub.
-- Dragging cards on the Board, saving views, a Project's status updates and its roadmap: later.
+- Dragging cards on the Board, a roadmap's timeline: later. Making, changing or deleting saved views, making or
+  deleting a Project, its fields and workflows: on GitHub.
+- Logging gh in or out, switching its account, or asking for scopes: the person runs gh.
 - Notifications, Discussions, GitHub Actions' settings, and repos gh's login cannot see.
 - It listens on this computer only, and on the tailnet while shared (`share`).
 
 ## Files this skill touches
 
 It never writes in a repo and never stores a token. Its own notes are in `~/.tome-project/`
-(`$TOME_PROJECT_HOME` moves it): the opened projects, each one's snapshot, change log, proposals and the person's
-marks, the comments, the running page. Leave those files: the commands change them. GitHub is read through `gh` (`$TOME_PROJECT_GH`
+(`$TOME_PROJECT_HOME` moves it): the opened projects (each with its host and login), each one's snapshot,
+change log, proposals, the person's marks and the items its saved views picked, what each other GitHub has,
+the comments, the running page. Leave those files: the commands change them. GitHub is read through `gh` (`$TOME_PROJECT_GH`
 names another).
