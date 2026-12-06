@@ -38,7 +38,7 @@ export const ISSUE_FACTS = `fragment IssueFacts on Issue {
   milestone { number title dueOn }
   issueType { name }
   comments { totalCount }
-  parent { number repository { nameWithOwner } }
+  parent { number title repository { nameWithOwner } }
   subIssuesSummary { total completed }
   issueDependenciesSummary { blockedBy blocking }
   closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { number state repository { nameWithOwner } } }
@@ -184,6 +184,8 @@ export function issueOf(n, repo) {
     reason: lower(n.stateReason),
     type: n.issueType?.name ?? null,
     parent: refKey(n.parent),
+    // Its parent's title, for Tree's row of a parent that is not in this project (another repo's, off the board).
+    parentTitle: n.parent ? n.parent.title ?? null : undefined,
     subIssues: n.subIssuesSummary?.total ? { total: n.subIssuesSummary.total, completed: n.subIssuesSummary.completed } : null,
     blockedBy: n.issueDependenciesSummary?.blockedBy ?? 0,
     blocking: n.issueDependenciesSummary?.blocking ?? 0,

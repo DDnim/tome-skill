@@ -10,8 +10,8 @@
 // with their title and state when it was sent; `part` a part of one item (a
 // check, a review thread, a file); `group` the group it was made on (Now's,
 // a List group, a Review finding, a block in People: a person, or an option
-// of the field it is split by), which is turned into its items the moment it
-// is sent.
+// of the field it is split by; a column of the Board, a parent in Tree),
+// which is turned into its items the moment it is sent.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -59,9 +59,12 @@ export function cleanAnchor(snap, a) {
   }
   let group = null;
   if (a.group !== undefined && a.group !== null) {
-    if (typeof a.group !== "object" || !["now", "list", "review", "people"].includes(a.group.view)) throw new Fail("Invalid", "anchor.group");
-    // People split by a field names it (`by`); by assignee it has none.
+    if (typeof a.group !== "object" || !["now", "list", "review", "people", "board", "tree"].includes(a.group.view)) throw new Fail("Invalid", "anchor.group");
+    // People split by a field names it (`by`); by assignee it has none. A Board's column names what its columns are ("stage" or a field).
     if (a.group.view === "people" && a.group.by !== undefined && a.group.by !== null && (typeof a.group.by !== "string" || !a.group.by)) throw new Fail("Invalid", "anchor.group.by");
+    if (a.group.view === "board" && (typeof a.group.by !== "string" || !a.group.by || (a.group.value !== null && typeof a.group.value !== "string"))) throw new Fail("Invalid", "anchor.group: a column is {view: \"board\", by, value}");
+    // A parent in Tree, by its key.
+    if (a.group.view === "tree" && (typeof a.group.parent !== "string" || !a.group.parent)) throw new Fail("Invalid", "anchor.group: a parent is {view: \"tree\", parent}");
     group = JSON.parse(JSON.stringify(a.group));
     if (JSON.stringify(group).length > 2000) throw new Fail("Invalid", "anchor.group");
   }

@@ -1,10 +1,13 @@
 // The page: `/` lists the opened projects, `/p/<id>` shows one. Left: the
-// views (Now, List, People) and filters (milestones, labels, repos; a
-// Project's iterations and single-select fields). Middle: Now (what waits for
-// the person, grouped by why) with the chosen item beside it, List (a line an
-// item, checkable, grouped), or People (a block a person, or an option of a
-// Project's single-select field: what is theirs by stage, summed, and what was
-// done lately, as the server works it out). Right: Comments, Review (the project's
+// views (Now, Board, List, Tree, People) and filters (milestones, labels,
+// repos; a Project's iterations and single-select fields). Middle: Now (what
+// waits for the person, grouped by why) with the chosen item beside it, Board
+// (a column a stage the facts give, or an option of a Project's field, with
+// where the facts put a card that is behind), List (a line an item,
+// checkable, grouped), Tree (the sub-issues as they nest), or People (a block
+// a person, or an option of a Project's single-select field: what is theirs
+// by stage, summed, and what was done lately). Board, Tree and People are
+// worked out by the server; the page draws them. Right: Comments, Review (the project's
 // troubles; one lights its items up) and Changes (what was sent, with Undo).
 // The person points at an item, the checked ones, a group, a finding or a
 // part of an item (a check, a review thread, a file) and comments; an agent
@@ -46,6 +49,8 @@ const api = {
   project: (id, rev) => call("/api/project?" + q({ id, rev })),
   item: (id, key, fresh) => call("/api/item?" + q({ id, key, fresh: fresh ? 1 : null })),
   people: (id, params) => call("/api/people?" + q({ id, ...params })),
+  board: (id, params) => call("/api/board?" + q({ id, ...params })),
+  tree: (id, params) => call("/api/tree?" + q({ id, ...params })),
   sync: (id) => call("/api/sync?" + q({ id }), { method: "POST", headers: WRITE, body: "{}" }),
   undo: (id, change) => call("/api/undo?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ change }) }),
   comments: (id) => call("/api/comments?" + q({ id })),
@@ -232,6 +237,13 @@ async function showProject(id) {
     people: null, // People as the server gave it for a filter, split and sum: {sig, data, error}
     peopleShow: new Map(), // People: how many rows a block shows (by the block's key)
     peopleDone: new Set(), // People: the blocks whose rows done lately are shown
+    columns: null, // Board: what its columns are ("stage", or a Project's single-select field; null: the project's own choice)
+    board: null, // Board as the server gave it for a filter and columns: {sig, data, error}
+    colFold: new Map(), // Board: a column folded (true) or unfolded (false) by the person, by the column's key
+    colMore: new Set(), // Board: the columns that show every card
+    tree: null, // Tree as the server gave it for a filter: {sig, data, error}
+    treeFold: new Set(), // Tree: the parents folded
+    treeClosed: new Set(), // Tree: the parents whose closed sub-issues are shown
     sideOpen: false, // narrower than 1100px: the side panel is shown over the page
     railOpen: false, // narrower than 900px: the rail too
   };
@@ -249,6 +261,21 @@ async function showProject(id) {
       localStorage.setItem(KEPT, JSON.stringify({ by: state.by, sum: state.sum }));
     } catch {
       // The browser keeps nothing here: the choice lasts until the page is left.
+    }
+  };
+  // The Board's columns too.
+  const KEPT_BOARD = `tome-project:board:${id}`;
+  try {
+    const kept = JSON.parse(localStorage.getItem(KEPT_BOARD) ?? "null");
+    if (typeof kept?.columns === "string") state.columns = kept.columns;
+  } catch {
+    // Nothing kept.
+  }
+  const keepBoard = () => {
+    try {
+      localStorage.setItem(KEPT_BOARD, JSON.stringify({ columns: state.columns }));
+    } catch {
+      // Kept until the page is left.
     }
   };
   const byKey = () => new Map(p.items.map((i) => [i.key, i]));
@@ -284,8 +311,10 @@ async function showProject(id) {
     app.classList.toggle("side-open", state.sideOpen);
     app.classList.toggle("rail-open", state.railOpen);
   }
-  /** Whether an item fills the middle (List's and People's open item; on a narrow page, Now's too). */
-  const whole = () => Boolean(state.open) && items.has(state.open) && (state.view === "list" || state.view === "people" || NARROW.matches);
+  /** The views whose rows open an item whole in the middle (Now shows it beside its rows). */
+  const opensWhole = () => ["board", "list", "tree", "people"].includes(state.view);
+  /** Whether an item fills the middle (the open item of Board, List, Tree and People; on a narrow page, Now's too). */
+  const whole = () => Boolean(state.open) && items.has(state.open) && (opensWhole() || NARROW.matches);
   for (const m of [NARROW, MID])
     m.addEventListener("change", () => {
       if (!NARROW.matches && state.view === "now") state.open = null;
@@ -392,7 +421,9 @@ async function showProject(id) {
       `<label class="find"><i class="ic search" aria-hidden="true"></i><input type="search" placeholder="${esc(t("Filter"))}" value="${esc(f.text)}" aria-label="${esc(t("Filter"))}"><kbd>/</kbd></label>` +
       `<div class="scroll"><h4>${esc(t("Views"))}</h4>` +
       `<button class="v${state.view === "now" ? " on" : ""}" data-view="now"><span class="l">${esc(t("Now"))}</span><span class="n">${nowN}</span></button>` +
+      `<button class="v${state.view === "board" ? " on" : ""}" data-view="board"><span class="l">${esc(t("Board"))}</span></button>` +
       `<button class="v${state.view === "list" ? " on" : ""}" data-view="list"><span class="l">${esc(t("List"))}</span><span class="n">${all.length}</span></button>` +
+      `<button class="v${state.view === "tree" ? " on" : ""}" data-view="tree"><span class="l">${esc(t("Tree"))}</span></button>` +
       `<button class="v${state.view === "people" ? " on" : ""}" data-view="people"><span class="l">${esc(t("People"))}</span><span class="n">${p.people ?? 0}</span></button>`;
     if (p.kind === "project") {
       for (const fd of fieldDefs().slice(0, 4)) {
@@ -779,17 +810,239 @@ async function showProject(id) {
       `<div class="ppl" style="--pcols:${cols};--pnarrow:${d.field ? "10px 28px" : "10px"};--no:${many() ? "minmax(64px, 13ch)" : "46px"}">${nobody}${blocks || `<div class="empty">${esc(p.syncedAt ? t("Nobody has anything open here.") : t("Reading GitHub…"))}</div>`}</div>` +
       selbar();
   }
-  /** The bar under List and People while items are checked: comment on them, or clear. */
+  /** Asks the server for a view it works out (Board, Tree) when what it depends on changed; drawn again when it comes. */
+  const viewTimers = {};
+  function askView(name, sig, fetch, invalid) {
+    if (state[name]?.sig === sig) return;
+    const had = state[name]?.data ?? null;
+    state[name] = { sig, data: had, error: null };
+    clearTimeout(viewTimers[name]);
+    // While the filter is being typed, asked once it stops.
+    viewTimers[name] = setTimeout(async () => {
+      try {
+        const data = await fetch();
+        if (state[name]?.sig !== sig) return;
+        state[name] = { sig, data, error: null };
+      } catch (e) {
+        if (state[name]?.sig !== sig) return;
+        if (e.code === "Invalid" && invalid?.()) state[name] = null;
+        else state[name] = { sig, data: null, error: e.message };
+      }
+      if (state.view === name) renderMain();
+    }, had ? 150 : 0);
+  }
+  /** The head of a view the server works out while it is not here yet. */
+  const waiting = (title, v) => {
+    state.order = [];
+    main.className = "main";
+    main.innerHTML = `<div class="lhead"><b class="h">${esc(title)}</b>${filterChips()}</div>` + banner() + `<div class="empty">${esc(v?.error ? t("GitHub could not be read: {why}", { why: v.error }) : t("Reading GitHub…"))}</div>`;
+  };
+  const readWhole = () => {
+    main.className = "main";
+    main.innerHTML = `<article class="read" aria-label="${esc(t("The chosen item"))}"></article>`;
+    renderDetail(main.querySelector(".read"), true);
+  };
+
+  // Board: a column a stage the facts give (repos, a Project without Status), or an option of a Project's single-select
+  // field (its Status by default). The columns and the cards are the server's (views.mjs's board); the page draws them.
+  const BOARD_WORD = { triage: () => t("Triage"), todo: () => t("Todo"), "in progress": () => t("In progress"), "in review": () => t("In review"), done: () => t("Done") };
+  const BOARD_HINT = { triage: () => t("no label, milestone, assignee or type"), todo: () => t("triaged, nobody on it yet"), "in progress": () => t("assigned, or only a draft pull request"), "in review": () => t("an open pull request closes it"), done: (d) => t("done in the last {n} days", { n: d.closedDays }) };
+  const BOARD_SHOWS = 12;
+  const colName = (d, c) => (d.by.kind === "stage" ? BOARD_WORD[c.value]?.() ?? c.value : c.value === null ? t("No {field}", { field: d.by.field }) : c.value);
+  const colKey = (d, c) => JSON.stringify([d.by.field ?? "stage", c.value]);
+  const colBy = (d) => (d.by.kind === "stage" ? "stage" : d.by.field);
+  const colFolded = (d, c) => state.colFold.get(colKey(d, c)) ?? c.folded;
+  const boardSig = () => JSON.stringify([p.rev, serverFilter(), state.columns]);
+  const askBoard = () =>
+    askView("board", boardSig(), () => api.board(id, { ...serverFilter(), columns: state.columns }), () => {
+      // The field it was split by is gone from the Project: back to the project's own columns.
+      if (state.columns === null) return false;
+      state.columns = null;
+      keepBoard();
+      return true;
+    });
+  /** A pull request's facts in a few words: its checks, conflicts, the review it waits for. */
+  const prFacts = (pr) => {
+    const out = [];
+    const c = checksText(pr);
+    if (c) out.push(c);
+    if (pr.mergeable === "CONFLICTING") out.push(`<span class="st warn">${esc(t("conflicts"))}</span>`);
+    if (pr.review && REVIEW_WORD[pr.review]) out.push(`<span class="${pr.review === "APPROVED" ? "st ok" : pr.review === "CHANGES_REQUESTED" ? "st bad" : ""}">${esc(REVIEW_WORD[pr.review]())}</span>`);
+    if (pr.state === "open" && !pr.draft && pr.reviewRequests?.length) out.push(esc(t("waits for {who}", { who: pr.reviewRequests.join(", ") })));
+    return out;
+  };
+  function renderBoard() {
+    if (whole()) return readWhole();
+    askBoard();
+    const d = state.board?.data;
+    if (!d) return waiting(t("Board"), state.board);
+    const pins = pinsOf();
+    const colPins = new Map();
+    for (const x of openThreads()) if (x.anchor?.group?.view === "board") colPins.set(JSON.stringify([x.anchor.group.by === "stage" ? "stage" : x.anchor.group.by, x.anchor.group.value ?? null]), x.n);
+    // Looks like a duplicate (Review's hint): the other one, on the card.
+    const dups = new Map();
+    for (const f of p.review ?? []) if (f.rule === "looks-duplicate" && f.items.length === 2) for (const [a, b] of [f.items, [...f.items].reverse()]) dups.set(a, b);
+    // A Project's first fields on a card (not the one the columns are), else the labels.
+    const shownFields = p.kind === "project" ? fieldDefs().filter((f) => f.name !== d.by.field).slice(0, 2) : [];
+    const card = (c) => {
+      const i = items.get(c.key);
+      if (!i) return "";
+      const st = i.kind === "pr" && i.state === "open" && i.draft ? "draft" : i.state;
+      const chips = [
+        ...(shownFields.length ? shownFields.filter((f) => i.fields?.[f.name] !== undefined && i.fields?.[f.name] !== null).map((f) => `<span class="chip" title="${esc(f.name)}">${esc(i.fields[f.name])}</span>`) : (i.labels ?? []).slice(0, 3).map((l) => `<span class="chip">${esc(l)}</span>`)),
+        ...(i.milestone ? [`<span class="chip"><i class="ic flag" aria-hidden="true"></i>${esc(i.milestone)}</span>`] : []),
+      ];
+      const facts = [];
+      if (i.kind === "issue") {
+        // Its pull requests: those on this card, and the others that close it.
+        const prs = [...new Set([...c.prs, ...(i.linkedPrs ?? []).filter((x) => x.state === "open" || i.state === "open").map((x) => x.key)])];
+        for (const k of prs) {
+          const pr = items.get(k);
+          const x = (i.linkedPrs ?? []).find((y) => y.key === k);
+          const words = pr ? [pr.state === "open" ? (pr.draft ? esc(t("draft")) : "") : esc(STATE_WORD[pr.state]?.() ?? pr.state), ...(pr.state === "open" ? prFacts(pr) : [])].filter(Boolean) : [esc(x?.state ?? "")];
+          facts.push(`<span class="lk">${iconOf(pr ?? { kind: "pr", state: x?.state ?? "open" })}${esc(refOfKey(k))}${words.length ? ` · ${words.join(" · ")}` : ""}</span>`);
+        }
+      } else if (i.kind === "pr" && i.state === "open") facts.push(...prFacts(i));
+      if (st !== "open" && st !== "draft") facts.push(`<span>${esc(t("{state} {ago} ago", { state: (STATE_WORD[st]?.() ?? st).toLowerCase(), ago: ago(i.mergedAt ?? i.closedAt) }))}</span>`);
+      else {
+        const quiet = Date.now() - Date.parse(i.updatedAt) > 14 * 864e5;
+        facts.push(`<span class="${quiet ? "st warn" : ""}">${esc(quiet ? t("quiet for {ago}", { ago: ago(i.updatedAt) }) : ago(i.updatedAt))}</span>`);
+      }
+      if (dups.has(c.key)) facts.push(`<span class="chip ghost" title="${esc(t("Looks like a duplicate"))}">≈ ${esc(refOfKey(dups.get(c.key)))}</span>`);
+      if (c.behind) facts.push(`<span class="chip ghost" title="${esc(t("{from} → {to}: {why}", { from: c.behind.from, to: c.behind.to, why: c.behind.why }))}">→ ${esc(c.behind.to)}</span>`);
+      const who = (i.assignees ?? []).slice(0, 3).map(avatar).join("");
+      return (
+        `<div class="card${c.key === state.sel ? " sel" : ""}${state.checked.has(c.key) ? " checked" : ""}${state.lit.has(c.key) ? " lit" : ""}${c.behind ? " behind" : ""}${st !== "open" && st !== "draft" ? " shut" : ""}" data-key="${esc(c.key)}">` +
+        `<div class="h"><button class="cb${state.checked.has(c.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? t("Draft") : ref(i))}</span>${pins.has(c.key) ? `<span class="pin">${pins.get(c.key)}</span>` : ""}<span class="avs">${who}</span></div>` +
+        `<div class="t">${esc(i.title)}${roTag(i)}</div>` +
+        (chips.length ? `<div class="f">${chips.join("")}</div>` : "") +
+        `<div class="x">${facts.join(" ")}</div></div>`
+      );
+    };
+    const cols = [];
+    const html = d.columns
+      .map((c, n) => {
+        const key = colKey(d, c);
+        const folded = colFolded(d, c);
+        const sel = state.group?.group.view === "board" && JSON.stringify([state.group.group.by, state.group.group.value ?? null]) === key;
+        const pin = colPins.has(key) ? `<span class="pin">${colPins.get(key)}</span>` : "";
+        const name = colName(d, c);
+        const hint = d.by.kind === "stage" ? BOARD_HINT[c.value]?.(d) ?? "" : "";
+        const fold = `<button class="cf" data-colfold="${n}" aria-label="${esc(folded ? t("Unfold") : t("Fold"))}" aria-expanded="${folded ? "false" : "true"}"><i class="ic chev${folded ? " r" : ""}" aria-hidden="true"></i></button>`;
+        if (folded) {
+          cols.push([]);
+          return `<section class="col folded" aria-label="${esc(name)}"><header class="colh" data-col="${n}">${fold}<b>${esc(name)}</b><span class="n">${c.cards.length}</span>${pin}</header></section>`;
+        }
+        const all = state.colMore.has(key);
+        const shown = all ? c.cards : c.cards.slice(0, BOARD_SHOWS);
+        cols.push(shown.map((x) => x.key).filter((k) => items.has(k)));
+        return (
+          `<section class="col${sel ? " sel" : ""}" aria-label="${esc(name)}"><header class="colh${sel ? " sel" : ""}${pin ? " pinned" : ""}" data-col="${n}">${fold}<b>${esc(name)}</b><span class="n">${c.cards.length}</span>${pin}${hint ? `<small>${esc(hint)}</small>` : ""}${sel ? `<small class="hint-c">${esc(t("C · comment on this group"))}</small>` : ""}</header>` +
+          `<div class="cards">${shown.map(card).join("")}${c.cards.length > BOARD_SHOWS ? `<button class="cmore" data-colmore="${n}">${esc(all ? t("Show less") : t("{n} more", { n: c.cards.length - BOARD_SHOWS }))}</button>` : ""}${c.cards.length ? "" : `<div class="none">${esc(t("Nothing here."))}</div>`}</div></section>`
+        );
+      })
+      .join("");
+    state.boardCols = cols;
+    state.order = cols.flat();
+    if (state.sel && !state.order.includes(state.sel)) state.sel = null;
+    const choices = d.bys.length > 1 ? `<label class="pick"><small>${esc(t("Columns"))}</small><select class="columns">${d.bys.map((b) => [b.kind === "stage" ? "stage" : b.field, b.kind === "stage" ? t("Stage") : b.field]).map(([v, l]) => `<option value="${esc(v)}"${colBy(d) === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` : "";
+    const say = d.by.kind === "stage" ? t("A column is worked out from the facts. Nobody drags a card.") : d.by.field === d.status ? t("Columns are the project's {field}. Dashed: where the facts put a card.", { field: d.by.field }) : t("Columns are the project's {field}.", { field: d.by.field });
+    main.className = "main";
+    main.innerHTML =
+      `<div class="lhead"><b class="h">${esc(t("Board"))}</b>${choices}${filterChips()}<span class="sp"></span><span class="dim say">${esc(say)}</span><span class="dim">${esc(t("{n} open", { n: d.total.open }))}</span></div>` +
+      banner() +
+      `<div class="cols">${html}</div>` +
+      selbar();
+  }
+  /** The next card on the Board: down (dy) a column, or over (dx) to the next column with cards, about as far down. */
+  function boardStep(dx, dy) {
+    const cols = state.boardCols ?? [];
+    let ci = cols.findIndex((c) => c.includes(state.sel));
+    let ri = ci < 0 ? 0 : cols[ci].indexOf(state.sel);
+    if (ci < 0) {
+      ci = cols.findIndex((c) => c.length);
+      return ci < 0 ? null : cols[ci][0];
+    }
+    if (dy) return cols[ci][Math.max(0, Math.min(cols[ci].length - 1, ri + dy))];
+    for (let n = ci + dx; n >= 0 && n < cols.length; n += dx) if (cols[n].length) return cols[n][Math.min(ri, cols[n].length - 1)];
+    return state.sel;
+  }
+
+  // Tree: the sub-issues as they nest, worked out by the server (views.mjs's tree); the page draws it, folds parents,
+  // and shows a parent's closed sub-issues when asked.
+  const treeSig = () => JSON.stringify([p.rev, serverFilter()]);
+  const askTree = () => askView("tree", treeSig(), () => api.tree(id, serverFilter()));
+  function renderTree() {
+    if (whole()) return readWhole();
+    askTree();
+    const d = state.tree?.data;
+    if (!d) return waiting(t("Tree"), state.tree);
+    const pins = pinsOf();
+    const groupPins = new Map();
+    for (const x of openThreads()) if (x.anchor?.group?.view === "tree") groupPins.set(x.anchor.group.parent, x.n);
+    const chosen = state.group?.group.view === "tree" ? new Set(state.group.items) : new Set();
+    const kids = new Map();
+    for (const r of d.rows) if (r.parent) (kids.get(r.parent) ?? kids.set(r.parent, []).get(r.parent)).push(r);
+    const order = [];
+    const line = (r, depth, shut = false) => {
+      const ind = `style="--d:${depth}"`;
+      if (r.external) {
+        const title = r.title ?? "";
+        return `<div class="tr tn ext" data-ext="${esc(r.url)}" ${ind} title="${esc(t("Not in this project: opens on GitHub"))}"><span></span><span class="tw"><span class="car"></span><i class="ic issue gray" aria-hidden="true"></i><span class="no">${esc(`${r.repo.split("/")[1]}#${r.number}`)}</span><span class="t">${esc(title)}</span><i class="ic out" aria-hidden="true"></i></span><span class="prog"></span><span class="who"></span><span class="age"></span></div>`;
+      }
+      const i = items.get(r.key);
+      if (!i) return "";
+      order.push(r.key);
+      const parent = r.kids > 0 || r.closed?.length > 0;
+      const folded = state.treeFold.has(r.key);
+      const car = parent ? `<button class="car" data-car="${esc(r.key)}" aria-label="${esc(folded ? t("Unfold") : t("Fold"))}" aria-expanded="${folded ? "false" : "true"}"><i class="ic chev${folded ? " r" : ""}" aria-hidden="true"></i></button>` : `<span class="car"></span>`;
+      const pr = r.progress;
+      const gp = groupPins.has(r.key) ? `<span class="pin">${groupPins.get(r.key)}</span>` : "";
+      const prog = pr ? `<span class="prog${r.items ? " can" : ""}"${r.items ? ` data-prog="${esc(r.key)}" title="${esc(t("Shift-click: this and the open items under it"))}"` : ""}><span class="bar"><i style="width:${pr.total ? Math.round((pr.completed / pr.total) * 100) : 0}%"></i></span><span>${esc(t("{a} of {b}", { a: pr.completed, b: pr.total }))}</span>${gp}</span>` : `<span class="prog">${gp}</span>`;
+      return (
+        `<div class="tr tn${r.key === state.sel ? " sel" : ""}${state.checked.has(r.key) ? " checked" : ""}${state.lit.has(r.key) || chosen.has(r.key) ? " lit" : ""}${r.context ? " ctx" : ""}${shut || i.state !== "open" ? " shut" : ""}" data-key="${esc(r.key)}" ${ind}>` +
+        `<button class="cb${state.checked.has(r.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button><span class="tw">${car}${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? t("Draft") : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${pins.has(r.key) ? `<span class="pin">${pins.get(r.key)}</span>` : ""}</span></span>` +
+        `${prog}<span class="who">${i.assignees?.[0] ? avatar(i.assignees[0]) : ""}</span><span class="age">${esc(ago(i.updatedAt))}</span></div>`
+      );
+    };
+    const draw = (r, depth) => {
+      let html = line(r, depth);
+      if (state.treeFold.has(r.key)) return html;
+      for (const k of kids.get(r.key) ?? []) html += draw(k, depth + 1);
+      if (r.closed?.length) {
+        const open = state.treeClosed.has(r.key);
+        html += `<button class="tclosed" data-tclosed="${esc(r.key)}" style="--d:${depth + 1}">${esc(open ? t("Hide the {n} closed", { n: r.closed.length }) : t("{n} closed", { n: r.closed.length }))}</button>`;
+        if (open) html += r.closed.map((k) => line({ key: k, kids: 0, closed: [], progress: null }, depth + 1, true)).join("");
+      }
+      return html;
+    };
+    const html = d.rows.filter((r) => !r.parent).map((r) => draw(r, 0)).join("");
+    state.order = order;
+    if (state.sel && !state.order.includes(state.sel)) state.sel = null;
+    main.className = "main";
+    main.innerHTML =
+      `<div class="lhead"><b class="h">${esc(t("Tree"))}</b>${filterChips()}<span class="sp"></span><span class="dim say">${esc(t("Shift-click a parent's progress to comment on it and what is under it."))}</span><span class="dim">${esc(t("{n} open · {m} parents", { n: d.total.open, m: d.total.parents }))}</span></div>` +
+      banner() +
+      `<div class="tbl tree">${html || `<div class="empty">${esc(p.syncedAt ? t("Nothing here.") : t("Reading GitHub…"))}</div>`}</div>` +
+      selbar();
+  }
+
+  /** The bar under Board, List, Tree and People while items are checked: comment on them, or clear. */
   const selbar = () => (state.checked.size ? `<div class="selbar"><b>${esc(t("{n} selected", { n: state.checked.size }))}</b><span class="sepr"></span><button class="comment-these"><kbd>C</kbd>${esc(t("Comment on these"))}</button><span class="sp"></span><button class="clear"><kbd>Esc</kbd>${esc(t("Clear"))}</button></div>` : "");
 
   function renderMain() {
-    const keep = [...main.querySelectorAll(".rows, .tbl, .read, .ppl")].map((el) => [el.className, el.scrollTop]);
+    const keep = [...main.querySelectorAll(".rows, .tbl, .read, .ppl, .cols")].map((el) => [el.className, el.scrollTop, el.scrollLeft]);
     if (state.view === "now") renderNow();
     else if (state.view === "people") renderPeople();
+    else if (state.view === "board") renderBoard();
+    else if (state.view === "tree") renderTree();
     else renderList();
-    for (const [cls, top] of keep) {
+    for (const [cls, top, left] of keep) {
       const el = main.querySelector(`.${cls.split(" ")[0]}`);
-      if (el) el.scrollTop = top;
+      if (el) {
+        el.scrollTop = top;
+        el.scrollLeft = left;
+      }
     }
   }
 
@@ -848,6 +1101,66 @@ async function showProject(id) {
       keepPeople();
       return void renderMain();
     }
+    const colfold = e.target.closest("[data-colfold]");
+    if (colfold) {
+      const d = state.board?.data;
+      const c = d?.columns[Number(colfold.dataset.colfold)];
+      if (c) state.colFold.set(colKey(d, c), !colFolded(d, c));
+      return void renderMain();
+    }
+    const colmore = e.target.closest("[data-colmore]");
+    if (colmore) {
+      const d = state.board?.data;
+      const c = d?.columns[Number(colmore.dataset.colmore)];
+      if (c) {
+        const key = colKey(d, c);
+        if (state.colMore.has(key)) state.colMore.delete(key);
+        else state.colMore.add(key);
+      }
+      return void renderMain();
+    }
+    const colh = e.target.closest(".colh[data-col]");
+    if (colh) {
+      // A column: its open items, as the server counts them, become the comment's when it is sent. A folded one unfolds.
+      const d = state.board?.data;
+      const c = d?.columns[Number(colh.dataset.col)];
+      if (!c) return;
+      if (colFolded(d, c)) {
+        state.colFold.set(colKey(d, c), false);
+        return void renderMain();
+      }
+      const same = state.group?.group.view === "board" && JSON.stringify([state.group.group.by, state.group.group.value ?? null]) === colKey(d, c);
+      state.touched = true;
+      state.group = same || !c.items.length ? null : { group: { view: "board", by: colBy(d), value: c.value, filter: serverFilter() }, label: `${colName(d, c)} · ${t("{n} open", { n: c.items.length })}`, items: c.items };
+      return void renderMain();
+    }
+    const car = e.target.closest("[data-car]");
+    if (car) {
+      const k = car.dataset.car;
+      if (state.treeFold.has(k)) state.treeFold.delete(k);
+      else state.treeFold.add(k);
+      return void renderMain();
+    }
+    const tclosed = e.target.closest("[data-tclosed]");
+    if (tclosed) {
+      const k = tclosed.dataset.tclosed;
+      if (state.treeClosed.has(k)) state.treeClosed.delete(k);
+      else state.treeClosed.add(k);
+      return void renderMain();
+    }
+    const ext = e.target.closest("[data-ext]");
+    if (ext) return void window.open(ext.dataset.ext, "_blank", "noopener,noreferrer");
+    const prog = e.target.closest("[data-prog]");
+    if (prog && e.shiftKey) {
+      // A parent and the open items under it, as the server counts them, become the comment's when it is sent.
+      const r = state.tree?.data?.rows.find((x) => x.key === prog.dataset.prog);
+      if (!r?.items) return;
+      const same = state.group?.group.view === "tree" && state.group.group.parent === r.key;
+      state.touched = true;
+      const open = r.items.filter((k) => items.get(k)?.state === "open").length;
+      state.group = same ? null : { group: { view: "tree", parent: r.key, filter: serverFilter() }, label: `${t("{ref} and under it", { ref: refOfKey(r.key) })} · ${t("{n} open", { n: open })}`, items: r.items };
+      return void renderMain();
+    }
     const ph = e.target.closest(".ph[data-block]");
     if (ph) {
       // A block: its open items, as the server counts them, become the comment's when it is sent.
@@ -879,18 +1192,22 @@ async function showProject(id) {
       return void renderMain();
     }
     const cb = e.target.closest(".cb");
-    const tr = e.target.closest(".tr[data-key], .row[data-key]");
+    const tr = e.target.closest(".tr[data-key], .row[data-key], .card[data-key]");
     if (cb && tr) {
       toggle(tr.dataset.key);
       return void renderMain();
     }
     if (tr) {
       state.part = null;
-      if (state.view === "list" || state.view === "people" ? state.sel === tr.dataset.key || e.target.closest(".t") : NARROW.matches) state.open = tr.dataset.key;
+      if (opensWhole() ? state.sel === tr.dataset.key || e.target.closest(".t") : NARROW.matches) state.open = tr.dataset.key;
       choose(tr.dataset.key);
     }
   });
   main.addEventListener("change", (e) => {
+    if (e.target.matches(".columns")) {
+      state.columns = e.target.value;
+      keepBoard();
+    }
     if (e.target.matches(".groupby")) state.groupBy = e.target.value;
     if (e.target.matches(".show")) state.show = e.target.value;
     if (e.target.matches(".sum")) state.sum = e.target.value;
@@ -963,7 +1280,8 @@ async function showProject(id) {
       return `<div class="ln${pins.has(k) ? " pinned" : ""}" data-part="${esc(kind)}" data-name="${esc(name)}" data-key="${esc(key)}"${extra}>${inner}<span class="hint">${esc(t("C · comment on this"))}</span>${pins.has(k) ? `<span class="pin">${pins.get(k)}</span>` : ""}</div>`;
     };
     const refLine = (r) => `<div class="ln">${iconOf({ kind: r.key?.includes("#") && items.get(r.key)?.kind === "pr" ? "pr" : "issue", state: r.state })}<span>${esc(refOfKey(r.key))} ${esc(r.title ?? "")}</span><span class="r">${esc(r.state ?? "")}</span></div>`;
-    let html = inList ? `<div class="backline"><button class="back-to-list">‹ ${esc(state.view === "now" ? t("Now") : state.view === "people" ? t("People") : t("List"))}</button><span>${esc(t("Esc"))}</span></div>` : "";
+    const back = { now: () => t("Now"), board: () => t("Board"), tree: () => t("Tree"), people: () => t("People") }[state.view]?.() ?? t("List");
+    let html = inList ? `<div class="backline"><button class="back-to-list">‹ ${esc(back)}</button><span>${esc(t("Esc"))}</span></div>` : "";
     html += `<div class="kind"><span class="state ${esc(st)}">${iconOf(x)}${esc((STATE_WORD[st] ?? (() => st))())}</span><code>${esc(x.kind === "draft" ? t("Draft item") : `${x.repo.split("/")[1]} #${x.number}`)}</code><span class="sp"></span>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">GitHub <i class="ic out" aria-hidden="true"></i></a>` : ""}</div>`;
     html += `<h1>${esc(x.title)}</h1>`;
     html += `<div class="by">${x.kind === "pr" ? esc(t("{who} · {head} → {base} · updated {ago} ago", { who: x.author, head: x.head ?? "", base: x.base ?? "", ago: ago(x.updatedAt) })) : esc(t("{who} · opened {ago} ago · updated {ago2} ago", { who: x.author, ago: ago(x.createdAt), ago2: ago(x.updatedAt) }))}</div>`;
@@ -1162,7 +1480,7 @@ async function showProject(id) {
       (pending.length ? `<div class="cap">${esc(t("Not sent yet"))} <small>${esc(t("only you see these; {key} sends them together", { key: KEY.all }))}</small></div>` + pending.map(card).join("") : "") +
       (queued.length ? `<div class="cap">${esc(t("Queued"))} <small>${esc(t("the agent takes them in order next time it checks"))}</small></div>` + queue : "") +
       (sent.length ? `<div class="cap">${esc(t("Sent"))}</div>` + sent.map(card).join("") : "") +
-      `</div><div class="keys"><span><kbd>J</kbd> <kbd>K</kbd> ${esc(t("Next"))}</span><span><kbd>X</kbd> ${esc(t("Select"))}</span><span><kbd>C</kbd> ${esc(t("Comment"))}</span><span><kbd>O</kbd> ${esc(t("Open on GitHub"))}</span><span><kbd>R</kbd> ${esc(t("Sync"))}</span><span><kbd>/</kbd> ${esc(t("Filter"))}</span></div>`;
+      `</div><div class="keys"><span><kbd>J</kbd> <kbd>K</kbd> ${esc(t("Next"))}</span><span><kbd>H</kbd> <kbd>L</kbd> ${esc(t("Next column"))}</span><span><kbd>X</kbd> ${esc(t("Select"))}</span><span><kbd>C</kbd> ${esc(t("Comment"))}</span><span><kbd>O</kbd> ${esc(t("Open on GitHub"))}</span><span><kbd>R</kbd> ${esc(t("Sync"))}</span><span><kbd>/</kbd> ${esc(t("Filter"))}</span></div>`;
     if (focused) {
       const again = side.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
       if (again) {
@@ -1305,7 +1623,7 @@ async function showProject(id) {
       const idx = Number(finding.dataset.finding);
       state.finding = state.finding === idx ? null : idx;
       state.lit = new Set(state.finding === null ? [] : p.review[idx].items);
-      if (state.lit.size && state.view === "list") state.open = null;
+      if (state.lit.size && state.view !== "now") state.open = null;
       renderReview();
       return void renderMain();
     }
@@ -1363,7 +1681,7 @@ async function showProject(id) {
         layout();
       }
       if (keys.length === 1) {
-        if (state.view === "list" || state.view === "people" || NARROW.matches) state.open = keys[0];
+        if (opensWhole() || NARROW.matches) state.open = keys[0];
         else if (!state.order.includes(keys[0])) {
           state.view = "list";
           state.open = keys[0];
@@ -1386,17 +1704,23 @@ async function showProject(id) {
       return;
     }
     const k = e.key.toLowerCase();
-    const move = (d) => {
-      if (!state.order.length) return;
-      const at = state.order.indexOf(state.sel);
-      const next = state.order[Math.max(0, Math.min(state.order.length - 1, at < 0 ? 0 : at + d))];
+    const go = (next) => {
+      if (!next) return;
       if (state.open) state.open = next;
       state.part = null;
       choose(next);
-      main.querySelector(`[data-key="${CSS.escape(next)}"]`)?.scrollIntoView({ block: "nearest" });
+      main.querySelector(`[data-key="${CSS.escape(next)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    const move = (d) => {
+      if (!state.order.length) return;
+      // On the Board, down and up a column.
+      if (state.view === "board") return go(boardStep(0, d));
+      const at = state.order.indexOf(state.sel);
+      go(state.order[Math.max(0, Math.min(state.order.length - 1, at < 0 ? 0 : at + d))]);
     };
     if (k === "j") move(1);
     else if (k === "k") move(-1);
+    else if ((k === "h" || k === "l") && state.view === "board") go(boardStep(k === "l" ? 1 : -1, 0));
     else if (k === "x" && state.sel) {
       toggle(state.sel);
       renderMain();
@@ -1406,7 +1730,7 @@ async function showProject(id) {
       if (i?.url) window.open(i.url, "_blank", "noopener,noreferrer");
     } else if (k === "r") syncNow();
     else if (k === "/") rail.querySelector("input")?.focus();
-    else if (k === "enter" && (state.view === "list" || state.view === "people") && state.sel) {
+    else if (k === "enter" && opensWhole() && state.sel) {
       state.open = state.sel;
       renderMain();
     } else if (k === "escape") {
