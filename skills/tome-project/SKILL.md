@@ -54,6 +54,15 @@ Project's address or its title; left out when only one is open.
   items, a line each as `items` gives it after `[stage · estimate]`, then the pull requests that ask them for a
   review, then what was closed lately. `--sum FIELD|none`; the filters `--milestone`, `--label`, `--repo`,
   `--field`; `--json` (with `by`, the `bys` it can take, and each block's `closed`).
+- `board [P]` → the Board (below): a heading a column, `## In review (4)` (its cards), the furthest along
+  first, then a line a card as `items` gives it; a pull request on an issue's card follows it as `  + <its
+  line>`; in a Project, `  → In progress: <why>` after a card whose Status is behind the facts. Done is
+  folded (`--all` lists it). `--columns stage|FIELD` (a Project's single-select field; Status by default),
+  the filters of `items`, `--json` (with `by` and the `bys` it can take).
+- `tree [P]` → the Tree (below): a line an item, sub-issues indented two spaces under their parent, a parent
+  with `[2/5 done]` (its sub-issues closed of all, as GitHub counts them), `(parent)` before one shown only
+  for what is under it, `owner/name#7  not in this project  "title"` for a parent the project does not hold,
+  and `· 2 closed: <items>` under a parent for its closed sub-issues. The filters of `items`, `--json`.
 - `show [P] <item>` → one item whole, read fresh: body, the last comments, sub-issues, parent, blockers, pull
   requests; a pull request's checks (a failing GitHub Actions job with the end of its log, or `logNote` when
   GitHub has none: it keeps logs 90 days), reviews and their open threads, whether it merges, its files; a
@@ -127,6 +136,30 @@ pull requests that close an issue on it), open, through the filter.
 Say which field was summed when you give the numbers. The numbers are the project's own: a Status as it was
 set and an estimate as it was filled in, not a judgement of anyone's work; report them as they are.
 
+## Board and Tree
+
+Both take what List takes (in a GitHub Project: its board, and on the Board the pull requests off it that
+close an issue on it), through the filter, worked out by the server as `board` and `tree` do.
+
+- **Board, in repos** (and a Project with no Status field): a column a stage worked out from the facts, each
+  item in the furthest one it reached. `In review`: an issue an open pull request (not a draft) closes, and
+  such a pull request closing no open issue. `In progress`: an assigned issue, an issue whose open pull
+  requests are all drafts, and such a draft closing no open issue. `Todo`: an issue with a label, milestone
+  or type, nobody on it and no open pull request. `Triage`: the rest, what `not-triaged` names. `Done`: what
+  was closed in the last 14 days (as People counts it), folded, counted. A pull request that closes an issue
+  in the set is on that issue's card, not one of its own.
+- **Board, in a GitHub Project**: a column an option of its Status, in the Project's order, No Status first
+  (when something has none), the closed cards where their Status is; the last option is folded when all in
+  it are closed. Columns can be another single-select field (open items, no value first) or the stages.
+  A card whose Status is behind the facts (`column-behind`) says where the facts put it.
+- **A card**: its number, title, assignees, labels (a Project: its first two fields), milestone, and a line
+  of facts: its pull requests and their checks, conflicts and reviews (whose review it waits for), closed
+  when, quiet for long, looks like a duplicate of. A column shows 12 cards, then `n more`.
+- **Tree**: a row an item, sub-issues under their parent (at most 8 levels), a parent with its progress;
+  then the items with no parent and no sub-issues, newest change first. A parent the project does not hold is
+  gray, its number and title only, and opens on GitHub. Closed sub-issues are folded under their parent as
+  `n closed`. With a filter, what passes is shown with its parents all the way up.
+
 ## Review
 
 Worked out from the snapshot alone; no model is asked.
@@ -146,9 +179,11 @@ Worked out from the snapshot alone; no model is asked.
 | `main-failing` | the default branch's last checks failed |
 | `unreleased` | pull requests merged since the latest release |
 | `no-status` | an open item on a GitHub Project's board with no Status: a Project's not triaged, in place of `not-triaged` |
+| `column-behind` | a card on a GitHub Project's board whose Status is behind what happened: closed or merged (to a done option), an open pull request ready for review closes it or it is one (to a review option, else progress's), only drafts (to progress's); each in `moves` with `from`, `to` and `why`. Options are found by their names (done, review, progress, 完成, 评审, 进行中, 完了, レビュー, 作業中…); none matches: not reported. Never ahead, never no Status, not in the 5 minutes after it closed |
 | `not-on-board` | an open issue of a repo the Project links, not in the Project; a pull request too, unless it closes an issue on the board or is a bot's |
 
 Report the findings grouped, the worst first (failing, conflicts, due), with the items. Propose; do not change.
+When the person asks to move the cards `column-behind` names, send its `moves` as `field` ops of `apply`.
 
 ## Changing GitHub: apply
 
@@ -205,7 +240,8 @@ it, say what changed (`what` of each `done`) and what was refused and why.
 ## Comments
 
 On the page the person points at an item (C on it), the items they checked in List or People (X, then C), a
-group (a group's heading in Now or List, a person's block in People, or a finding in Review), or a part of an item (a check, a review thread, a
+group (a group's heading in Now or List, a column's title on the Board, a parent's progress in the Tree with
+Shift, a person's block in People, or a finding in Review), or a part of an item (a check, a review thread, a
 file), and writes; or writes about the whole project. **Send** (⌘↵) sends that one comment alone, **Add to
 pending** (⌥↵) keeps it, **Send all** (⇧⌘↵) sends every pending one together, as one batch. A pending comment
 is the person's draft: not yours until it is sent. A group becomes its items at the moment it is sent, and
@@ -213,7 +249,10 @@ the comment keeps them.
 
 - `comments [P]` → the open threads, each with `id`, `n`, `project`, `about` (`item`, `items`, `group`,
   `part`, `project`; a block in People is a `group` `{view: "people", by: <field; none by the person>, who:
-  <login or option, or null>}` whose items are its open ones, not the reviews asked of them nor those closed), `items` (each `key`, `title`, `state` as when it was sent, and `now` when it changed
+  <login or option, or null>}` whose items are its open ones, not the reviews asked of them nor those closed;
+  a column of the Board `{view: "board", by: "stage" or the field, value: <the stage or option, null for No
+  Status>}`, its open items with the pull requests on its cards; a parent in the Tree `{view: "tree", parent:
+  <item>}`, it and the open items under it), `items` (each `key`, `title`, `state` as when it was sent, and `now` when it changed
   since, or `gone`), `part` (`kind` `check` / `review` / `file`, its `name`), `group` and `label`, `messages`,
   `state` (`pending`: leave it; `queued`: sent, no agent took it; `taken`; `answered`: you spoke last) and
   `batch` (the threads sent together share it). `--all` adds the resolved ones.
@@ -232,18 +271,21 @@ To change what a comment asks for, `apply` with `"for": "<its id>"`.
 ## The page
 
 Top: the project's name, its repos or Project, when it was read (click, or R, to read again), whether an agent
-is online, and Review, Changes and Comment. Left: Filter (/), the views (Now, List and People, with how many
+is online, and Review, Changes and Comment. Left: Filter (/), the views (Now, Board, List, Tree and People, with how many
 people), milestones with their progress, labels and repos; for a GitHub Project its iterations and single-select fields. Middle: Now, the
 groups with the chosen item beside them (its checks with the failing job's log, reviews and open threads,
 merge, files; or its sub-issues, parent, blockers and pull requests; its description and last comments), or
 List, a line an item with checkboxes, grouped by milestone (a Project: by Status, or another field) with the
-Project's fields as columns, or People, a block a person (the gh login first): their numbers by stage, a bar
+Project's fields as columns, or Board, the columns above side by side (Columns picks the field in a Project,
+kept in this browser; on a phone they stack and fold), or Tree, the sub-issues indented under their parent
+(the triangle folds them), or People, a block a person (the gh login first): their numbers by stage, a bar
 colored by stage (full for the largest sum), then their items (stage, estimate, iteration, pull requests,
 quiet; 12, then Show more), the reviews asked of them and what was closed in the last 14 days (Show n); No one
 folded; By picks the person or a single-select field and Sum the number field, both kept for the project in
 this browser. The filter on the left counts in People too, and the server works it out, as `people` does. Right: Comments, Review (a finding lights its items up; comment on them) or
-Changes (what was sent, with Undo). Keys: J / K next and previous, X check, C comment, O open on GitHub, R
-read again, / filter, Esc back. In English, Chinese and Japanese, by the browser's language.
+Changes (what was sent, with Undo). Keys: J / K next and previous (on the Board, in the column; H / L the
+next column), X check, C comment, O open on GitHub, R read again, / filter, Esc back. In English, Chinese and
+Japanese, by the browser's language.
 
 ## A GitHub Project and gh's scopes
 
@@ -257,8 +299,8 @@ asks GitHub about a Project.
 
 - Writing on GitHub in the person's name (comments, issues, reviews), merging, and changes that cannot be
   undone: the person does those on GitHub.
-- A Project's board view, saving views, and telling when a Project's column has fallen behind what happened
-  or a progress update is old: later.
+- Moving cards on the page (drag, or a button that moves the cards behind the facts: you move them with
+  `apply` when asked), saving views, a Project's progress updates and its roadmap: later.
 - Notifications, Discussions, GitHub Actions' settings, and repos gh's login cannot see.
 - It listens on this computer only, and on the tailnet while shared (`share`).
 

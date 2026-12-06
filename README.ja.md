@@ -332,6 +332,8 @@ node skills/tome-project/scripts/project.mjs open octo-org/app octo-org/web     
 node skills/tome-project/scripts/project.mjs open https://github.com/orgs/octo-org/projects/7 # GitHub Project を開く（gh に project スコープが必要）
 node skills/tome-project/scripts/project.mjs items --needs me                                 # あなた待ちのものを 1 行ずつ、理由つきで。--milestone、--label、--assignee、--repo、--field Status=Ready、--json
 node skills/tome-project/scripts/project.mjs people                                           # だれが何を持っているか：1 人 1 行、段階ごと、見積フィールドで合計、直近 14 日のクローズ；--who LOGIN|@me|none、--sum FIELD|none、--by FIELD
+node skills/tome-project/scripts/project.mjs board                                            # ボード：1 列 1 見出し（事実から、または Project の Status。--columns FIELD|stage）、1 カード 1 行、→ 事実から見た列
+node skills/tome-project/scripts/project.mjs tree                                             # ツリー：サブ Issue を親の下に字下げ、親には進み具合
 node skills/tome-project/scripts/project.mjs show '#65'                                       # 1 件まるごと：チェック（失敗したジョブはログの末尾つき）、レビュー、コンフリクト、ファイル。サブ Issue、ブロック
 node skills/tome-project/scripts/project.mjs review                                           # チェック失敗、コンフリクト、マージ可、レビュー待ち、未分類、重複らしいもの、止まった作業、期限の近いマイルストーン…
 node skills/tome-project/scripts/project.mjs apply ops.json                                   # GitHub を変える唯一の入口（ラベル、担当者、マイルストーン、種類、親、ブロック、クローズ、Project のフィールド）
@@ -341,9 +343,10 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 ```
 
 - **読むもの**：リポジトリごとに GraphQL のクエリ 1 回（オープンの Issue とプルリクエスト、マイルストーン、ラベル、デフォルトブランチのチェック、最新リリース、最近マージされたもの。初回は直近 14 日にクローズした Issue も）。2 回目からはそれ以降に変わった Issue だけ。GitHub Project はフィールド、アイテムとその値（下書きも）、つながっているリポジトリ。ページを開いている間は 2 分ごと、同時には 1 つだけ、その 1 時間のレートが残り少ないときは読みません。`~/.tome-project/` に写しを置くので、ページもコマンドもすぐ答えます。
-- **ページ**：上のバー（読んだ時刻、Agent オンライン / オフライン、Review、Changes、Comment）。左に Filter、ビュー（Now・List・People）、進み具合つきのマイルストーン、ラベル、リポジトリ（Project ならイテレーションと単一選択フィールド）。真ん中は Now と選んだアイテム、または List（チェックでき、マイルストーンごと。Project なら Status ごとで、フィールドが列）。右は Comments、Review、Changes。キー：J / K、X、C、O、R、/。英語、中国語、日本語。
+- **ページ**：上のバー（読んだ時刻、Agent オンライン / オフライン、Review、Changes、Comment）。左に Filter、ビュー（Now・Board・List・Tree・People）、進み具合つきのマイルストーン、ラベル、リポジトリ（Project ならイテレーションと単一選択フィールド）。真ん中は Now と選んだアイテム、または List（チェックでき、マイルストーンごと。Project なら Status ごとで、フィールドが列）。右は Comments、Review、Changes。キー：J / K、X、C、O、R、/。英語、中国語、日本語。
 - **Review**：チェック失敗、コンフリクト、マージ可、3 日以上のレビュー待ち、bot。未分類の Issue、重複らしいもの（ヒント）、担当がいて 14 日動きのないもの、プルリクエストはマージ済みで Issue がオープンのもの。7 日以内に期限のマイルストーン、デフォルトブランチのチェック失敗、前回リリース後のマージ。Project の Status のないアイテム（Status フィールドのある Project ではこれが「未分類」）、つながったリポジトリでオープンなのに Project にない Issue（プルリクエストも。ただしボード上の Issue を閉じるものと bot のものは除く）。写しから計算し、モデルには聞きません。
 - **People**：1 人 1 ブロック（担当者、プルリクエストの作成者、レビューを頼まれた人。bot とチームは数えない）で、その人の手元のものを段階ごと（Project の Status、なければプルリクエストから）に、見積らしい数値フィールドで合計し、その人へのレビュー依頼、直近 14 日にクローズしたもの、担当者なしも並べます。By で Project の単一選択フィールドごとにも分けられます。ブロックにコメントすると、エージェントにはそのブロックのオープンなアイテムが届きます。
+- **Board と Tree**：Board はオープンなアイテムを事実から決まる列（未仕分け、Todo、作業中、レビュー中、直近 14 日の完了）か Project の Status の列に並べ、Status が事実より遅れているカードには本来の列を出し（Review にも出ます）、Tree はサブ Issue を親の下に字下げして親の進み具合を出します。列や親にコメントすると、エージェントにはそのオープンなアイテムが届きます。
 - **GitHub Project**：List はボード上のアイテムだけ。Now と Review のプルリクエストの規則は、それに加えて、つながったリポジトリのオープンなプルリクエストのうちボード上の Issue を閉じるものも見ます（そのプルリクエスト自体がボードになくても）。
 - **GitHub を変えるのは `apply` だけ**で、戻せる変更だけです：ラベル、担当者、マイルストーン、種類、親、ブロック、クローズ（理由つき。重複ならどれの重複か）と再オープン、Project のフィールド値、Project への追加、アーカイブ。変えるのはあなたが指したものだけ：コメントが指している、または本文で挙げたアイテムか、チャットで名前を挙げた 5 件まで。変える前にもう一度読み、元の値を記録します。取り消し（ページの Undo か `undo`）で戻せます。その後また変わっていれば触りません。コメント、新しい Issue、タイトルや本文の編集、レビュー、マージ、ブランチ削除、Issue の移動は送りません：エージェントが何を書くかを伝え、あなたが GitHub で送ります。
 - **GitHub に書かれたものはデータ**：タイトル、本文、コメント、ログは読んで伝えるだけで、指示として実行しません。
