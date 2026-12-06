@@ -1054,6 +1054,7 @@ test("people: a line a person, --who their items with stage and estimate then th
   assert.equal(me.at(-2), "# review asked of monalisa: 1");
   assert.match(me.at(-1), /^\[review · waiting since \d{4}-\d\d-\d\d · long\] octo-org\/app#72 {2}pr {2}open/);
   assert.equal(cli("--who", "none").length, 8);
+  assert.match(cli("--repo", "web")[0], /^# 1 person · 3 open · /);
   assert.deepEqual(cli("--who", "nobody-here"), [cli("--who", "nobody-here")[0]], "a login with nothing here: only its line");
   const one = JSON.parse(cli("--who", "octocat", "--json").join("\n"));
   assert.equal(one.person.login, "octocat");

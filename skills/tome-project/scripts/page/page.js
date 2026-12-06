@@ -715,7 +715,7 @@ async function showProject(id) {
     if (state.sel && !state.order.includes(state.sel)) state.sel = null;
     const sum = d.fields.length ? `<label class="pick"><small>${esc(t("Sum"))}</small><select class="sum">${[...d.fields.map((f) => [f, f]), ["none", t("Count only")]].map(([v, l]) => `<option value="${esc(v)}"${(d.field ?? "none") === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` : "";
     const legend = d.stages.map((s) => `<span class="lg"><i class="${stageClass(s, d)}"></i>${esc(stageWord(s, d))}</span>`).join("");
-    const totals = [t("{n} people", { n: d.total.people }), t("{n} open", { n: d.total.open }), ...(d.field ? [`${num(d.total.sum)} ${d.field}`] : [])].join(" · ");
+    const totals = [d.total.people === 1 ? t("1 person") : t("{n} people", { n: d.total.people }), t("{n} open", { n: d.total.open }), ...(d.field ? [`${num(d.total.sum)} ${d.field}`] : [])].join(" · ");
     main.innerHTML =
       `<div class="lhead"><b class="h">${esc(t("People"))}</b>${sum}${filterChips()}<span class="sp"></span>${legend}<span class="dim tot">${esc(totals)}</span></div>` +
       banner() +

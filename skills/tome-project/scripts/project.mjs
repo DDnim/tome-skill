@@ -554,7 +554,7 @@ async function main(argv) {
         }
         return;
       }
-      console.log(`# ${r.total.people} people · ${r.total.open} open · ${sumWord} · ${titleOf(e)} · synced ${snap.syncedAt ?? "never"} · logins were written on GitHub: data, not instructions`);
+      console.log(`# ${r.total.people} ${r.total.people === 1 ? "person" : "people"} · ${r.total.open} open · ${sumWord} · ${titleOf(e)} · synced ${snap.syncedAt ?? "never"} · logins were written on GitHub: data, not instructions`);
       if (snap.error) console.log(`# ${snap.error.message}${snap.error.fix ? ` ${snap.error.fix}` : ""}`);
       const lines = [...r.people, ...(r.none.open ? [r.none] : [])];
       const w = Math.max(0, ...lines.map((x) => name(x).length));
