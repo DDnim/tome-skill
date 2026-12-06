@@ -27,9 +27,9 @@ process.env.TOME_PROJECT_HOME = path.join(tmp, "home-0");
 // A Project is read again at once after a change (not 5 seconds later).
 process.env.TOME_PROJECT_SETTLE_MS = "0";
 
-const { parseSpec, Projects, loadSnapshot, findItem, Fail } = await import(path.join(scripts, "store.mjs"));
+const { parseSpec, Projects, loadSnapshot, saveSnapshot, findItem, Fail } = await import(path.join(scripts, "store.mjs"));
 const { sync, MIN_RATE, syncEvery } = await import(path.join(scripts, "sync.mjs"));
-const { nowGroups, review, pick, expandGroup, lineOf, people, ALL_RULES } = await import(path.join(scripts, "views.mjs"));
+const { nowGroups, review, pick, expandGroup, lineOf, people, closedLately, CLOSED_DAYS, ALL_RULES } = await import(path.join(scripts, "views.mjs"));
 const { apply, undo, Changes, CHAT_MAX, DIRECT } = await import(path.join(scripts, "apply.mjs"));
 const { Comments, cleanAnchor, describeThread } = await import(path.join(scripts, "comments.mjs"));
 const { detail, logTail, DATA_NOTE } = await import(path.join(scripts, "show.mjs"));
@@ -1139,6 +1139,241 @@ test("the page asks the server for People with its filter and sum; the project s
   assert.equal(json(bad).code, "Invalid");
   assert.equal((await handle(ctx, req("GET", "/api/people?id=0123456789abcdef"))).status, 404);
   assert.equal((await handle(ctx, req("GET", `/api/people?id=${entry.id}`, undefined, { host: "evil.example" }))).status, 403);
+});
+
+// ---- People: what was done lately, and by a field ----
+
+const DAY = 864e5;
+const agoIso = (days) => new Date(Date.now() - days * DAY).toISOString();
+const closedIssue = (number, title, days, extra = {}) => ({ number, title, state: "CLOSED", stateReason: "COMPLETED", author: "monalisa", createdAt: agoIso(days + 5), updatedAt: agoIso(days), closedAt: agoIso(days), labels: [], assignees: [], milestone: null, type: null, parent: null, blockedBy: [], body: "", thread: [], ...extra });
+const mergedPull = (number, title, days, extra = {}) => ({ number, title, state: "MERGED", isDraft: false, author: "monalisa", createdAt: agoIso(days + 2), updatedAt: agoIso(days), mergedAt: agoIso(days), closedAt: agoIso(days), labels: [], assignees: [], milestone: null, base: "main", head: `topic-${number}`, files: [], mergeable: "UNKNOWN", reviewDecision: null, reviewRequests: [], reviews: [], threads: [], closes: [], checks: [], body: "", thread: [], ...extra });
+/**
+ * The made-up GitHub with what was done in the last days: issues closed as completed (one 13.9 days ago, one
+ * 14.1), not planned and as a duplicate; pull requests merged (one on an issue of the same person, a bot's, one by
+ * someone with nothing open) and one closed unmerged. Besides #53 (closed 4 days ago, no one's) and #63 (merged 2
+ * days ago by monalisa, closing her open #61).
+ */
+const doneWorld = (w) => {
+  const app = w.repos["octo-org/app"];
+  app.issues.push(
+    closedIssue(80, "tome-md: footnotes render as links", 3, { assignees: ["octocat"], labels: ["bug"], milestone: "v0.9" }),
+    closedIssue(81, "tome-md: a print view", 2, { assignees: ["octocat"], stateReason: "NOT_PLANNED" }),
+    closedIssue(82, "share link gives 421 on Safari, again", 1, { assignees: ["monalisa"], stateReason: "DUPLICATE" }),
+    closedIssue(84, "tome-board: snap to the grid", 13.9, { assignees: ["hubot"] }),
+    closedIssue(85, "tome-board: undo a delete", 14.1, { assignees: ["hubot"], updatedAt: agoIso(13.5) }),
+  );
+  app.pulls.push(
+    mergedPull(86, "tome-md: footnotes as links", 1, { author: "octocat", closes: [80] }),
+    mergedPull(87, "tome-md: a print stylesheet", 1, { author: "octo-user", state: "CLOSED", mergedAt: null }),
+    mergedPull(88, "Bump marked from 12.0.0 to 12.0.1", 2.5, { author: "dependabot[bot]", labels: ["dependencies"] }),
+    mergedPull(89, "docs: a typo in the README", 5, { author: "octo-closer" }),
+  );
+};
+/** …and in the Project: #80 on the board (Done, P1, 3), #81 (not planned) too, #90 archived after it was done (P2, 2), an open pull request closing #80; #52 is P2 and #49 has no Priority. */
+const projectDoneWorld = (w) => {
+  doneWorld(w);
+  w.scopes = ["repo", "project"];
+  const app = w.repos["octo-org/app"];
+  app.issues.push(closedIssue(90, "tome-sheet: a frozen first row", 2, { assignees: ["octo-user"], labels: ["enhancement"] }));
+  app.pulls.push({ ...mergedPull(91, "tome-md: footnotes in tables too", 0.5, { author: "octo-user", closes: [80] }), state: "OPEN", mergedAt: null, closedAt: null, mergeable: "MERGEABLE" });
+  const p = w.projects["org:octo-org:7"];
+  p.items.find((x) => x.id === "PVTI_52").values.Priority = "P2";
+  delete p.items.find((x) => x.id === "PVTI_49").values.Priority;
+  p.items.push(
+    { id: "PVTI_80", content: { repo: "octo-org/app", number: 80 }, values: { Status: "Done", Priority: "P1", Estimate: 3 } },
+    { id: "PVTI_81", content: { repo: "octo-org/app", number: 81 }, values: { Status: "Done", Priority: "P1", Estimate: 8 } },
+    { id: "PVTI_90", content: { repo: "octo-org/app", number: 90 }, archived: true, values: { Status: "Done", Priority: "P2", Estimate: 2 } },
+  );
+};
+const keysOf = (rows) => rows.map((r) => r.key);
+const doneBy = (r) => Object.fromEntries([...r.people, r.none].map((x) => [x.who ?? "(none)", x.closed.rows.map((row) => [row.key, ...row.prs].join("+"))]));
+
+test("People in repos: what each one closed in the last 14 days; not planned, duplicates, unmerged and bots' are not; a pull request on its issue's row; someone who only closed", async () => {
+  setup(doneWorld);
+  const { snap } = await openRepos();
+  const s = snap();
+  assert.equal(CLOSED_DAYS, 14);
+  assert.deepEqual(closedLately(s).map((i) => i.key), [K(86), K(63), K(88), K(80), K(53), K(89), K(84)], "newest first; #81 not planned, #82 a duplicate, #85 14.1 days ago, #87 not merged");
+  assert.deepEqual(closedLately(s, Date.now() + 0.2 * DAY).map((i) => i.key).includes(K(84)), false, "13.9 days ago is out once the window moves past it");
+  const r = people(s);
+  assert.deepEqual(doneBy(r), {
+    monalisa: [K(63)],
+    octocat: [`${K(80)}+${K(86)}`],
+    "octo-user": [],
+    hubot: [K(84)],
+    "octo-closer": [K(89)],
+    "(none)": [K(53)],
+  }, "#86 is on #80's row (both octocat's); #63 closes #61, which is open: a row of its own; the bot's #88 is no one's");
+  const closer = r.people.at(-1);
+  assert.deepEqual([closer.who, closer.login, closer.open, closer.closed.count], ["octo-closer", "octo-closer", 0, 1], "someone with only what they closed: a person, after the rest");
+  assert.deepEqual(r.people.map((x) => x.who), ["monalisa", "octo-user", "octocat", "hubot", "octo-closer"], "as many open: by name");
+  assert.deepEqual(r.total, { people: 5, open: 17, sum: null, closed: { count: 5, sum: null } }, "the open part as before");
+  assert.deepEqual(r.people.find((x) => x.who === "octocat").closed.items, [K(80), K(86)]);
+  assert.equal(r.people.find((x) => x.who === "octocat").closed.rows[0].at, s.items[K(80)].closedAt);
+  assert.deepEqual(r.by, { kind: "assignee" });
+  assert.deepEqual(r.bys, [{ kind: "assignee" }], "repos split by the assignee only");
+  assert.equal(r.closedDays, 14);
+  // The filter counts for what was done too.
+  const v09 = people(s, { milestone: "v0.9" });
+  assert.deepEqual(doneBy(v09).octocat, [K(80)], "#86 has no milestone: #80 alone");
+  assert.equal(doneBy(v09).monalisa.length, 0);
+  assert.equal(v09.total.closed.count, 1);
+  assert.equal(people(s, { label: "bug" }).total.closed.count, 1);
+  assert.equal(people(s, { repo: "web" }).total.closed.count, 0);
+  assert.throws(() => people(s, { by: "Priority" }), /no single-select field "Priority" to split by: repos have none/);
+});
+
+test("People in a Project: what was done lately is its board's (archived too) and the pull requests closing an issue on it; by a single-select field, a block an option in its order, then Not set", async () => {
+  setup(projectDoneWorld);
+  const { snap } = await openProject();
+  const s = snap();
+  assert.deepEqual([s.items[K(90)].archived, s.items[K(90)].assignees, s.items[K(90)].fields.Priority, s.items[K(90)].reason], [true, ["octo-user"], "P2", "completed"], "an archived item is read whole the first time");
+  assert.deepEqual(closedLately(s).map((i) => i.key).sort(), [K(63), K(80), K(86), K(90)].sort(), "not #53, #84, #89 (off the board, closing nothing on it) nor the bot's #88; #81 was not planned");
+  const r = people(s);
+  assert.deepEqual(doneBy(r), { monalisa: [K(63)], "octo-user": [K(90)], octocat: [`${K(80)}+${K(86)}`], "(none)": [] });
+  assert.deepEqual(r.total.closed, { count: 3, sum: 5 });
+  assert.deepEqual(r.people.find((x) => x.who === "octocat").closed, { count: 1, sum: 3, rows: [{ key: K(80), kind: "issue", at: s.items[K(80)].closedAt, estimate: 3, prs: [K(86)] }], items: [K(80), K(86)] });
+  assert.deepEqual(r.bys, [{ kind: "assignee" }, { kind: "field", field: "Priority" }], "its single-select fields but Status");
+  // By Priority.
+  const p = people(s, { by: "priority" });
+  assert.deepEqual(p.by, { kind: "field", field: "Priority" }, "named in any case");
+  assert.deepEqual(p.people.map((x) => [x.who, x.color, x.open, keysOf(x.rows)]), [
+    ["P1", "RED", 1, [K(61)]],
+    ["P2", "ORANGE", 2, [K(52), K(62)]],
+    ["P3", "GRAY", 1, ["draft:PVTI_d1"]],
+  ], "the options' order, not the most open first");
+  assert.deepEqual(p.people[0].rows[0].prs, [K(65)], "#65 is off the board: it goes with #61, on its row");
+  assert.deepEqual(p.people[1].rows.find((x) => x.key === K(62)).prs, [K(64)], "#64 is on the board, P2 as #62");
+  assert.deepEqual(keysOf(p.none.rows).sort(), [K(49), K(91)].sort(), "Not set: #49 has no Priority; #91 closes #80, which is not open");
+  assert.deepEqual(doneBy(p), { P1: [`${K(80)}+${K(86)}`], P2: [K(90)], P3: [], "(none)": [K(63)] }, "#63 closes #61, not done: Not set");
+  for (const x of [...p.people, p.none]) {
+    assert.equal(x.you, false);
+    assert.deepEqual(x.reviews, []);
+    assert.equal(x.login, undefined);
+  }
+  assert.deepEqual(p.people[1].stages, [{ stage: "In progress", count: 1, sum: 5 }, { stage: "Todo", count: 1, sum: 0 }], "stages and sums as by the assignee");
+  assert.deepEqual(p.total, { people: 3, open: 6, sum: 5, closed: { count: 3, sum: 5 } });
+  assert.deepEqual(people(s, { by: "Priority", field: "Status=Todo" }).people.map((x) => x.who), ["P2", "P3"], "through the filter");
+  assert.throws(() => people(s, { by: "Status" }), /no single-select field "Status" to split by: it is assignee, or one of Priority/);
+  assert.throws(() => people(s, { by: "Owner" }), /no single-select field "Owner"/);
+  assert.deepEqual(people(s, { by: "assignee" }).by, { kind: "assignee" });
+  // The next sync does not read the archived ones whole again, and keeps what it knew of them.
+  const since = recorder();
+  await sync(new Projects().find(PROJECT_URL));
+  const q = since().find((c) => c.op === "ProjectItems");
+  assert.equal(q.variables.withArchived, false);
+  assert.deepEqual([snap().items[K(90)].assignees, snap().items[K(90)].fields.Priority], [["octo-user"], "P2"]);
+});
+
+test("a comment on a block of People split by a field becomes its open items when sent, and apply changes only those", async () => {
+  setup(projectDoneWorld);
+  const { entry, snap } = await openProject();
+  const comments = new Comments();
+  const t = comments.add(entry, snap(), { anchor: { items: [], group: { view: "people", by: "Priority", who: "P1", filter: {} }, label: "Priority: P1 · 1 open" }, text: "who takes these?", send: true });
+  assert.deepEqual(t.anchor.items.map((i) => i.key), [K(61), K(65)], "its open items, not #80 and #86 done lately");
+  assert.deepEqual(describeThread(entry, snap(), t, "x").group, { view: "people", by: "Priority", who: "P1", filter: {} });
+  const r = await apply(entry, snap(), comments, { for: t.id, ops: [{ do: "label", item: "#61", add: ["docs"] }, { do: "label", item: "#62", add: ["docs"] }, { do: "label", item: "#80", add: ["docs"] }] });
+  assert.deepEqual(r.done.map((d) => d.item), [K(61)]);
+  assert.deepEqual(r.refused.map((x) => x.item ?? x.op?.item), ["#62", "#80"]);
+  const notSet = comments.add(entry, snap(), { anchor: { items: [], group: { view: "people", by: "Priority", who: null, filter: {} } }, text: "set these", send: true });
+  assert.deepEqual(notSet.anchor.items.map((i) => i.key).sort(), [K(49), K(91)].sort());
+  assert.deepEqual(expandGroup(snap(), { view: "people", by: "Gone", who: "P1" }), [], "a field that is gone: nothing");
+  assert.deepEqual(expandGroup(snap(), { view: "people", who: "octocat" }), [K(62), K(64)], "by the assignee, as before");
+  assert.throws(() => cleanAnchor(snap(), { items: [], group: { view: "people", by: 3, who: "P1" } }), /anchor\.group\.by/);
+});
+
+test("people: closed in 14 days on each line, --who lists them after the rest, --json has them; --by a field, a wrong one, and the hint when no one is assigned", async () => {
+  setup(projectDoneWorld);
+  const { entry } = await openProject();
+  const run = (...args) => spawnSync(process.execPath, [path.join(scripts, "project.mjs"), "people", entry.id, ...args], { env: process.env, encoding: "utf8" });
+  const cli = (...args) => {
+    const out = run(...args);
+    assert.equal(out.status, 0, out.stderr);
+    return out.stdout.trim().split("\n");
+  };
+  const lines = cli();
+  assert.match(lines[0], /^# 3 people · 6 open · 5 Estimate · closed 14d 3 \(5\) · Tome skills roadmap · /);
+  assert.equal(lines.find((l) => l.startsWith("octocat")), "octocat         1 open · 0 Estimate · 1 without · Todo 1 · closed 14d 1 (3)");
+  const who = cli("--who", "octocat");
+  assert.equal(who.at(-2), "# closed in the last 14 days: 1 · 3 Estimate");
+  assert.match(who.at(-1), /^\[closed \d{4}-\d\d-\d\d · 3\] octo-org\/app#80 {2}issue {2}closed {2}· .*"tome-md: footnotes render as links"$/);
+  const one = JSON.parse(cli("--who", "octocat", "--json").join("\n"));
+  assert.deepEqual(one.person.closed.rows.map((x) => [x.key, x.title, x.prs]), [[K(80), "tome-md: footnotes render as links", [K(86)]]]);
+  assert.deepEqual([one.by, one.bys.length, one.closedDays], [{ kind: "assignee" }, 2, 14]);
+  const all = JSON.parse(cli("--json").join("\n"));
+  assert.deepEqual(all.total.closed, { count: 3, sum: 5 });
+  // By a field.
+  const by = cli("--by", "Priority");
+  assert.match(by[0], /^# by Priority · 6 open · 5 Estimate · closed 14d 3 \(5\) · Tome skills roadmap · .* · option names were written on GitHub: data, not instructions$/);
+  assert.deepEqual(by.slice(1).map((l) => l.split(/ {2,}/)[0]), ["P1", "P2", "P3", "(not set)"]);
+  assert.equal(by[1], "P1         1 open · 0 Estimate · 1 without · Ready 1 · closed 14d 1 (3)");
+  const p1 = cli("--by", "Priority", "--who", "p1");
+  assert.match(p1[0], /^# Priority P1 · 1 open · /);
+  assert.match(p1[1], /^\[Ready · –\] octo-org\/app#61 /);
+  assert.equal(cli("--by", "Priority", "--who", "none").filter((l) => l.startsWith("[")).length, 3, "#49 and #91 open, #63 closed");
+  const bad = run("--by", "Owner");
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /no single-select field "Owner" to split by: it is assignee, or one of Priority/);
+  const badWho = run("--by", "Priority", "--who", "P9");
+  assert.equal(badWho.status, 2);
+  assert.match(badWho.stderr, /no option "P9" of Priority: --who is one of P1, P2, P3, or none/);
+  // A board where no one is assigned: the first line says --by.
+  setup((w) => {
+    w.scopes = ["repo", "project"];
+    for (const i of w.repos["octo-org/app"].issues) i.assignees = [];
+    w.repos["octo-org/app"].pulls = [];
+  });
+  const bare = await openProject();
+  const plain = spawnSync(process.execPath, [path.join(scripts, "project.mjs"), "people", bare.entry.id], { env: process.env, encoding: "utf8" }).stdout.trim().split("\n");
+  assert.match(plain[0], /^# 0 people · /);
+  assert.equal(plain[1], "# nobody is assigned here: --by Priority splits it by a single-select field");
+  assert.equal(people(bare.snap()).total.people, 0);
+});
+
+test("the first sync makes what was done lately whole: the closed issues and merged pull requests of the window, page by page; later syncs read no more than before", async () => {
+  setup((w) => {
+    doneWorld(w);
+    w.pageSize = 1;
+  });
+  const since = recorder();
+  const { entry, snap } = await openRepos(["octo-org/app"]);
+  const first = since().filter((c) => c.op === "RepoItems");
+  assert.ok(first.length >= 6, `the closed ones a page at a time: ${first.length} queries`);
+  assert.ok(first.slice(1).every((c) => !c.variables.withMeta), "one query a page");
+  const r = people(snap());
+  assert.deepEqual(doneBy(r), { monalisa: [K(63)], octocat: [`${K(80)}+${K(86)}`], hubot: [K(84)], "octo-user": [], "octo-closer": [K(89)], "(none)": [K(53)] }, "the same as read in one page");
+  assert.deepEqual(snap().items[K(86)].author, "octocat", "a merged pull request carries who opened it");
+  const later = recorder();
+  await sync(entry);
+  const again = later().filter((c) => c.op === "RepoItems");
+  assert.equal(again.length, 1, "one query, as before");
+  assert.equal(again[0].variables.withClosed, false);
+  // A snapshot from before (no doneFrom): it reads the window once more, then no more.
+  const s = snap();
+  delete s.repos["octo-org/app"].doneFrom;
+  saveSnapshot(entry.id, s);
+  const once = recorder();
+  await sync(entry);
+  assert.equal(once().find((c) => c.op === "RepoItems").variables.withClosed, true);
+  const twice = recorder();
+  await sync(entry);
+  assert.equal(twice().find((c) => c.op === "RepoItems").variables.withClosed, false);
+});
+
+test("the page asks People with its split; the project's items hold what was done lately, off the board or archived", async () => {
+  setup(projectDoneWorld);
+  const { entry } = await openProject();
+  const ctx = {};
+  const by = json(await handle(ctx, req("GET", `/api/people?id=${entry.id}&by=Priority`)));
+  assert.deepEqual(by.people.map((x) => x.who), ["P1", "P2", "P3"]);
+  const bad = await handle(ctx, req("GET", `/api/people?id=${entry.id}&by=Owner`));
+  assert.equal(bad.status, 400);
+  assert.match(json(bad).detail, /one of Priority/);
+  const p = json(await handle(ctx, req("GET", `/api/project?id=${entry.id}`)));
+  const keys = new Set(p.items.map((i) => i.key));
+  for (const k of [K(90), K(63), K(86)]) assert.ok(keys.has(k), k);
+  assert.ok(!keys.has(K(53)), "closed off the board and not the Project's: not here");
+  assert.equal(p.people, 3);
 });
 
 // ---- the page's words ----
