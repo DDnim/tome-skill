@@ -1,0 +1,10 @@
+{
+  "name": "tome-studio-abstract-tests",
+  "private": true,
+  "description": "Tests of the tome-studio-abstract skill (skills/tome-studio-abstract/scripts). The skill itself needs no build and no packages.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}
