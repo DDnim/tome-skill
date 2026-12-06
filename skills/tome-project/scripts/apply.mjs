@@ -786,6 +786,8 @@ export async function undo(entry, snap, id, { by = "agent" } = {}) {
     if (!change) throw new Fail("NotFound", `no change ${id}`);
     if (change.undoOf) return { refused: `${id} is itself the undo of ${change.undoOf}: an undo is not undone (send the change again instead)`, code: "undo-of-undo" };
     if (change.undone) return { refused: `${id} was put back already (${change.undone.by})`, code: "undone" };
+    // What cannot be taken back (a merge, a deleted issue…), or a draft made an issue: no way back on GitHub.
+    if (change.noUndo) return { refused: change.noUndo, code: change.noUndoCode ?? "no-undo" };
     if (undoingNow(change, log.file)) return { refused: `${id} is being put back already`, code: "undoing" };
     change.undoing = { at: now(), pid: process.pid };
     UNDOING.add(mark);
