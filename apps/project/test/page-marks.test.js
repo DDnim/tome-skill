@@ -118,7 +118,7 @@ test("what cannot be taken back: its buttons say what they send, and its facts s
     ["Into", "main", false],
     ["Head commit", "ccccccc", false],
     ["Checks", "failing", true],
-    ["Review", "review required", true],
+    ["Review decision", "review required", true],
     ["Conflicts", "none", false],
     ["Its branch after", "deleted (the repo's setting)", false],
   ]);

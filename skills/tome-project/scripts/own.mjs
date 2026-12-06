@@ -130,7 +130,9 @@ async function branchFacts(c, x) {
 
 async function transferFacts(c, x) {
   const got = await issueNow(x.item);
-  const base = { kind: "transfer", item: x.item, from: split(x.item).repo, to: x.to, createLabels: x.createLabels === true };
+  // The labels the repo it goes to lacks are lost there, unless they are made there: as proposed, or as the person chose on its button.
+  const create = typeof x.own?.createLabels === "boolean" ? x.own.createLabels : x.createLabels === true;
+  const base = { kind: "transfer", item: x.item, from: split(x.item).repo, to: x.to, createLabels: create };
   if (!got) return { ...base, can: false, why: "gone", warn: [] };
   const { r, issue } = got;
   const { owner, name } = split(`${x.to}#0`);
@@ -140,7 +142,7 @@ async function transferFacts(c, x) {
   const there = new Set((to?.labels?.nodes ?? []).map((l) => l.name.toLowerCase()));
   const missing = labels.filter((l) => !there.has(l.toLowerCase()));
   const why = !to ? "no-repo" : to.nameWithOwner === r.nameWithOwner ? "same-repo" : to.owner?.login?.toLowerCase() !== r.nameWithOwner.split("/")[0].toLowerCase() ? "other-owner" : r.isArchived ? "archived" : to.isArchived ? "archived-to" : !WRITE.includes(r.viewerPermission) || !WRITE.includes(to.viewerPermission) ? "permission" : null;
-  return { ...base, id: issue.id, repoId: to?.id ?? null, title: issue.title, state: lower(issue.state), labels, lost: x.createLabels === true ? [] : missing, made: x.createLabels === true ? missing : [], can: !why, why, warn: [] };
+  return { ...base, id: issue.id, repoId: to?.id ?? null, title: issue.title, state: lower(issue.state), labels, lost: create ? [] : missing, made: create ? missing : [], can: !why, why, warn: [] };
 }
 
 async function deleteFacts(c, x) {
@@ -267,10 +269,10 @@ export const OWN = {
     async check(c, p, x) {
       const f = await transferFacts(c, x);
       if (!f.can) throw held(f.why);
-      Object.assign(x, { issueId: f.id, repoId: f.repoId });
+      Object.assign(x, { issueId: f.id, repoId: f.repoId, create: f.createLabels });
     },
     async send(c, p, x) {
-      const d = await ghChange("mutation TransferIssue($input: TransferIssueInput!) { transferIssue(input: $input) { issue { id number url repository { nameWithOwner } } } }", { input: { issueId: x.issueId, repositoryId: x.repoId, createLabelsIfMissing: x.createLabels === true } });
+      const d = await ghChange("mutation TransferIssue($input: TransferIssueInput!) { transferIssue(input: $input) { issue { id number url repository { nameWithOwner } } } }", { input: { issueId: x.issueId, repositoryId: x.repoId, createLabelsIfMissing: x.create === true } });
       const n = d.transferIssue?.issue;
       return { key: x.item, id: x.issueId, to: x.to, ...(n?.repository ? { now: keyOf(n.repository.nameWithOwner, n.number), url: n.url } : {}) };
     },

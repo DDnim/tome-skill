@@ -418,3 +418,20 @@ test("Undo's notes and refusals are codes the page words: an edit's history, an 
   // The log keeps them for the page too.
   assert.deepEqual(new Changes(entry.id).get(edit.change).notes, [{ code: "edit-history" }]);
 });
+
+test("a transfer: the labels the other repo lacks are lost there, unless the person chooses on its button to make them there", async () => {
+  const gh = setup();
+  const { entry, snap } = await openRepos();
+  const ctx = {};
+  const [move] = await propose(entry, snap, [{ do: "transfer", item: "#44", to: "web" }]);
+  const f = await facts(ctx, entry, move);
+  assert.deepEqual([f.facts.lost, f.facts.made, f.facts.createLabels], [["docs"], [], false]);
+  const since = recorder();
+  await confirm(ctx, entry, f, { createLabels: true });
+  assert.equal(mutations(since(), "transferIssue")[0].input.createLabelsIfMissing, true);
+  const w = gh.get();
+  const there = w.repos["octo-org/web"].issues.find((i) => i.title === "CHANGELOG and version numbers");
+  assert.deepEqual(there.labels, ["docs"]);
+  // Not a word of the proposal changed: what the agent proposed is what was sent, with the person's choice.
+  assert.equal(kept(entry, move).content.createLabels, false);
+});

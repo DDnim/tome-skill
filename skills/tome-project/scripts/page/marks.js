@@ -306,7 +306,7 @@ export function ownFacts(x, f, { t }) {
     const checks = { success: t("passed"), failure: t("failing"), error: t("failing"), pending: t("running"), expected: t("running") }[f.checks] ?? t("none");
     row(t("Checks"), checks, f.checks === "failure" || f.checks === "error");
     const review = { APPROVED: t("approved"), CHANGES_REQUESTED: t("changes requested"), REVIEW_REQUIRED: t("review required") }[f.review] ?? t("no review asked");
-    row(t("Review"), review, f.review === "CHANGES_REQUESTED" || f.review === "REVIEW_REQUIRED");
+    row(t("Review decision"), review, f.review === "CHANGES_REQUESTED" || f.review === "REVIEW_REQUIRED");
     row(t("Conflicts"), f.mergeable === "CONFLICTING" ? t("yes") : f.mergeable === "MERGEABLE" ? t("none") : t("not known yet"), f.mergeable === "CONFLICTING");
     row(t("Its branch after"), f.deleteBranch ? t("deleted (the repo's setting)") : t("kept"));
   } else if (x.do === "delete-branch") {
