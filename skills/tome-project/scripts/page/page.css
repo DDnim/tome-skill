@@ -602,6 +602,12 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .projects .pr-row .acct small { margin-left: 4px; font: 11px var(--mono); }
 .gnote { margin: 0 16px 8px; padding: 8px 10px; border-radius: 8px; background: var(--warn-wash); font-size: 12px; }
 @media (max-width: 560px) {
-  .upd .ub { max-height: 3em; }
+  .upd { margin: 8px 10px 0; padding: 7px 10px; }
+  .upd .ub { max-height: 2.9em; }
+  .upd .ub.whole { max-height: none; }
+  /* The agent's draft on a phone: its head and the way to Changes, where it is whole. */
+  .upd.draft .ub { display: none; }
+  .upd.draft .uh .sbtn { margin-left: auto; }
+  .viewbar { margin: 8px 10px 0; }
   .viewbar code { max-width: 100%; }
 }

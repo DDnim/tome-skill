@@ -361,11 +361,12 @@ function viewNode(p, x) {
   return n;
 }
 /**
- * The items a view's filter picks, as GitHub would: `project.viewResults`
+ * The items a view's filter picks, as GitHub would (measured): `project.viewResults`
  * {filter: [item id]} when the world says so; else a few of GitHub's
  * qualifiers (is:issue — drafts too —, is:pr, is:draft, status:…, -status:…,
- * no:status, label:…, no:assignee), every other word let pass (GitHub never
- * says a filter is wrong). Archived items never.
+ * no:status, label:…, no:assignee). Never an error: a qualifier GitHub does
+ * not know (`stauts:Todo`) picks nothing; an `is:`, `has:` or `no:` it does
+ * not know is let pass, as is a free word here. Archived items never.
  */
 function pickedBy(p, q) {
   const live = p.items.filter((it) => !it.archived);
@@ -386,6 +387,7 @@ function pickedBy(p, q) {
     else if (w === "no:status") out = out.filter((it) => !statusOf(it));
     else if (k === "label") out = out.filter((it) => (contentOf(it)?.labels ?? []).some((l) => l.toLowerCase() === val));
     else if (w === "no:assignee") out = out.filter((it) => !(contentOf(it)?.assignees ?? it.draft?.assignees ?? []).length);
+    else if (rest.length && !["is", "has", "no", "-is", "-has", "-no"].includes(k)) out = [];
   }
   return out;
 }

@@ -295,10 +295,10 @@ test("a saved view's items are the ones GitHub picks: its filter passed as writt
   assert.deepEqual(keysOf(items("--view", "#1", "--label", "bug")), [K(61), K(62)], "with other filters on top");
   assert.equal(again().filter((c) => c.op === "ViewItems").length, 0);
   assert.equal(JSON.parse(cli("views", entry.id, "--json").stdout).views[0].picked, 2, "its count, once asked");
-  // GitHub's words, as GitHub reads them: is:issue keeps drafts; a word it does not know picks all (no error).
+  // GitHub's words, as GitHub reads them: is:issue keeps drafts; a qualifier it does not know picks nothing (no error).
   assert.ok(keysOf(items("--view", "Issues only")).includes("draft:PVTI_d1"));
   assert.ok(!keysOf(items("--view", "Issues only")).includes(K(64)));
-  assert.equal(keysOf(items("--view", "Typo")).length, 6, "all six on the board, as GitHub gives them");
+  assert.equal(keysOf(items("--view", "Typo")).length, 0, "none, as GitHub gives them: a typo looks like no match");
   assert.deepEqual(gh.get().viewQueries, ["label:bug", "is:issue", "stauts:Todo"]);
   // No filter: every item on the board, and GitHub is not asked.
   const none = recorder();

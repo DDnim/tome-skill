@@ -201,7 +201,7 @@ const RULE_LABEL = {
   "column-behind": () => t("Column is behind the facts"),
   "no-status": () => t("No Status"),
   "not-on-board": () => t("Open in the repos, not in this project"),
-  "status-update-old": () => t("The last status update is old"),
+  "status-update-old": (f) => t("The last status update is {n} days old", { n: f?.days ?? 7 }),
 };
 const RULE_GROUP = { pr: () => t("Pull requests"), issue: () => t("Issues"), repo: () => t("Repo"), project: () => t("Project") };
 
@@ -300,6 +300,7 @@ async function showProject(id) {
     saved: null, // the saved view picked: its facts and the items GitHub said it picks at that sync {…view, asked, keys, total, unknown}
     savedKept: {}, // each view's count once picked, by its number: {asked, n}
     savedBusy: null, // the view being asked
+    savedBefore: null, // Board's columns and List's grouping before a view was picked
     updOpen: false, // the status update shown whole, with the earlier ones
   };
   // People's split and sum are remembered for this project in this browser (none when it keeps nothing).
@@ -699,7 +700,7 @@ async function showProject(id) {
     const url = `${p.project?.url ?? ""}/views/${v.number}`;
     return (
       `<div class="viewbar"><b>${esc(v.name)}</b><span class="dim">${esc(shown)}</span>${v.filter ? `<code>${esc(v.filter)}</code>` : `<span class="dim">${esc(t("no filter"))}</span>`}` +
-      `<span class="dim">${esc(t("{n}, picked by GitHub", { n: v.total }))}${v.unknown ? ` · ${esc(t("{n} not read here", { n: v.unknown }))}` : ""}</span><span class="sp"></span>` +
+      `<span class="dim">${esc(v.filter ? t("{n}, picked by GitHub", { n: v.total }) : t("{n}, every item on the board", { n: v.total }))}${v.unknown ? ` · ${esc(t("{n} not read here", { n: v.unknown }))}` : ""}</span><span class="sp"></span>` +
       `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(v.layout === "roadmap" ? t("Its timeline on GitHub ↗") : t("Open on GitHub ↗"))}</a><button class="x vb-clear" aria-label="${esc(t("Leave the saved view"))}">×</button></div>`
     );
   }
@@ -718,6 +719,8 @@ async function showProject(id) {
       state.saved = { ...r.view, asked: r.batch.asked, keys: new Set(r.batch.keys), order: r.batch.order ?? r.batch.keys, total: r.batch.total, unknown: r.batch.unknown };
       state.savedKept[number] = { asked: r.batch.asked, n: r.batch.total };
       const how = layoutOf(r.view, p.project?.fields ?? []);
+      // How Board and List were before the first view was picked: put back when it is left.
+      if (!state.saved) state.savedBefore = { columns: state.columns, groupBy: state.groupBy };
       state.view = how.view;
       if (how.view === "board" && how.columns) state.columns = how.columns;
       if (how.view === "list" && how.groupBy !== undefined) state.groupBy = how.groupBy;
@@ -734,6 +737,8 @@ async function showProject(id) {
   }
   function leaveSaved() {
     state.saved = null;
+    if (state.savedBefore) Object.assign(state, state.savedBefore);
+    state.savedBefore = null;
     renderRail();
     renderMain();
   }
@@ -1673,7 +1678,7 @@ async function showProject(id) {
       const cur = state.finding === idx;
       const refs = f.items.slice(0, 8).map(refOfKey).join(" ") + (f.items.length > 8 ? ` +${f.items.length - 8}` : "");
       const where = f.repo ? `${f.repo.split("/")[1]}${f.milestone ? ` · ${f.milestone}` : ""}` : "";
-      html += `<button class="fr${cur ? " cur" : ""}" data-finding="${idx}"><span class="sym">${f.rule === "looks-duplicate" ? "≈" : "·"}</span><span>${esc(RULE_LABEL[f.rule]?.() ?? f.rule)}</span><span class="c">${f.items.length || ""}</span><span class="refs">${esc([where, refs].filter(Boolean).join(" · "))}</span></button>`;
+      html += `<button class="fr${cur ? " cur" : ""}" data-finding="${idx}"><span class="sym">${f.rule === "looks-duplicate" ? "≈" : "·"}</span><span>${esc(RULE_LABEL[f.rule]?.(f) ?? f.rule)}</span><span class="c">${f.items.length || ""}</span><span class="refs">${esc([where, refs].filter(Boolean).join(" · "))}</span></button>`;
       // The cards whose Status is behind the facts move with one click: each sent from here, in Changes, with Undo.
       const move = f.rule === "column-behind" && f.moves?.length ? `<button class="sbtn primary move-these">${esc(t("Move these {n}", { n: f.moves.length }))}</button>` : "";
       // An old status update: its facts in the page's words, and a draft asked of the agent (a proposal, sent only when applied).
@@ -1687,7 +1692,7 @@ async function showProject(id) {
     side.innerHTML = html;
   }
   function findingGroup(f) {
-    return { group: { view: "review", rule: f.rule, ...(f.repo ? { repo: f.repo } : {}), ...(f.milestone ? { milestone: f.milestone } : {}), ...(f.rule === "looks-duplicate" ? { items: f.items } : {}) }, label: `${t("Review")}: ${RULE_LABEL[f.rule]?.() ?? f.rule}${f.milestone ? ` · ${f.milestone}` : ""}`, items: f.items };
+    return { group: { view: "review", rule: f.rule, ...(f.repo ? { repo: f.repo } : {}), ...(f.milestone ? { milestone: f.milestone } : {}), ...(f.rule === "looks-duplicate" ? { items: f.items } : {}) }, label: `${t("Review")}: ${RULE_LABEL[f.rule]?.(f) ?? f.rule}${f.milestone ? ` · ${f.milestone}` : ""}`, items: f.items };
   }
 
   // Changes: on top what the agent proposed and waits for the person (dashed, not on GitHub yet), by the comment it
