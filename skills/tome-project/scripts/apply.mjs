@@ -22,10 +22,10 @@
 // back, unless the item is no longer what was sent.
 
 import path from "node:path";
-import { change as ghChange, graphql, GhError } from "./gh.mjs";
+import { current, change as ghChange, graphql, GhError, oneBatch } from "./gh.mjs";
 import { meNow, need, withAccount } from "./host.mjs";
 import { OWN_KINDS, OWN_WHY, propose, PERSON, PERSON_MAX, Proposals, refsIn, undoSaid } from "./proposals.mjs";
-import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, saveSnapshot, shortRef, withLock } from "./store.mjs";
+import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, sameLogin, saveSnapshot, shortRef, withLock } from "./store.mjs";
 import { VALUE_TYPES } from "./sync.mjs";
 
 export const CHAT_MAX = 5;
@@ -588,8 +588,10 @@ export class Changes {
       return r;
     });
   }
-  /** A new record, its id given under the lock. */
+  /** A new record, its id given under the lock, with who it was made as (`as`: Undo goes only as that login). */
   add(record) {
+    const who = madeAs();
+    if (who && !record.as) record.as = who;
     return this.change((v) => {
       record.id = `c${v.next}`;
       v.next += 1;
@@ -681,7 +683,7 @@ export async function sendDirect(c, entry, item, kind, rawOp, { by, for: forWhat
  * `by`: "agent" or "page".
  */
 export async function apply(entry, snap, comments, plan, opts = {}) {
-  return withAccount(entry, () => applyAs(entry, snap, comments, plan, opts));
+  return withAccount(entry, () => oneBatch(() => applyAs(entry, snap, comments, plan, opts)));
 }
 async function applyAs(entry, snap, comments, plan, { by = "agent" } = {}) {
   if (!plan || typeof plan !== "object" || !Array.isArray(plan.ops)) throw new Fail("Invalid", 'the batch is {"for": …, "ops": [{"do": …, "item": …}, …]}');
@@ -778,6 +780,11 @@ async function applyAs(entry, snap, comments, plan, { by = "agent" } = {}) {
  */
 /** The changes this process is putting back now (`<log file>|<id>`). */
 const UNDOING = new Set();
+/** Who a change is made as, kept on it: {login, via?, source?}, or null outside a project's account. */
+function madeAs() {
+  const a = current();
+  return a?.login ? { login: a.login, ...(a.via === "gh" ? { via: "gh", source: a.source ?? null } : {}) } : null;
+}
 /** Being put back by a process that still runs it (this one's own: only while it does). */
 const undoingNow = (change, file) => Boolean(change.undoing) && (change.undoing.pid === process.pid ? UNDOING.has(`${file}|${change.id}`) : alive(change.undoing.pid));
 
@@ -788,7 +795,7 @@ const undoingNow = (change, file) => Boolean(change.undoing) && (change.undoing.
  * does it; the other is refused.
  */
 export async function undo(entry, snap, id, opts = {}) {
-  return withAccount(entry, () => undoAs(entry, snap, id, opts));
+  return withAccount(entry, () => oneBatch(() => undoAs(entry, snap, id, opts)));
 }
 async function undoAs(entry, snap, id, { by = "agent" } = {}) {
   const log = new Changes(entry.id);
@@ -801,11 +808,14 @@ async function undoAs(entry, snap, id, { by = "agent" } = {}) {
     // What cannot be taken back (a merge, a deleted issue…), or a draft made an issue: no way back on GitHub.
     if (change.noUndo) return { refused: change.noUndo, code: change.noUndoCode ?? "no-undo" };
     if (undoingNow(change, log.file)) return { refused: `${id} is being put back already`, code: "undoing" };
+    // Made as another login than the project goes as now: not put back as this one (GitHub may let it delete another's comment).
+    const nowAs = current()?.login ?? null;
+    if (change.as?.login && nowAs && !sameLogin(change.as.login, nowAs)) return { refused: `${id} was made as ${change.as.login}, and the project goes as ${nowAs} now: not put back. Open the project as ${change.as.login} again to put it back, or put it back on GitHub.`, code: "account", was: change.as.login, now: nowAs };
     change.undoing = { at: now(), pid: process.pid };
     UNDOING.add(mark);
     return { change: JSON.parse(JSON.stringify(change)) };
   });
-  if (claim.refused) return { refused: claim.refused, code: claim.code, change: id };
+  if (claim.refused) return { refused: claim.refused, code: claim.code, change: id, ...(claim.was ? { was: claim.was, now: claim.now } : {}) };
   try {
     return await undoClaimed(entry, snap, claim.change, { by });
   } finally {
@@ -838,7 +848,7 @@ async function undoClaimed(entry, snap, change, { by }) {
   // An undo is a change too, which a workflow may answer: what the other half should be after it (after the step put back, if any).
   const watch = watchOf(c, n, change.do, change.op);
   if (watch && after?.half === watch.half) watch.value = after.value;
-  const back = { id: null, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, op: change.op, from: current, to: change.from, what: `undo ${id}: ${K.what(current, change.from, change.op)}${also.length ? ` (also: ${also.join("; ")})` : ""}`, undone: null, undoOf: id, ...(also.length ? { also, notes } : {}), ...(watch ? { watch } : {}) };
+  const back = { id: null, at: now(), by, ...(madeAs() ? { as: madeAs() } : {}), for: { undo: id }, item: change.item, title: change.title, do: change.do, op: change.op, from: current, to: change.from, what: `undo ${id}: ${K.what(current, change.from, change.op)}${also.length ? ` (also: ${also.join("; ")})` : ""}`, undone: null, undoOf: id, ...(also.length ? { also, notes } : {}), ...(watch ? { watch } : {}) };
   log.change((v) => {
     back.id = `c${v.next}`;
     v.next += 1;

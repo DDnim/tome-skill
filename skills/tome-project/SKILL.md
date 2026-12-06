@@ -449,15 +449,20 @@ Each project goes as one account on its own GitHub, kept from when it was first 
 - No `--as`: gh's current account on that host. When that is a login gh keeps, as above. When gh goes as a
   token in a variable (`GH_TOKEN` or `GITHUB_TOKEN`; `GH_ENTERPRISE_TOKEN` on a GitHub Enterprise Server, which
   does not read `GH_TOKEN`), as in a Codespace, a CI job or a container, or gh is older than 2.81: the project
-  goes as gh's own account, and the variables are passed to gh as they are. `status` and the page say so:
-  `gh · monalisa ($GH_TOKEN)`.
+  goes as gh's own account. That variable, and only it, is passed to gh as it is. `status` and the page say
+  so: `gh · monalisa ($GH_TOKEN)`. A process where that variable is not set reads and sends nothing for the
+  project, and says so: the page must be started from a shell that has it (`stop`, then `open` there), or
+  the project opened `--as` one of gh's logins. `open` without `--as` looks at such a project's account again
+  (the variable renamed, or a login gh keeps now).
 
 `open --as` another login again changes it, says so, and reads the project again at once from nothing: what
 was read as the other login is never shown as this one's. Projects of several logins and hosts are open at
 once. "Me" (Now's Me, `@me`, People's "you", what a lost answer is looked for as) is the login the project
-goes as. When gh's own account turns out to be another login (another token in the variable, or gh switched
-by the person), changes are not sent ("gh goes as … now: read it again first"); the next read takes the
-project over as that login, from nothing.
+goes as. Undo goes only as the login a change was made as: after `--as` another, it refuses and says who
+made it. Before changes as gh's own account, GitHub is asked who that is (1 point): once per process when a
+variable set in it holds the token, else once per batch (an older gh: the person may switch gh at any time).
+Another login than the project's, and nothing is sent ("gh goes as … now: read it again first"); the next
+read takes the project over as that login, from nothing.
 
 When gh has no such login on that host, nothing is sent: `open` and the page say so in one sentence with the
 command, `gh auth login` (`gh auth login --hostname HOST` on another GitHub). A GitHub Project needs the

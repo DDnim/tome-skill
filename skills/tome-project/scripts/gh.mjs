@@ -10,13 +10,17 @@
 //   on a GitHub Enterprise Server) with `--hostname H`; gh's own current
 //   account is never switched. No token: nothing is sent, and the person is
 //   told what to run.
-// - gh's own (`{host, login, via: "gh"}`): the account gh goes as by itself,
-//   from a token variable (GH_TOKEN in a Codespace, a CI job, a container)
-//   or, on a gh older than 2.81, whatever gh is logged in as. The variables
-//   of that host's sort are passed on as they are, with `--hostname H`; no
-//   token passes through here. Before its first change in a process, GitHub
+// - gh's own (`{host, login, via: "gh", source}`): the account gh goes as by
+//   itself, from a token variable (`source`: GH_TOKEN in a Codespace, a CI
+//   job, a container) or, on a gh older than 2.81 (`source` null), whatever
+//   gh is logged in as. That one variable is passed on as it is (an older
+//   gh's: the variables of that host's sort), with `--hostname H`; no token
+//   passes through here. A process where that variable is not set sends
+//   nothing as it (gh would go as some other login). Before changes, GitHub
 //   is asked who that is (1 point): another login than the project's, and
-//   nothing is sent.
+//   nothing is sent. The answer is kept for the process only when that
+//   variable is set in it (its token is one login's whoever switches gh);
+//   else it is asked again for each batch (`oneBatch`).
 // A call with no account is not sent.
 //
 // `$TOME_PROJECT_GH` names another gh (the tests' fake one): an executable,
@@ -24,6 +28,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { declared, fit } from "./caps.mjs";
 
 const RUN_MS = 90 * 1000;
@@ -78,6 +83,11 @@ function cleanEnv() {
 function ownVars(host) {
   return Object.fromEntries(tokenVars(host).filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
 }
+/** What gh's own account goes with: the one variable it was opened from (not whichever of its sort is set), or an older gh's, the variables of that host's sort. */
+const varsOf = (acct) => (isTokenVar(acct.source) ? (process.env[acct.source] ? { [acct.source]: process.env[acct.source] } : {}) : ownVars(acct.host));
+/** A project of a token variable that this process has not: nothing goes as it (gh would go as its stored login, or with no token). */
+const noVar = (acct) =>
+  new GhError("auth", `This project goes as ${acct.login ?? "gh's own account"} by $${acct.source} on ${acct.host}, and ${acct.source} is not set in this process: nothing was read or sent. Start the page from a shell where ${acct.source} is set (stop it, then open the project there), or open the project --as one of gh's logins.`, { fix: null, detail: { host: acct.host, login: acct.login ?? null, source: acct.source, absent: true } });
 /** Cuts what must never be kept (a token) out of what gh said. */
 const cut = (r, secrets) => {
   let { stdout, stderr } = r;
@@ -103,8 +113,9 @@ export async function run(args, { input = null, cwd = undefined, ms = RUN_MS, ba
   if (!acct?.host || (!acct?.login && acct?.via !== "gh")) throw new GhError("gh", "A call to GitHub had no account to go as: nothing was sent.");
   const call = args[0] === "api" ? [...args, "--hostname", acct.host] : args;
   if (acct.via === "gh") {
-    // gh's own account: that host's token variables as they are; none passes through here.
-    const vars = ownVars(acct.host);
+    // gh's own account: its variable as it is; none passes through here. Not set in this process: not sent.
+    if (isTokenVar(acct.source) && !process.env[acct.source]) throw noVar(acct);
+    const vars = varsOf(acct);
     return cut(await start(call, { input, cwd, ms, env: { ...env, ...vars, GH_HOST: acct.host } }), Object.values(vars));
   }
   const token = await tokenOf(acct, env);
@@ -160,11 +171,20 @@ export function failure(stderr, errors = []) {
   const host = current()?.host ?? DOTCOM;
   if (types.includes("INSUFFICIENT_SCOPES") || /read:project|required scopes.*project|scopes: \['?project/i.test(said)) return new GhError("scope", SCOPE_TEXT, { fix: scopeFix(host) });
   if (types.includes("RATE_LIMITED") || /rate limit/i.test(said)) return new GhError("rate", "GitHub's rate limit for this hour is used up: it waits until it resets.");
-  if (/gh auth login|not logged in|authentication required|HTTP 401|Bad credentials/i.test(said)) return new GhError("auth", "gh is not logged in to GitHub. Run it once in a terminal:", { fix: loginFix(host) });
+  if (/gh auth login|not logged in|authentication required|HTTP 401|Bad credentials/i.test(said)) {
+    // gh's own account from a variable: logging gh in changes nothing while it is set.
+    const a = current();
+    if (a?.via === "gh" && isTokenVar(a.source)) return varRejected(host, a.source);
+    return new GhError("auth", "gh is not logged in to GitHub. Run it once in a terminal:", { fix: loginFix(host) });
+  }
   if (types.includes("NOT_FOUND") || /Could not resolve to a|HTTP 404|Not Found/i.test(said)) return new GhError("notfound", (errors.find((e) => e?.type === "NOT_FOUND")?.message ?? said.trim().split("\n")[0]) || "not found");
   const first = errors[0]?.message ?? said.trim().split("\n").find((l) => l.trim()) ?? "gh failed";
   return new GhError("gh", first.replace(/^gh: /, ""), { detail: said.trim().slice(0, 2000) });
 }
+
+/** A token variable's token that GitHub does not take (revoked, expired, made up). */
+export const varRejected = (host, source) =>
+  new GhError("auth", `${host === DOTCOM ? "GitHub" : host} does not take the token in $${source}: set it to a good token, or unset it and log gh in. Nothing was sent.`, { fix: null, detail: { host, source, rejected: true } });
 
 /** What gh said when it failed, as a GhError; a missing scope with the commands for the account the call went as. */
 async function failed(stderr, errors = []) {
@@ -297,25 +317,39 @@ export async function change(query, variables = {}) {
   return data;
 }
 
-/** Who gh's own account is on a host, as GitHub last said in this process: by host and where gh takes it from. */
+/**
+ * Whether gh's own account is pinned in this process: by a token variable
+ * set in it, whose token is one login's whoever switches gh. Else (an
+ * older gh) it is gh's stored active login, which the person may switch at
+ * any time.
+ */
+const pinned = (acct) => isTokenVar(acct.source) && !!process.env[acct.source];
+/** Who a pinned gh's own account is, as GitHub said in this process: by host, variable and that variable's value (a digest of it, kept in memory only). */
 const OWN_SEEN = new Map();
-const ownKey = (acct) => `${acct.host}|${acct.source ?? ""}`;
-/** What a read as gh's own account heard of who that is (a sync's `viewer`): the next change compares with it. */
+const ownKey = (acct) => `${acct.host}|${acct.source}|${createHash("sha256").update(process.env[acct.source] ?? "").digest("hex").slice(0, 16)}`;
+/** Who an unpinned gh's own account is, asked once in a batch of changes. */
+const BATCH = new AsyncLocalStorage();
+/** Runs one batch of changes (an apply, a send from the page, an undo): gh's own account is asked who it is once in it when the process cannot keep the answer. */
+export const oneBatch = (fn) => BATCH.run({ seen: new Map() }, fn);
+/** What a read as gh's own account heard GitHub say of who that is (a sync's `viewer`): kept for the process only when the account is pinned. */
 export function sawViewer(acct, login) {
-  if (acct?.via === "gh" && typeof login === "string" && login) OWN_SEEN.set(ownKey(acct), login);
+  if (acct?.via === "gh" && pinned(acct) && typeof login === "string" && login) OWN_SEEN.set(ownKey(acct), login);
 }
 /**
- * Before a change as gh's own account: GitHub is asked once in this process
- * who that is (1 point; a sync's answer stands in for it). Another login
- * than the one the project was read as: nothing is sent.
+ * Before a change as gh's own account: GitHub is asked who that is (1
+ * point): once in the process when the account is pinned (a sync's answer
+ * stands in for it), else once in the batch. Another login than the one
+ * the project was read as: nothing is sent.
  */
 async function sameAs(acct) {
-  const key = ownKey(acct);
-  if (!OWN_SEEN.has(key)) {
+  const memo = pinned(acct) ? OWN_SEEN : BATCH.getStore()?.seen ?? null;
+  const key = pinned(acct) ? ownKey(acct) : `${acct.host}|${acct.source ?? ""}`;
+  let now = memo?.get(key) ?? null;
+  if (!now) {
     const d = await graphql("query Viewer { viewer { login } }");
-    if (typeof d.viewer?.login === "string") OWN_SEEN.set(key, d.viewer.login);
+    now = typeof d.viewer?.login === "string" && d.viewer.login ? d.viewer.login : null;
+    if (now) memo?.set(key, now);
   }
-  const now = OWN_SEEN.get(key) ?? null;
   if (!now || !acct.login || now.toLowerCase() !== acct.login.toLowerCase()) {
     throw new GhError("account", `gh goes as ${now ?? "no one"} on ${acct.host} now, and this project was read as ${acct.login ?? "no one"}: nothing was sent. Read the project again first (sync), then send it.`, { detail: { login: acct.login ?? null, host: acct.host, now } });
   }
@@ -385,14 +419,17 @@ export async function logins(host = null) {
 
 /**
  * gh's own account on a host: the one gh goes as by itself, a token
- * variable of that host's sort included (asked with them; the other sort's
- * and GH_HOST are left out). {login, source (gh's tokenSource: a variable's
- * name, or where gh keeps a login), ok}; null when gh has none there;
- * {old: true} on a gh older than 2.81 (no --json): then GitHub tells who.
- * No token is read or shown.
+ * variable of that host's sort included (asked with them and GH_HOST set to
+ * that host: gh lists a host other than github.com that has only a
+ * variable only then; the other sort's are left out). {login, source (gh's
+ * tokenSource: a variable's name, or where gh keeps a login), ok, why};
+ * null when gh has none there; {old: true} on a gh older than 2.81 (no
+ * --json): then GitHub tells who. No login said: `why` "rejected" (GitHub
+ * did not take the token) or "unreached" (gh could not ask). No token is
+ * read or shown.
  */
 export async function ownAccount(host) {
-  const r = await start(["auth", "status", "--json", "hosts", "--hostname", host], { ms: 30 * 1000, env: { ...cleanEnv(), ...ownVars(host) } });
+  const r = await start(["auth", "status", "--json", "hosts", "--hostname", host], { ms: 30 * 1000, env: { ...cleanEnv(), ...ownVars(host), GH_HOST: host } });
   if (r.code !== 0 && OLD_GH.test(r.stderr)) return { old: true };
   let v = null;
   try {
@@ -403,8 +440,11 @@ export async function ownAccount(host) {
   for (const [h, list] of Object.entries(v?.hosts ?? {})) {
     if (h.toLowerCase() !== host || !Array.isArray(list)) continue;
     const a = list.find((x) => x?.active === true);
-    // A variable's token GitHub did not take: no login said.
-    if (a) return { login: typeof a.login === "string" && a.login ? a.login : null, source: typeof a.tokenSource === "string" ? a.tokenSource : null, ok: a.state === "success" };
+    if (!a) continue;
+    const login = typeof a.login === "string" && a.login ? a.login : null;
+    // No login said: GitHub did not take the token (401), or gh could not ask (no such host, a timeout): gh's words say which.
+    const why = login ? null : typeof a.error === "string" && a.error && !/\b40[13]\b|Bad credentials|Unauthorized/i.test(a.error) ? "unreached" : "rejected";
+    return { login, source: typeof a.tokenSource === "string" ? a.tokenSource : null, ok: a.state === "success", ...(why ? { why } : {}) };
   }
   return null;
 }

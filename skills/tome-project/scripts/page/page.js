@@ -26,14 +26,12 @@ import { appliesOnKeys, arrive, canSend, checked, freshness, groupHead, lookAt, 
 import { OPEN as MARK_OPEN, confirmBody, filterOptions, markProblem, markRefused, markRequest, markWords, marksOn, methodWord, noteText, noUndoWord, ownFacts as factRows, ownOpenWord, ownSendWord, ownWhy, pendingEntries, pickerFor, sendableMarks, targetsOf, undoText, waitIn } from "./marks.js";
 import { inOrder, layoutOf, railCount, shownBy } from "./saved.js";
 import { draftLine, firstLines, lacksNote, loginWords, oldUpdateText, statusClass, statusText, updateLine, viewRefused, whoOf, whoText } from "./updates.js";
-import { tables } from "./words.js";
+import { fill, tables } from "./words.js";
 
 const language = navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
-  let out = tables[lang]?.[text] ?? text;
-  for (const [k, v] of Object.entries(values)) out = out.replace(`{${k}}`, String(v));
-  return out;
+  return fill(tables[lang]?.[text] ?? text, values);
 }
 
 // ---- the server ----
@@ -657,7 +655,7 @@ async function showProject(id) {
     if (p.error) {
       const scope = p.error.kind === "scope" || p.error.kind === "auth";
       out.push(
-        `<div class="banner${scope ? "" : " bad"}"><span>${esc(scope ? loginWords(p.error, t) : t("GitHub could not be read: {why}", { why: p.error.message }))}</span>${p.error.fix ? `<code>${esc(p.error.fix)}</code><button class="sbtn copy" data-copy="${esc(p.error.fix)}">${esc(t("Copy"))}</button>` : ""}${scope ? `<span class="dim">${esc(t("Then press R. Repos open as usual meanwhile."))}</span>` : ""}</div>`,
+        `<div class="banner${scope ? "" : " bad"}"><span>${esc(scope ? loginWords(p.error, t) : t("GitHub could not be read: {why}", { why: p.error.message }))}</span>${p.error.fix ? `<code>${esc(p.error.fix)}</code><button class="sbtn copy" data-copy="${esc(p.error.fix)}">${esc(t("Copy"))}</button>` : ""}${scope ? `<span class="dim">${esc(p.error.kind === "auth" && p.error.who?.source ? t("The page keeps the variables it was started with: after changing one, stop the page and open the project again from that shell.") : t("Then press R. Repos open as usual meanwhile."))}</span>` : ""}</div>`,
       );
     }
     if (p.rateLow) out.push(`<div class="banner">${esc(t("GitHub's rate for this hour is low: reading again after {time}.", { time: clock(p.rateLow.resetAt) }))}</div>`);

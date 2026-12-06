@@ -38,7 +38,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { Changes, idOf, KINDS, mutate, repoIds, sendDirect, userId } from "./apply.mjs";
-import { change as ghChange, current, GhError, graphql, pace } from "./gh.mjs";
+import { change as ghChange, current, GhError, graphql, oneBatch, pace } from "./gh.mjs";
 import { meNow, need, withAccount } from "./host.mjs";
 import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, loadSnapshot, now, readJson, sameLogin, saveSnapshot, shortHash, shortRef, withLock } from "./store.mjs";
 import { FIELD_VALUES, fieldsOf } from "./sync.mjs";
@@ -1036,7 +1036,7 @@ export function startSend(entry, picks, { by = "page", store = new Proposals(ent
       QUEUED.add(mark(store.file, p.id));
     }
     const queue = order.map((p) => ({ id: p.id, rev: p.queued.rev, ...(own ? { own } : {}) }));
-    return { started: queue.map((q) => q.id), refused, run: () => withAccount(entry, () => sendQueued(entry, store, queue, { by })) };
+    return { started: queue.map((q) => q.id), refused, run: () => withAccount(entry, () => oneBatch(() => sendQueued(entry, store, queue, { by }))) };
   });
 }
 

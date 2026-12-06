@@ -320,8 +320,13 @@ function noteRate(snap, data) {
   const r = data?.rateLimit;
   if (!r) return;
   snap.rate = { remaining: r.remaining, limit: r.limit, resetAt: r.resetAt, used: (snap.rate?.used ?? 0) + (r.cost ?? 0) };
-  if (data.viewer?.login) snap.viewer = data.viewer.login;
+  if (data.viewer?.login) {
+    snap.viewer = data.viewer.login;
+    HEARD.set(snap, data.viewer.login);
+  }
 }
+/** Who GitHub said the viewer is in an answer of this read (not what the snapshot kept from before): by snapshot, in memory only. */
+const HEARD = new WeakMap();
 
 /** What an item read with fewer facts (MergedFacts, ArchivedIssue) says, laid over what the snapshot knew of it. */
 const BRIEF = ["key", "kind", "repo", "number", "id", "url", "title", "author", "bot", "createdAt", "updatedAt", "closedAt", "state", "labels", "assignees", "milestone"];
@@ -592,16 +597,23 @@ export async function sync(entry, { projects = null } = {}) {
   if (!release) return { busy: true };
   try {
     let snap = loadSnapshot(entry.id);
+    /**
+     * Nothing of what was read as another account is kept (that account may see repos this one does not): read again
+     * from nothing. Its rate neither: GitHub's rate is each account's.
+     */
+    const anew = (viewer) => {
+      snap = emptySnapshot(viewer);
+    };
+    // Read as another login before (opened --as another since): first of all, so neither its rate nor an error is taken for this one's.
+    if (entry.login && readAs(snap) && !sameLogin(readAs(snap), entry.login)) anew(entry.login);
     const low = rateLow(snap);
     if (low) return { skipped: "rate", ...low, note: `GitHub's rate for this hour is low (${low.remaining} left): it reads again after ${low.resetAt}` };
     const started = now();
     if (snap.rate) snap.rate.used = 0;
-    /** Nothing of what was read as another account is kept (that account may see repos this one does not): read again from nothing. */
-    const anew = (viewer) => {
-      snap = { ...emptySnapshot(viewer), rate: snap.rate };
-    };
+    /** Reads it all as the account the calls here go as: who GitHub said the viewer is in this read, or null when no answer said. */
     const readAll = async () => {
       const acct = current();
+      HEARD.delete(snap);
       snap.host = { name: acct.host, login: acct.login, lacks: lacking(acct.caps) };
       if (entry.kind === "project") {
         const got = await syncProject(snap, entry, started);
@@ -616,8 +628,10 @@ export async function sync(entry, { projects = null } = {}) {
           }
         }
       }
+      return HEARD.get(snap) ?? null;
     };
     let became = null;
+    let lostTo = false;
     try {
       // As the project's account, on its host: who "me" is, and what that GitHub has.
       await withAccount(
@@ -626,15 +640,22 @@ export async function sync(entry, { projects = null } = {}) {
           const acct = current();
           // Read as another login before (it was opened --as another since): none of that is kept.
           if (readAs(snap) && !sameLogin(readAs(snap), acct.login)) anew(acct.login);
-          await readAll();
-          if (acct.via !== "gh") return;
-          sawViewer(acct, snap.viewer);
-          if (!snap.viewer || sameLogin(snap.viewer, acct.login)) return;
+          // Only what an answer of this read said vouches for who gh's own account is (a read that heard none, such as
+          // repos all not found, says nothing of it).
+          const heard = await readAll();
+          if (acct.via !== "gh" || !heard) return;
+          sawViewer(acct, heard);
+          if (sameLogin(heard, acct.login)) return;
           // gh's own account is another login now (another token in the variable, or gh switched): the project goes
-          // as that one from now on, read again from nothing as it.
-          became = { from: acct.login, to: snap.viewer };
-          (projects ?? new Projects()).update(entry.id, { login: snap.viewer });
-          entry.login = snap.viewer;
+          // as that one from now on, read again from nothing as it. Only if it still goes as it did when this read
+          // began (looked at under projects.json's lock): opened as another account meanwhile, this read is void.
+          const took = (projects ?? new Projects()).updateIf(entry.id, (e) => e.via === "gh" && sameLogin(e.login, acct.login) && (e.source ?? null) === (acct.source ?? null), { login: heard });
+          if (!took) {
+            lostTo = true;
+            return;
+          }
+          became = { from: acct.login, to: heard };
+          entry.login = heard;
           anew(became.to);
           await as({ ...acct, login: became.to }, readAll);
         },
@@ -644,9 +665,18 @@ export async function sync(entry, { projects = null } = {}) {
     } catch (e) {
       if (!(e instanceof GhError)) throw e;
       snap.error = { kind: e.kind, message: e.message, fix: e.fix, at: started, ...(e.detail && typeof e.detail === "object" ? { who: e.detail } : {}) };
-      if (!stale(entry, snap)) saveSnapshot(entry.id, snap);
+      if (stale(entry, snap)) {
+        // The project goes as another login than this snapshot was read as. The error is that login's (it failed
+        // before its read began): kept on an empty snapshot of its own, for the page and open to say (and not
+        // tried again at each look). Else (opened as another meanwhile) it is not that one's: nothing is kept.
+        const goes = loginNow(entry);
+        if (!sameLogin(goes, entry.login)) return { error: snap.error, stale: true };
+        snap = { ...emptySnapshot(goes), error: snap.error };
+      }
+      saveSnapshot(entry.id, snap);
       return { error: snap.error };
     }
+    if (lostTo) return { stale: true, note: "the project was opened as another account while it was read: what was read is not kept" };
     link(snap);
     prune(snap, started);
     snap.syncedAt = started;
@@ -660,9 +690,11 @@ export async function sync(entry, { projects = null } = {}) {
   }
 }
 
-/** Whether a snapshot was read as another login than the one the project goes as now (projects.json, read now). */
+/** The login the project goes as now (projects.json, read now). */
+const loginNow = (entry) => new Projects().entries().find((e) => e.id === entry.id)?.login ?? null;
+/** Whether a snapshot was read as another login than the one the project goes as now. */
 function stale(entry, snap) {
-  const now = new Projects().entries().find((e) => e.id === entry.id);
+  const now = loginNow(entry);
   const was = readAs(snap);
-  return !!(now?.login && was && !sameLogin(now.login, was));
+  return !!(now && was && !sameLogin(now, was));
 }

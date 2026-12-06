@@ -389,6 +389,7 @@ export function undoText(r, t) {
       edited: () => t("Not put back: it was edited since. Left as it is."),
       closed: () => t("Not put back: it is closed already. Left as it is."),
       "draft-touched": () => t("Not put back: someone changed the draft since, and deleting it would lose that."),
+      account: () => t("Not put back: it was made as {was}, and the project goes as {now} now. Open the project as {was} again to put it back, or put it back on GitHub.", { was: r.was ?? "?", now: r.now ?? "?" }),
     }[r.code]?.() ?? r.refused
   );
 }

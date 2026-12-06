@@ -16,8 +16,22 @@ const { orderOf } = await import(path.join(scripts, "saved.mjs"));
 const updates = await import(path.join(scripts, "page/updates.js"));
 const changes = await import(path.join(scripts, "page/changes.js"));
 const { tables } = await import(path.join(scripts, "page/words.js"));
-const t = (s, v = {}) => Object.entries(v).reduce((out, [k, x]) => out.replaceAll(`{${k}}`, String(x)), s);
+const { fill } = await import(path.join(scripts, "page/words.js"));
+/** The page's t in English: the page's own filling. */
+const t = (s, v = {}) => fill(s, v);
 const zh = (s, v = {}) => t(tables.zh[s] ?? s, v);
+
+test("every {name} of every sentence is filled, each time it appears, in English, Chinese and Japanese", () => {
+  for (const [en, zhText] of Object.entries(tables.zh)) {
+    const names = [...new Set([...en.matchAll(/\{(\w+)\}/g)].map((m) => m[1]))];
+    const values = Object.fromEntries(names.map((n) => [n, "X"]));
+    for (const [lang, text] of [["en", en], ["zh", zhText], ["ja", tables.ja[en]]]) {
+      if (typeof text !== "string") continue;
+      assert.doesNotMatch(fill(text, values), /\{\w+\}/, `${lang}: ${text}`);
+    }
+  }
+  assert.equal(fill("{a} and {a}", { a: "monalisa" }), "monalisa and monalisa");
+});
 const day = (iso) => String(iso).slice(0, 10);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -114,6 +128,11 @@ test("the login a project goes as, and the host only when it is not github.com; 
   assert.match(updates.loginWords({ kind: "scope", who: { login: "monalisa", host: "github.com" } }, zh), /monalisa/);
   assert.match(updates.loginWords({ kind: "auth", who: { host: "ghe.example.com" } }, t), /not logged in to ghe\.example\.com/);
   assert.equal(updates.loginWords({ kind: "auth", who: { host: "github.com", source: "GH_TOKEN" } }, t), "github.com does not take the token in $GH_TOKEN: set it to a good token, or unset it and log gh in.");
+  assert.equal(updates.loginWords({ kind: "auth", who: { host: "github.com", source: "GH_TOKEN", rejected: true } }, t), "github.com does not take the token in $GH_TOKEN: set it to a good token, or unset it and log gh in.");
+  // A project of a variable that the page's process has not.
+  const absent = { kind: "auth", who: { host: "github.com", login: "monalisa", source: "GH_TOKEN", absent: true } };
+  assert.match(updates.loginWords(absent, t), /^This project goes as monalisa by \$GH_TOKEN, and GH_TOKEN is not set where the page runs: nothing is read or sent\./);
+  assert.ok(["monalisa", "$GH_TOKEN"].every((w) => updates.loginWords(absent, zh).includes(w)));
   assert.equal(updates.lacksNote({ name: "github.com", lacks: [] }, t), null);
   assert.equal(updates.lacksNote({ name: "ghe.example.com", lacks: ["subIssues", "statusUpdates"] }, t), "ghe.example.com has no sub-issues, status updates: what needs them is refused here, with that reason.");
   assert.equal(updates.lacksNote({ name: "ghe.example.com", lacks: ["subIssues", "statusUpdates"] }, zh), "ghe.example.com 没有子 issue、进展更新：需要它们的操作在这里会被拒绝，并说明原因。");

@@ -11,7 +11,9 @@ import { fileURLToPath } from "node:url";
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const page = await import(path.join(dir, "../../../skills/tome-project/scripts/page/marks.js"));
 const { tables } = await import(path.join(dir, "../../../skills/tome-project/scripts/page/words.js"));
-const t = (s, v = {}) => Object.entries(v).reduce((out, [k, x]) => out.replace(`{${k}}`, String(x)), s);
+const { fill } = await import(path.join(dir, "../../../skills/tome-project/scripts/page/words.js"));
+/** The page's t in English: the page's own filling. */
+const t = (s, v = {}) => fill(s, v);
 const refOf = (k) => `#${k.split("#")[1]}`;
 const show = { t, refOf };
 
@@ -132,7 +134,8 @@ test("every code the server gives has the page's words, in Chinese and Japanese 
   const why = ["gone", "merged", "closed", "archived", "archived-to", "draft", "permission", "protected", "tip-ahead", "in-use", "conflicts", "unknown", "method", "open", "cross-repo", "branch-gone", "no-repo", "same-repo", "other-owner", "own", "head-moved", "base-moved", "tip-moved"];
   const fallback = page.ownWhy("?", t);
   for (const c of why) assert.notEqual(page.ownWhy(c, t), fallback, c);
-  for (const c of ["changed", "not-in-project", "undone", "undoing", "undo-of-undo", "own", "no-undo", "draft-made-issue"]) assert.notEqual(page.undoText({ refused: "English", code: c }, t), "English", c);
+  for (const c of ["changed", "not-in-project", "undone", "undoing", "undo-of-undo", "own", "no-undo", "draft-made-issue", "account"]) assert.notEqual(page.undoText({ refused: "English", code: c }, t), "English", c);
+  assert.equal(page.undoText({ refused: "English", code: "account", was: "monalisa", now: "hubot" }, t), "Not put back: it was made as monalisa, and the project goes as hubot now. Open the project as monalisa again to put it back, or put it back on GitHub.");
   for (const n of [{ code: "edit-history" }, { code: "issue-stays" }, { code: "workflow-status", field: "Status", from: "Done", to: "Todo" }, { code: "workflow-state", to: "open" }, { code: "workflow-not-back", words: "x" }]) assert.ok(page.noteText(n, t), n.code);
   for (const c of ["draft", "not-in-project", "no-project", "sending", "gone", "changed", "marked", "no-option"]) assert.notEqual(page.markRefused(c, t), c, c);
   // In the other languages too: the tables hold every word these give.

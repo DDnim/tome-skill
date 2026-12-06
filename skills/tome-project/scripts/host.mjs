@@ -5,7 +5,9 @@
 // (with `source`) when it goes as gh's own account. Opened without `--as`,
 // it goes as gh's current account on that host: a login gh keeps, or gh's
 // own when that comes from a token variable (or gh is older than 2.81),
-// kept from then on; opened again with `--as`, as that login gh keeps.
+// kept from then on; opened again with `--as`, as that login gh keeps;
+// opened again without it, a login gh keeps stays, and gh's own is looked
+// at again (the variable renamed, or a login gh keeps now).
 // Every gh call of a project is made inside `withAccount(entry, …)`; gh.mjs
 // refuses a call made outside.
 //
@@ -15,7 +17,7 @@
 
 import path from "node:path";
 import { ALL, CAP_WORDS, CAPS, CAPS_QUERY, capsFrom, lacking } from "./caps.mjs";
-import { as, current, DOTCOM, GhError, graphql, isTokenVar, loginFix, logins, ownAccount, tokenVars } from "./gh.mjs";
+import { as, current, DOTCOM, GhError, graphql, isTokenVar, loginFix, logins, ownAccount, tokenVars, varRejected } from "./gh.mjs";
 import { atomicWrite, Fail, homeDir, hostOf, LOGIN, now, Projects, readJson, withLock } from "./store.mjs";
 
 const CAPS_MS = 24 * 3600 * 1000;
@@ -39,7 +41,9 @@ export async function defaultAccount(host) {
     return { login: d.viewer.login, via: "gh", source: null };
   }
   if (own && !own.login && isTokenVar(own.source)) {
-    throw new GhError("auth", `${host === DOTCOM ? "GitHub" : host} does not take the token in $${own.source}: set it to a good token, or unset it and log gh in. Nothing was sent.`, { fix: null, detail: { host, source: own.source } });
+    // gh could not ask (no such host, a timeout): that is said, not that the token is bad.
+    if (own.why === "unreached") throw new GhError("gh", `gh could not reach ${host === DOTCOM ? "GitHub" : host} to ask whose token is in $${own.source}: nothing was sent. Try again when it can be reached.`, { detail: { host, source: own.source } });
+    throw varRejected(host, own.source);
   }
   if (!own?.login) throw notLoggedIn(host);
   if (isTokenVar(own.source)) return { login: own.login, via: "gh", source: own.source };

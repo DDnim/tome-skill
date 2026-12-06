@@ -54,9 +54,14 @@
 // host it has no login on). `world.tokens` {host: [{login, token}]}: tokens
 // GitHub takes that gh does not keep (one only in GH_TOKEN, as in a
 // Codespace or CI: measured with an empty GH_CONFIG_DIR, `auth status`
-// lists it, active, its tokenSource the variable's name). `world.oldGh`: a
-// gh older than 2.40 (`auth status --json` and `auth token --user` are
-// unknown flags).
+// lists it, active, its tokenSource the variable's name; a host other than
+// github.com that has only a variable is listed only when GH_HOST names it;
+// a variable's token GitHub does not take is listed with state "error",
+// login "" and gh's words in `error`: a 401, or for a host the world has no
+// GitHub at, a lookup that found no such host). `world.oldGh`: an older gh,
+// true or "2.39" (older than 2.40: `auth status --json` and `auth token
+// --user` are unknown flags), or "2.80" (2.40 to 2.80: `auth status --json`
+// is unknown, `auth token --user` works).
 
 import fs from "node:fs";
 
@@ -1084,7 +1089,9 @@ const opt = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null
 const loggedAnywhere = Object.values(accounts).some((list) => list.length);
 /** Every token GitHub takes on a host: gh's logins' and those only in a variable. */
 const known = (h) => [...(accounts[h] ?? []), ...(root.tokens?.[h] ?? [])];
-if (root.oldGh && args[0] === "auth" && ((args[1] === "status" && args.includes("--json")) || (args[1] === "token" && args.includes("--user")))) {
+/** How old a gh this is: null (2.81 or newer), "2.80", or "2.39". */
+const OLD = root.oldGh === true ? "2.39" : root.oldGh || null;
+if (OLD && args[0] === "auth" && ((args[1] === "status" && args.includes("--json")) || (OLD === "2.39" && args[1] === "token" && args.includes("--user")))) {
   log({ auth: args[1], host: HOST, old: true });
   out(undefined, { code: 1, err: `unknown flag: ${args[1] === "status" ? "--json" : "--user"}\n\nUsage:  gh auth ${args[1]} [flags]\n` });
 }
@@ -1113,15 +1120,19 @@ if (args[0] === "auth" && args[1] === "status") {
   const only = opt("--hostname")?.toLowerCase() ?? null;
   const hosts = {};
   const varOf = (h) => (h !== "github.com" && !h.endsWith(".ghe.com") ? ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] : ["GH_TOKEN", "GITHUB_TOKEN"]).find((v) => process.env[v]);
-  // A host with a token variable and no login kept is listed too: github.com for GH_TOKEN; another when asked by name.
-  const named = [...new Set([...Object.keys(accounts), ...(varOf("github.com") ? ["github.com"] : []), ...(only && varOf(only) ? [only] : [])])];
+  // A host with a token variable and no login kept is listed too: github.com for GH_TOKEN; another only when GH_HOST names it (measured).
+  const ghHost = String(process.env.GH_HOST ?? "").toLowerCase();
+  const named = [...new Set([...Object.keys(accounts), ...(varOf("github.com") ? ["github.com"] : []), ...(ghHost && varOf(ghHost) ? [ghHost] : [])])];
   for (const h of named) {
     const list = accounts[h] ?? [];
     if (only && h !== only) continue;
     const envVar = varOf(h);
     const fromEnv = envVar ? known(h).find((a) => a.token === process.env[envVar]) : null;
     const rows = list.map((a) => (a.broken ? { state: "error", error: "failed to authenticate", active: a.active === true && !envVar, host: h, login: "", tokenSource: "keyring" } : { state: "success", active: a.active === true && !envVar, host: h, login: a.login, tokenSource: "keyring", scopes: "gist, read:org, repo", gitProtocol: "https" }));
-    if (envVar) rows.unshift({ state: "success", active: true, host: h, login: fromEnv?.login ?? "", tokenSource: envVar, scopes: "", gitProtocol: "https" });
+    // A variable's token GitHub does not take: state "error", no login, gh's words (a 401; a host with no GitHub: no such host).
+    const there = h === "github.com" || !!root.hosts?.[h];
+    const said = there ? `non-200 OK status code: 401 Unauthorized body: "{\"message\":\"Bad credentials\",\"documentation_url\":\"https://docs.github.com/graphql\",\"status\":\"401\"}"` : `Post "https://${h}/api/graphql": dial tcp: lookup ${h}: no such host`;
+    if (envVar) rows.unshift(fromEnv ? { state: "success", active: true, host: h, login: fromEnv.login, tokenSource: envVar, scopes: "", gitProtocol: "https" } : { state: "error", error: said, active: true, host: h, login: "", tokenSource: envVar });
     hosts[h] = args.includes("--active") ? rows.filter((r) => r.active) : rows;
   }
   log({ auth: "status", host: only });

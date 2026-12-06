@@ -655,10 +655,11 @@ async function main(argv) {
         if (!here) fail("this folder is not a GitHub repo gh knows: name the repos (owner/name) or a Project's address");
         spec = parseSpec([here.host === DOTCOM ? here.repo : `${here.host}/${here.repo}`]);
       }
-      // The account its calls go as: --as (a login gh keeps), else the one it went as before, else gh's current
-      // account on that host (a token variable's included).
+      // The account its calls go as: --as (a login gh keeps), else the login it went as before, else gh's current
+      // account on that host (a token variable's included). One that went as gh's own is looked at again (its
+      // variable renamed, or a login gh keeps now).
       const before = projects.entries().find((x) => x.key === spec.key);
-      const acct = opt.as !== undefined ? { login: await checkLogin(spec.host, opt.as) } : before?.login ? { login: before.login, via: before.via, source: before.source } : await defaultAccount(spec.host);
+      const acct = opt.as !== undefined ? { login: await checkLogin(spec.host, opt.as) } : before?.login && before.via !== "gh" ? { login: before.login } : await defaultAccount(spec.host);
       const entry = projects.add(spec, acct);
       const switched = !!before?.login && !(sameLogin(before.login, entry.login) && (before.via ?? null) === (entry.via ?? null));
       const changed = switched ? { account: `${titleOf(before)} goes as ${accountWord(entry)} on ${spec.host} from now on (it went as ${accountWord(before)}): read again now, keeping nothing read as ${before.login}` } : {};

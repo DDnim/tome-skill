@@ -568,6 +568,9 @@ const zh = {
   "Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. gh refreshes only the active account on {host} ({active}): in a terminal, switch gh to {login}, refresh, and switch back to {active}:": "读 GitHub Project 需要 project 权限，gh 的账号 {login} 还没有。gh 只能给 {host} 上当前的账号（{active}）加权限：请在终端里先切到 {login}、加权限、再切回 {active}：",
   "Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. Run it once in a terminal:": "读 GitHub Project 需要 project 权限，gh 的账号 {login} 还没有。请在终端里运行一次：",
   "{host} does not take the token in ${name}: set it to a good token, or unset it and log gh in.": "{host} 不认 ${name} 里的 token：换成一个有效的 token，或者去掉这个变量、让 gh 登录。",
+  "This project goes as {login} by ${name}, and {name} is not set where the page runs: nothing is read or sent. Start the page from a shell where {name} is set (stop it, then open the project there), or open the project with --as one of gh's logins.": "这个项目按 ${name} 的 {login} 走，页面运行的地方没有设 {name}：什么都不读也不发。请从设着 {name} 的 shell 里启动页面（先停掉，再在那里打开项目），或者用 --as 改成 gh 存着的登录之一。",
+  "The page keeps the variables it was started with: after changing one, stop the page and open the project again from that shell.": "页面一直用它启动时的环境变量：改了变量之后，停掉页面，再从那个 shell 里打开项目。",
+  "Not put back: it was made as {was}, and the project goes as {now} now. Open the project as {was} again to put it back, or put it back on GitHub.": "没撤回：这是用 {was} 发的，项目现在按 {now} 走。要撤回就再按 {was} 打开项目，或者去 GitHub 上处理。",
 };
 
 const ja = {
@@ -1137,6 +1140,12 @@ const ja = {
   "Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. gh refreshes only the active account on {host} ({active}): in a terminal, switch gh to {login}, refresh, and switch back to {active}:": "GitHub Project を読むには project スコープが要りますが、gh のアカウント {login} にはまだありません。gh が更新できるのは {host} のアクティブなアカウント（{active}）だけなので、ターミナルで {login} に切り替え、更新し、{active} に戻してください：",
   "Reading a GitHub Project needs the project scope, which gh's login {login} does not have yet. Run it once in a terminal:": "GitHub Project を読むには project スコープが要りますが、gh のアカウント {login} にはまだありません。ターミナルで一度実行してください：",
   "{host} does not take the token in ${name}: set it to a good token, or unset it and log gh in.": "{host} は ${name} のトークンを受け付けません。有効なトークンにするか、変数を外して gh にログインしてください。",
+  "This project goes as {login} by ${name}, and {name} is not set where the page runs: nothing is read or sent. Start the page from a shell where {name} is set (stop it, then open the project there), or open the project with --as one of gh's logins.": "このプロジェクトは ${name} の {login} として動きますが、ページが動いている所に {name} がありません。何も読まず、送りません。{name} を設定したシェルからページを起動するか（止めてから、そこでプロジェクトを開く）、--as で gh に保存されたログインのどれかで開いてください。",
+  "The page keeps the variables it was started with: after changing one, stop the page and open the project again from that shell.": "ページは起動したときの環境変数のままです。変数を変えたら、ページを止めて、そのシェルからプロジェクトを開き直してください。",
+  "Not put back: it was made as {was}, and the project goes as {now} now. Open the project as {was} again to put it back, or put it back on GitHub.": "戻していません：{was} として送ったもので、プロジェクトは今 {now} として動いています。戻すにはもう一度 {was} として開くか、GitHub で直してください。",
 };
 
 export const tables = { zh, ja };
+
+/** A sentence with its values put in: every `{name}` of it, each time it appears (a sentence may name a login twice). */
+export const fill = (text, values = {}) => Object.entries(values).reduce((out, [k, v]) => out.replaceAll(`{${k}}`, String(v)), text);

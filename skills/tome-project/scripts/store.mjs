@@ -165,13 +165,19 @@ export class Projects {
 
   /** Remembers what GitHub calls the project (a Project's title, the repos it links), or the account it goes as (a field given as undefined is dropped). */
   update(id, fields) {
-    withLock(this.note, () => {
+    this.updateIf(id, () => true, fields);
+  }
+
+  /** The same, only when `when(entry)` holds, looked at under the file's lock (another process may have opened it as another account meanwhile): whether it did. */
+  updateIf(id, when, fields) {
+    return withLock(this.note, () => {
       const list = this.entries();
       const e = list.find((x) => x.id === id);
-      if (!e) return;
+      if (!e || !when(e)) return false;
       Object.assign(e, fields);
       for (const [k, v] of Object.entries(fields)) if (v === undefined) delete e[k];
       atomicWrite(this.note, JSON.stringify(list, null, 2));
+      return true;
     });
   }
 
