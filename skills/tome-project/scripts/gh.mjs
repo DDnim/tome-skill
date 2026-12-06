@@ -106,6 +106,15 @@ export const pace = { gap: 0, last: 0 };
 
 /** Turned down before anything was made: gh's login, a 4xx, the rate limit. Not a lost answer. */
 const TURNED_DOWN = /HTTP 4\d\d|gh auth login|not logged in|authentication required|Bad credentials|rate limit/i;
+/** GitHub's error types that say the change was turned down and nothing of it was made. */
+const REFUSED_TYPES = ["NOT_FOUND", "FORBIDDEN", "UNPROCESSABLE", "INSUFFICIENT_SCOPES", "RATE_LIMITED", "UNAUTHORIZED", "MAX_NODE_LIMIT_EXCEEDED"];
+/**
+ * An error that says nothing was made: one of those types, or a query GitHub
+ * would not run at all (its validation: `extensions.code`, such as
+ * undefinedField). Any other ("Something went wrong while executing your
+ * query", a timeout) may come after the change was made.
+ */
+export const refusedSurely = (e) => REFUSED_TYPES.includes(e?.type) || (typeof e?.extensions?.code === "string" && !e?.path);
 
 /**
  * Sends one change (a mutation) and tells GitHub turning it down apart from
@@ -136,7 +145,13 @@ export async function change(query, variables = {}) {
   }
   const errors = Array.isArray(v.errors) ? v.errors : [];
   const data = v.data && typeof v.data === "object" ? v.data : null;
-  if (!data || Object.values(data).every((x) => x === null)) throw failure(r.stderr, errors.length ? errors : [{ message: r.stderr || "GitHub turned it down" }]);
+  if (!data || Object.values(data).every((x) => x === null)) {
+    // An error that says it was turned down: nothing was made. Any other may come after it was made: the same as no answer.
+    if (errors.length && errors.every(refusedSurely)) throw failure(r.stderr, errors);
+    if (!errors.length && TURNED_DOWN.test(r.stderr)) throw failure(r.stderr);
+    const said = errors.map((e) => e?.message).filter(Boolean).join("; ") || r.stderr.trim().split("\n")[0] || "an error with no words";
+    throw new GhError("lost", `GitHub answered with an error that does not say whether it was made (${said}): it may or may not have been made.`, { detail: JSON.stringify(errors).slice(0, 2000) });
+  }
   if (errors.length) Object.defineProperty(data, "__errors", { value: errors, enumerable: false });
   return data;
 }

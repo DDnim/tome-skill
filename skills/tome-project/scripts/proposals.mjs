@@ -14,18 +14,27 @@
 //
 // `data/<id>/proposals.json`: {next, list}. A proposal: {id ("p1"), at, by,
 // batch, for, said, do, content, needs, why, what, target, public, mentions,
-// rev, state, …}. `content` is everything that is sent; `rev` changes when
-// it does. `needs`: the proposals it waits for (a new issue it names as
-// `{"proposal": …}`). state: waiting → sending → sent; failed (GitHub said
-// no, in its words; it may be sent again); unsure (no answer came: it is
+// rev, state, …}. `content` is everything that is sent; `rev`, worked out
+// from it, changes when it does. `needs`: the proposals it waits for (a new
+// issue it names as `{"proposal": …}`). state: waiting → sending → sent;
+// failed (GitHub said no, or a check before sending did: not made); unsure
+// (no answer came, or one that does not say whether it was made: it is
 // looked for on GitHub before it is sent again); left (the person did not
-// want it); withdrawn (the agent took it back).
+// want it); withdrawn (the agent took it back). `queued` {at, pid, rev}:
+// the person applied it and it waits its turn: nothing changes it then.
+// `problem` {by, code, …}: why it is not sent, for the page to say in its
+// own words (`error`, `note`: the same for the agent).
+//
+// Both the page's process and the agent's `apply` write the file: every
+// read, change and write is one step under its lock (withLock), and what
+// was read before asking GitHub is read again before it is written.
 
 import crypto from "node:crypto";
 import path from "node:path";
 import { Changes, idOf, KINDS, mutate, repoIds, sendDirect, userId } from "./apply.mjs";
 import { change as ghChange, GhError, graphql, pace } from "./gh.mjs";
-import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, loadSnapshot, now, readJson, saveSnapshot, shortHash, shortRef } from "./store.mjs";
+import { alive, atomicWrite, dataDir, Fail, findItem, keyOf, loadSnapshot, now, readJson, saveSnapshot, shortHash, shortRef, withLock } from "./store.mjs";
+import { FIELD_VALUES, fieldsOf } from "./sync.mjs";
 
 /** What is said in the person's name: always a proposal. */
 export const PERSON = ["comment", "new-issue", "edit", "draft", "draft-edit", "draft-to-issue"];
@@ -37,8 +46,8 @@ const MAX_TITLE = 256;
 const MAX_BODY = 65536;
 /** A proposal left "sending" this long (or by a process that is gone) had no answer: unsure. */
 const STUCK_MS = 3 * 60 * 1000;
-/** What is looked for after a lost answer was made at most this long before it was sent (the two clocks differ). */
-const SKEW_MS = 2 * 60 * 1000;
+/** What is looked for after a lost answer: made after it was first sent, give or take this (GitHub's clock and this one's). */
+const SKEW_MS = 30 * 1000;
 /** How long a sent, left or withdrawn proposal stays on the page. */
 const SHOWN_MS = 3 * 24 * 3600 * 1000;
 /** The ones this process is sending now, and those it has queued to send. */
@@ -49,23 +58,35 @@ let jobs = 0;
 // ---- the store ----
 
 const sendingNow = (p) => Boolean(p.sending) && (p.sending.pid === process.pid ? ACTIVE.has(p.id) : alive(p.sending.pid) && Date.now() - Date.parse(p.sending.at) < STUCK_MS);
+/** Queued by a process that still has it in its queue: only that process's end, or its death, frees it (never its age). */
+const queuedNow = (p) => Boolean(p.queued) && (p.queued.pid === process.pid ? QUEUED.has(p.id) || ACTIVE.has(p.id) : alive(p.queued.pid));
 
 export class Proposals {
   constructor(id) {
     this.file = path.join(dataDir(id), "proposals.json");
   }
-  /** The proposals; one left "sending" by a process that is gone (or too long) is unsure: its answer never came. */
+  /** The proposals; one left "sending" by a process that is gone (or too long) is unsure: its answer never came. One queued by a process that is gone waits again. */
   load() {
     const v = readJson(this.file);
     const data = v && Array.isArray(v.list) ? { next: Number(v.next) || v.list.length + 1, list: v.list } : { next: 1, list: [] };
     for (const p of data.list) {
-      if (p.state === "sending" && !sendingNow(p)) Object.assign(p, { state: "unsure", sending: null, error: "No answer came from GitHub: the page's process ended, or waited too long, while it was being sent. It may or may not have been made." });
-      if (p.queuedAt && !QUEUED.has(p.id) && !ACTIVE.has(p.id) && Date.now() - Date.parse(p.queuedAt) > STUCK_MS) p.queuedAt = null;
+      if (p.state === "sending" && !sendingNow(p)) Object.assign(p, { state: "unsure", sending: null, error: "No answer came from GitHub: the page's process ended, or waited too long, while it was being sent. It may or may not have been made.", problem: { by: "lost", code: "no-answer" } });
+      if (p.queued && !queuedNow(p)) p.queued = null;
+      delete p.queuedAt;
     }
     return data;
   }
   save(v) {
     atomicWrite(this.file, JSON.stringify(v, null, 2));
+  }
+  /** Reads, lets `fn` change (it must not wait), writes: one step under the file's lock. `fn` returning false writes nothing. */
+  change(fn) {
+    return withLock(this.file, () => {
+      const v = this.load();
+      const r = fn(v);
+      if (r !== false) this.save(v);
+      return r;
+    });
   }
   find(id) {
     return this.load().list.find((p) => p.id === id) ?? null;
@@ -76,12 +97,12 @@ export class Proposals {
     return p;
   }
   update(id, fields) {
-    const v = this.load();
-    const p = v.list.find((x) => x.id === id);
-    if (!p) throw new Fail("NotFound", `no proposal ${id}`);
-    Object.assign(p, fields);
-    this.save(v);
-    return p;
+    return this.change((v) => {
+      const p = v.list.find((x) => x.id === id);
+      if (!p) throw new Fail("NotFound", `no proposal ${id}`);
+      Object.assign(p, fields);
+      return p;
+    });
   }
 }
 
@@ -164,7 +185,8 @@ function stable(v) {
   if (!v || typeof v !== "object") return v ?? null;
   return Object.fromEntries(Object.keys(v).sort().map((k) => [k, stable(v[k])]));
 }
-const revOf = (p) => shortHash(JSON.stringify(stable({ do: p.do, content: p.content, needs: p.needs })));
+/** What the person checks: worked out from what is sent each time, never taken from the file. */
+export const revOf = (p) => shortHash(JSON.stringify(stable({ do: p.do, content: p.content, needs: p.needs ?? [] })));
 
 // ---- what a proposal is, checked when it is kept ----
 
@@ -241,10 +263,20 @@ async function logins(c, v, what) {
 
 export const ITEM_TEXT = `query ItemText($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { isArchived item: issueOrPullRequest(number: $number) { __typename ... on Issue { id number title body state url } ... on PullRequest { id number title body state url } } } }`;
 export const DRAFT_TEXT = `query DraftText($id: ID!) { node(id: $id) { ... on ProjectV2Item { id type content { __typename ... on DraftIssue { id title body } ... on Issue { id number url repository { nameWithOwner } } } } } }`;
-export const LOOK_ISSUES = `query LookIssues($owner: String!, $name: String!, $login: String!) { repository(owner: $owner, name: $name) { issues(first: 10, orderBy: {field: CREATED_AT, direction: DESC}, filterBy: {createdBy: $login}) { nodes { id number url title body createdAt } } } }`;
+export const LOOK_ISSUES = `query LookIssues($owner: String!, $name: String!, $login: String!) { repository(owner: $owner, name: $name) { issues(first: 10, orderBy: {field: CREATED_AT, direction: DESC}, filterBy: {createdBy: $login}) { nodes { id number url title body createdAt author { login } } } } }`;
 export const LOOK_COMMENTS = `query LookComments($id: ID!) { node(id: $id) { __typename ... on Issue { comments(last: 20) { nodes { id url body createdAt author { login } } } } ... on PullRequest { comments(last: 20) { nodes { id url body createdAt author { login } } } } } }`;
 export const LOOK_DRAFTS = `query LookDrafts($id: ID!) { node(id: $id) { ... on ProjectV2 { items(last: 30) { nodes { id type content { __typename ... on DraftIssue { id title body createdAt creator { login } } } } } } } }`;
 export const COMMENT_NOW = `query CommentNow($id: ID!) { node(id: $id) { __typename ... on IssueComment { id body } } }`;
+export const DRAFT_WHOLE = `query DraftWhole($id: ID!) { node(id: $id) { ... on ProjectV2Item { id content { __typename ... on DraftIssue { id title body assignees(first: 20) { nodes { login } } } ... on Issue { id number url repository { nameWithOwner } } } ${FIELD_VALUES} } } }`;
+
+/** A text as compared when it is looked for: GitHub keeps line ends as \n and may drop the spaces at a line's end. */
+export const norm = (s) => String(s ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").replace(/\s+$/, "");
+const sameText = (a, b) => norm(a) === norm(b);
+/** The login gh is logged in as: what is looked for must be theirs. */
+function me(c) {
+  if (!c.snap.viewer) throw new Fail("Invalid", "who is logged in to gh is not known yet: read the project again, then send it");
+  return c.snap.viewer;
+}
 
 /** An issue's or a pull request's title and body as GitHub has them now: {id, kind, title, body, state, url, archived}, or null when it is gone. */
 async function readText(key) {
@@ -406,10 +438,51 @@ const saidIn = (thread) => {
   return m ? m.text.slice(0, 300) : null;
 };
 
+/** The proposals `id` waits for, through what they wait for: the way back to `id` when there is one (a loop), else null. */
+function loopTo(list, id, needs) {
+  const byId = new Map(list.map((p) => [p.id, p]));
+  const walk = (at, path, seen) => {
+    if (at === id) return path;
+    if (seen.has(at)) return null;
+    seen.add(at);
+    for (const n of byId.get(at)?.needs ?? []) {
+      const got = walk(n, [...path, n], seen);
+      if (got) return got;
+    }
+    return null;
+  };
+  for (const n of needs) {
+    const got = walk(n, [n], new Set());
+    if (got) return got;
+  }
+  return null;
+}
+
+/** One a `replaces` may change: waiting and not applied, or turned down before it was ever sent (a check, such as a stale edit). */
+function replaceable(list, x) {
+  const p = list.find((y) => y.id === x.op.replaces);
+  if (!p) throw new Fail("Invalid", `replaces: no proposal ${x.op.replaces}`);
+  if (p.queued || p.state === "sending") throw new Fail("Invalid", `replaces: ${p.id} is being sent, and is not changed now`);
+  if (!(p.state === "waiting" || (p.state === "failed" && !p.tried))) throw new Fail("Invalid", `replaces: ${p.id} is ${p.state}${p.tried ? " after it was sent" : ""}, and only one that waits changes`);
+  if (p.do !== x.kind) throw new Fail("Invalid", `replaces: ${p.id} is a "${p.do}", not a "${x.kind}"`);
+  return p;
+}
+
+/** A proposal another names by its id, as it is kept now. */
+function named(list, name) {
+  const p = list.find((y) => y.id === name);
+  if (!p || p.do !== "new-issue") throw new Fail("Invalid", `{"proposal": "${name}"} is no proposed new issue`);
+  if (!["waiting", "failed", "unsure", "sending", "sent"].includes(p.state)) throw new Fail("Invalid", `{"proposal": "${name}"} is ${p.state}`);
+  return p;
+}
+
 /**
  * Keeps what a batch of `apply` proposes (`proposed`: {i, op, kind, item?,
- * why?} in the order of the batch), or withdraws what it names. Answers
- * {waiting, refused, withdrawn}.
+ * why?, reason?} in the order of the batch), or withdraws what it names.
+ * Answers {waiting, refused, withdrawn}. GitHub is asked first (prepare);
+ * then, in one step under the file's lock, what it names and replaces is
+ * read and checked again, and the proposal written: never a copy read
+ * before GitHub answered.
  */
 export async function propose(c, entry, store, proposed, { scope, refs, by }) {
   const out = { waiting: [], refused: [], withdrawn: [] };
@@ -417,18 +490,22 @@ export async function propose(c, entry, store, proposed, { scope, refs, by }) {
   const batch = crypto.randomBytes(4).toString("hex");
   for (const x of proposed) {
     try {
-      const v = store.load();
       if (x.kind === "withdraw") {
-        const p = v.list.find((y) => y.id === x.op?.proposal);
-        if (!p) throw new Fail("Invalid", `withdraw: no proposal ${x.op?.proposal ?? "(give proposal)"}`);
-        if (p.state !== "waiting" || p.queuedAt) throw new Fail("Invalid", `withdraw: ${p.id} is ${p.queuedAt ? "being sent" : p.state}, and only one that waits is taken back`);
-        Object.assign(p, { state: "withdrawn", withdrawn: { at: now(), for: scope.for } });
-        store.save(v);
-        const after = v.list.filter((y) => y.state === "waiting" && (y.needs ?? []).includes(p.id)).map((y) => y.id);
-        out.withdrawn.push({ op: x.i, proposal: p.id, what: p.what, ...(after.length ? { waitingOnIt: after, note: `${after.join(", ")} wait for it and cannot be sent now: withdraw or replace them too` } : {}) });
+        out.withdrawn.push(
+          store.change((v) => {
+            const p = v.list.find((y) => y.id === x.op?.proposal);
+            if (!p) throw new Fail("Invalid", `withdraw: no proposal ${x.op?.proposal ?? "(give proposal)"}`);
+            if (p.queued || p.state === "sending") throw new Fail("Invalid", `withdraw: ${p.id} is being sent, and is not taken back now`);
+            if (!(p.state === "waiting" || (p.state === "failed" && !p.tried))) throw new Fail("Invalid", `withdraw: ${p.id} is ${p.state}, and only one that waits is taken back`);
+            Object.assign(p, { state: "withdrawn", withdrawn: { at: now(), for: scope.for } });
+            const after = v.list.filter((y) => y.state === "waiting" && (y.needs ?? []).includes(p.id)).map((y) => y.id);
+            return { op: x.i, proposal: p.id, what: p.what, ...(after.length ? { waitingOnIt: after, note: `${after.join(", ")} wait for it and cannot be sent now: withdraw or replace them too` } : {}) };
+          }),
+        );
         continue;
       }
       const needs = [];
+      const byId = [];
       const ref = (r) => {
         const name = r.proposal;
         if (refs.has(name)) {
@@ -439,36 +516,39 @@ export async function propose(c, entry, store, proposed, { scope, refs, by }) {
           return { proposal: made.get(at) };
         }
         if (/^p\d+$/.test(name)) {
-          const p = v.list.find((y) => y.id === name);
-          if (!p || p.do !== "new-issue") throw new Fail("Invalid", `{"proposal": "${name}"} is no proposed new issue`);
-          if (!["waiting", "failed", "unsure", "sent"].includes(p.state)) throw new Fail("Invalid", `{"proposal": "${name}"} is ${p.state}`);
+          const p = named(store.load().list, name);
+          byId.push(name);
           if (p.state !== "sent" && !needs.includes(name)) needs.push(name);
           return { proposal: name };
         }
         throw new Fail("Invalid", `{"proposal": "${name}"}: no new-issue before it in this batch has that "ref", and it is no proposal's id`);
       };
+      // Refused before GitHub is asked, when it already cannot be.
+      if (x.op.replaces !== undefined) replaceable(store.load().list, x);
       const got = await prepare(c, entry, x, ref);
       const publicTo = got.project ? c.snap.project?.public === true : c.snap.repos?.[got.repo]?.private === false;
       const fields = { content: got.content, needs, what: got.what, target: got.target, public: publicTo, mentions: mentionsIn(...got.texts) };
-      let p;
-      if (x.op.replaces !== undefined) {
-        p = v.list.find((y) => y.id === x.op.replaces);
-        if (!p) throw new Fail("Invalid", `replaces: no proposal ${x.op.replaces}`);
-        if (p.state !== "waiting" || p.queuedAt) throw new Fail("Invalid", `replaces: ${p.id} is ${p.queuedAt ? "being sent" : p.state}, and only one that waits changes`);
-        if (p.do !== x.kind) throw new Fail("Invalid", `replaces: ${p.id} is a "${p.do}", not a "${x.kind}"`);
-        if (needs.includes(p.id)) throw new Fail("Invalid", `replaces: ${p.id} would wait for itself`);
-        Object.assign(p, fields, { why: x.why ?? p.why, revised: { at: now(), for: scope.for, n: (p.revised?.n ?? 0) + 1 }, error: null, note: null });
-      } else {
-        p = { id: `p${v.next}`, at: now(), by, batch, for: scope.for, said: saidIn(scope.thread), do: x.kind, ...fields, why: x.why ?? null, state: "waiting" };
-        v.next += 1;
-        v.list.push(p);
-      }
-      p.rev = revOf(p);
-      store.save(v);
+      const p = store.change((v) => {
+        for (const name of byId) named(v.list, name);
+        let p;
+        if (x.op.replaces !== undefined) {
+          p = replaceable(v.list, x);
+          if (needs.includes(p.id)) throw new Fail("Invalid", `replaces: ${p.id} would wait for itself`);
+          const loop = loopTo(v.list, p.id, needs);
+          if (loop) throw new Fail("Invalid", `replaces: ${p.id} would wait for itself, through ${loop.join(" → ")}: two new issues cannot each wait for the other`);
+          Object.assign(p, fields, { state: "waiting", why: x.why ?? p.why ?? null, reason: x.reason ?? p.reason ?? null, revised: { at: now(), for: scope.for, n: (p.revised?.n ?? 0) + 1 }, error: null, note: null, problem: null, stale: false });
+        } else {
+          p = { id: `p${v.next}`, at: now(), by, batch, for: scope.for, said: saidIn(scope.thread), do: x.kind, ...fields, why: x.why ?? null, reason: x.reason ?? null, state: "waiting" };
+          v.next += 1;
+          v.list.push(p);
+        }
+        p.rev = revOf(p);
+        return p;
+      });
       made.set(x.i, p.id);
       out.waiting.push({ op: x.i, proposal: p.id, do: x.kind, ...(p.target.key ? { item: p.target.key } : {}), ...(p.content.repo ? { repo: p.content.repo } : {}), what: p.what, ...(p.why ? { why: p.why } : {}), ...(needs.length ? { after: needs } : {}), ...(x.op.replaces ? { replaced: true } : {}) });
     } catch (e) {
-      if (e instanceof Fail && (e.code === "Invalid" || e.code === "NotFound")) out.refused.push({ i: x.i, op: x.op, why: e.message });
+      if (e instanceof Fail && (e.code === "Invalid" || e.code === "NotFound" || e.code === "Busy")) out.refused.push({ i: x.i, op: x.op, why: e.message });
       else if (e instanceof GhError) out.refused.push({ i: x.i, op: x.op, why: `GitHub could not be read to check it: ${e.message}` });
       else throw e;
     }
@@ -502,6 +582,8 @@ function resolved(c, store, content) {
 }
 
 const lostOrNot = (e) => e instanceof GhError && e.kind === "lost";
+/** When it was first sent: what is looked for was made after it. */
+const firstTry = (p) => p.tried?.first ?? p.tried?.at ?? null;
 /** Made when it was sent or after (`from`: when it was sent; the two clocks may differ a little). */
 const after = (iso, from) => Date.parse(iso) >= Date.parse(from ?? 0) - SKEW_MS;
 const projectId = (c) => {
@@ -520,8 +602,8 @@ const SAID = {
   comment: {
     async check(c, p, x) {
       const cur = await readText(x.item);
-      if (!cur) throw new Fail("Invalid", `${refWord(c.snap, x.item)} is not on GitHub any more`);
-      if (cur.archived) throw new Fail("Invalid", `${x.item.split("#")[0]} is archived now: GitHub lets nothing be written there`);
+      if (!cur) throw new Fail("Invalid", `${refWord(c.snap, x.item)} is not on GitHub any more`, { hold: "gone" });
+      if (cur.archived) throw new Fail("Invalid", `${x.item.split("#")[0]} is archived now: GitHub lets nothing be written there`, { hold: "archived" });
       x.subject = cur.id;
     },
     async send(c, p, x) {
@@ -531,27 +613,44 @@ const SAID = {
     },
     async look(c, p, x) {
       if (!x.subject) await SAID.comment.check(c, p, x);
+      const login = me(c);
       const d = await graphql(LOOK_COMMENTS, { id: x.subject });
-      const hit = (d.node?.comments?.nodes ?? []).filter((n) => n.author?.login === c.snap.viewer && n.body === x.body && after(n.createdAt, p.tried?.at)).at(-1);
+      const hit = (d.node?.comments?.nodes ?? []).filter((n) => n.author?.login === login && sameText(n.body, x.body) && after(n.createdAt, firstTry(p))).at(-1);
       return hit ? { commentId: hit.id, url: hit.url, subject: x.item, body: x.body } : null;
     },
     what: (c, p) => `comment on ${refWord(c.snap, p.content.item)}`,
   },
   "new-issue": {
+    /** The repo is there and not archived, and every name it gives still is: GitHub's ids, worked out before anything is sent. */
     async check(c, p, x) {
       const ids = await repoIds(c, x.repo);
-      if (ids.archived) throw new Fail("Invalid", `${x.repo} is archived now: GitHub lets nothing be written there`);
+      if (ids.archived) throw new Fail("Invalid", `${x.repo} is archived now: GitHub lets nothing be written there`, { hold: "archived" });
       x.ids = ids;
+      const missing = (what) => new Fail("Invalid", `no ${what} in ${x.repo} any more`, { hold: "missing" });
+      const input = { repositoryId: ids.id, title: x.title, body: x.body };
+      if (x.labels?.length) input.labelIds = x.labels.map((l) => ids.labels.find((y) => y.name === l)?.id ?? (() => { throw missing(`label ${l}`); })());
+      if (x.assignees?.length) {
+        try {
+          input.assigneeIds = await Promise.all(x.assignees.map((l) => userId(c, l)));
+        } catch (e) {
+          if (e instanceof Fail || (e instanceof GhError && e.kind === "notfound")) throw new Fail("Invalid", `one of ${x.assignees.join(", ")} is no GitHub user any more`, { hold: "missing" });
+          throw e;
+        }
+      }
+      if (x.milestone) input.milestoneId = ids.milestones.find((m) => m.title === x.milestone)?.id ?? (() => { throw missing(`milestone ${x.milestone}`); })();
+      if (x.type) input.issueTypeId = ids.types.find((t) => t.name === x.type)?.id ?? (() => { throw missing(`issue type ${x.type}`); })();
+      if (x.parent) {
+        try {
+          input.parentIssueId = await idOf(c, x.parent);
+        } catch (e) {
+          if (e instanceof Fail || (e instanceof GhError && e.kind === "notfound")) throw new Fail("Invalid", `its parent ${refWord(c.snap, x.parent)} is not on GitHub any more`, { hold: "gone" });
+          throw e;
+        }
+      }
+      x.input = input;
     },
     async send(c, p, x) {
-      const ids = x.ids;
-      const input = { repositoryId: ids.id, title: x.title, body: x.body };
-      if (x.labels?.length) input.labelIds = x.labels.map((l) => ids.labels.find((y) => y.name === l)?.id ?? (() => { throw new Fail("Invalid", `no label ${l} in ${x.repo} any more`); })());
-      if (x.assignees?.length) input.assigneeIds = await Promise.all(x.assignees.map((l) => userId(c, l)));
-      if (x.milestone) input.milestoneId = ids.milestones.find((m) => m.title === x.milestone)?.id ?? (() => { throw new Fail("Invalid", `no milestone ${x.milestone} in ${x.repo} any more`); })();
-      if (x.type) input.issueTypeId = ids.types.find((t) => t.name === x.type)?.id ?? (() => { throw new Fail("Invalid", `no issue type ${x.type} in ${x.repo} any more`); })();
-      if (x.parent) input.parentIssueId = await idOf(c, x.parent);
-      const d = await ghChange("mutation CreateIssue($input: CreateIssueInput!) { createIssue(input: $input) { issue { id number url title } } }", { input });
+      const d = await ghChange("mutation CreateIssue($input: CreateIssueInput!) { createIssue(input: $input) { issue { id number url title } } }", { input: x.input });
       const n = d.createIssue?.issue;
       const made = { id: n.id, number: n.number, url: n.url, key: keyOf(x.repo, n.number), repo: x.repo, title: x.title, body: x.body };
       await SAID["new-issue"].follow(c, p, x, made);
@@ -592,11 +691,11 @@ const SAID = {
     },
     async look(c, p, x) {
       const [owner, name] = x.repo.split("/");
-      const d = await graphql(LOOK_ISSUES, { owner, name, login: c.snap.viewer });
-      const hit = (d.repository?.issues?.nodes ?? []).find((n) => n.title === x.title && (n.body ?? "") === x.body && after(n.createdAt, p.tried?.at));
+      const login = me(c);
+      const d = await graphql(LOOK_ISSUES, { owner, name, login });
+      const hit = (d.repository?.issues?.nodes ?? []).find((n) => n.author?.login === login && sameText(n.title, x.title) && sameText(n.body, x.body) && after(n.createdAt, firstTry(p)));
       if (!hit) return null;
       const made = { id: hit.id, number: hit.number, url: hit.url, key: keyOf(x.repo, hit.number), repo: x.repo, title: x.title, body: x.body };
-      if (!x.ids) await SAID["new-issue"].check(c, p, x);
       await SAID["new-issue"].follow(c, p, x, made);
       return made;
     },
@@ -604,9 +703,9 @@ const SAID = {
   edit: {
     async check(c, p, x) {
       const cur = await readText(x.item);
-      if (!cur) throw new Fail("Invalid", `${refWord(c.snap, x.item)} is not on GitHub any more`);
-      if (cur.archived) throw new Fail("Invalid", `${x.item.split("#")[0]} is archived now: GitHub lets nothing be written there`);
-      if (cur.title !== x.before.title || cur.body !== x.before.body) throw new Fail("Invalid", `${refWord(c.snap, x.item)} was edited on GitHub since this was proposed (its ${cur.title !== x.before.title ? "title" : "body"} is not what it was): not sent. Ask the agent to propose it again`, { stale: true });
+      if (!cur) throw new Fail("Invalid", `${refWord(c.snap, x.item)} is not on GitHub any more`, { hold: "gone" });
+      if (cur.archived) throw new Fail("Invalid", `${x.item.split("#")[0]} is archived now: GitHub lets nothing be written there`, { hold: "archived" });
+      if (!sameText(cur.title, x.before.title) || !sameText(cur.body, x.before.body)) throw new Fail("Invalid", `${refWord(c.snap, x.item)} was edited on GitHub since this was proposed (its ${!sameText(cur.title, x.before.title) ? "title" : "body"} is not what it was): not sent. Ask the agent to propose it again from the text it has now`, { stale: true, hold: "stale" });
       x.node = cur;
     },
     async send(c, p, x) {
@@ -619,32 +718,42 @@ const SAID = {
       const cur = await readText(x.item);
       if (!cur) return null;
       const input = { ...(x.title !== undefined ? { title: x.title } : {}), ...(x.body !== undefined ? { body: x.body } : {}) };
-      if (Object.entries(input).some(([k, v]) => cur[k] !== v)) return null;
+      if (Object.entries(input).some(([k, v]) => !sameText(cur[k], v))) return null;
       return { id: cur.id, kind: cur.kind, url: cur.url, before: Object.fromEntries(Object.keys(input).map((k) => [k, x.before[k]])), after: input };
     },
   },
   draft: {
-    async check(c) {
+    async check(c, p, x) {
       projectId(c);
+      if (x.assignees?.length) {
+        try {
+          x.assigneeIds = await Promise.all(x.assignees.map((l) => userId(c, l)));
+        } catch (e) {
+          if (e instanceof Fail || (e instanceof GhError && e.kind === "notfound")) throw new Fail("Invalid", `one of ${x.assignees.join(", ")} is no GitHub user any more`, { hold: "missing" });
+          throw e;
+        }
+      }
     },
     async send(c, p, x) {
       const input = { projectId: projectId(c), title: x.title, ...(x.body ? { body: x.body } : {}) };
-      if (x.assignees?.length) input.assigneeIds = await Promise.all(x.assignees.map((l) => userId(c, l)));
+      if (x.assigneeIds?.length) input.assigneeIds = x.assigneeIds;
       const d = await ghChange("mutation AddDraft($input: AddProjectV2DraftIssueInput!) { addProjectV2DraftIssue(input: $input) { projectItem { id content { ... on DraftIssue { id } } } } }", { input });
       const it = d.addProjectV2DraftIssue?.projectItem;
-      return { itemId: it?.id ?? null, draftId: it?.content?.id ?? null, key: `draft:${it?.id}`, title: x.title, body: x.body };
+      return { itemId: it?.id ?? null, draftId: it?.content?.id ?? null, key: `draft:${it?.id}`, title: x.title, body: x.body, assignees: x.assignees ?? [] };
     },
     async look(c, p, x) {
+      const login = me(c);
       const d = await graphql(LOOK_DRAFTS, { id: projectId(c) });
-      const hit = (d.node?.items?.nodes ?? []).filter((n) => n.content?.__typename === "DraftIssue" && n.content.title === x.title && (n.content.body ?? "") === x.body && (!n.content.creator || n.content.creator.login === c.snap.viewer) && (!n.content.createdAt || after(n.content.createdAt, p.tried?.at))).at(-1);
-      return hit ? { itemId: hit.id, draftId: hit.content.id, key: `draft:${hit.id}`, title: x.title, body: x.body } : null;
+      // Only a draft the person made, after it was first sent: one made by another, or with no maker or time, is not it.
+      const hit = (d.node?.items?.nodes ?? []).filter((n) => n.content?.__typename === "DraftIssue" && n.content.creator?.login === login && n.content.createdAt && after(n.content.createdAt, firstTry(p)) && sameText(n.content.title, x.title) && sameText(n.content.body, x.body)).at(-1);
+      return hit ? { itemId: hit.id, draftId: hit.content.id, key: `draft:${hit.id}`, title: x.title, body: x.body, assignees: x.assignees ?? [] } : null;
     },
   },
   "draft-edit": {
     async check(c, p, x) {
       const cur = await readDraft(x.item.slice("draft:".length));
-      if (!cur || cur.issue) throw new Fail("Invalid", "the draft is no longer in the Project (or it became an issue)");
-      if (cur.title !== x.before.title || cur.body !== x.before.body) throw new Fail("Invalid", `the draft was edited since this was proposed (its ${cur.title !== x.before.title ? "title" : "body"} is not what it was): not sent. Ask the agent to propose it again`, { stale: true });
+      if (!cur || cur.issue) throw new Fail("Invalid", "the draft is no longer in the Project (or it became an issue)", { hold: "gone" });
+      if (!sameText(cur.title, x.before.title) || !sameText(cur.body, x.before.body)) throw new Fail("Invalid", `the draft was edited since this was proposed (its ${!sameText(cur.title, x.before.title) ? "title" : "body"} is not what it was): not sent. Ask the agent to propose it again from the text it has now`, { stale: true, hold: "stale" });
       x.node = cur;
     },
     async send(c, p, x) {
@@ -655,17 +764,17 @@ const SAID = {
     async look(c, p, x) {
       const cur = await readDraft(x.item.slice("draft:".length));
       const input = { ...(x.title !== undefined ? { title: x.title } : {}), ...(x.body !== undefined ? { body: x.body } : {}) };
-      if (!cur || cur.issue || Object.entries(input).some(([k, v]) => cur[k] !== v)) return null;
+      if (!cur || cur.issue || Object.entries(input).some(([k, v]) => !sameText(cur[k], v))) return null;
       return { itemId: cur.itemId, draftId: cur.draftId, before: Object.fromEntries(Object.keys(input).map((k) => [k, x.before[k]])), after: input };
     },
   },
   "draft-to-issue": {
     async check(c, p, x) {
       const cur = await readDraft(x.item.slice("draft:".length));
-      if (!cur) throw new Fail("Invalid", "the draft is no longer in the Project");
-      if (cur.issue) throw new Fail("Invalid", `the draft is an issue already (${cur.issue.key})`);
+      if (!cur) throw new Fail("Invalid", "the draft is no longer in the Project", { hold: "gone" });
+      if (cur.issue) throw new Fail("Invalid", `the draft is an issue already (${cur.issue.key})`, { hold: "gone" });
       const ids = await repoIds(c, x.repo);
-      if (ids.archived) throw new Fail("Invalid", `${x.repo} is archived now: GitHub lets nothing be written there`);
+      if (ids.archived) throw new Fail("Invalid", `${x.repo} is archived now: GitHub lets nothing be written there`, { hold: "archived" });
       x.ids = ids;
     },
     async send(c, p, x) {
@@ -682,76 +791,85 @@ const SAID = {
 
 /** What was said, in the change log (by the person, from the page): Changes shows it, and Undo takes it back as far as GitHub lets it. */
 function recordSaid(entry, c, p, made, by) {
-  const log = new Changes(entry.id);
-  const v = log.load();
   const title = p.do === "new-issue" || p.do === "draft" ? p.content.title : p.target?.title ?? c.snap.items[p.content.item]?.title ?? null;
   const item = made.key ?? p.content.item;
   const what = p.do === "comment" ? `comment on ${refWord(c.snap, p.content.item)}` : p.do === "new-issue" ? `new issue ${refWord(c.snap, made.key)}: "${p.content.title}"` : p.do === "edit" ? `edit ${refWord(c.snap, p.content.item)}: ${Object.keys(made.after).join(" and ")}` : p.do === "draft" ? `new draft: "${p.content.title}"` : p.do === "draft-edit" ? `edit the draft: ${Object.keys(made.after).join(" and ")}` : `the draft became ${refWord(c.snap, made.key)}`;
-  const change = { id: `c${v.next}`, at: now(), by, for: p.for, item, title, do: p.do, proposal: p.id, what: made.partial ? `${what} (${made.partial})` : what, made, undone: null };
+  const change = { id: null, at: now(), by, for: p.for, item, title, do: p.do, proposal: p.id, what: made.partial ? `${what} (${made.partial})` : what, made, undone: null };
   if (p.do === "draft-to-issue") change.noUndo = "A draft that became an issue has no way back on GitHub: close the issue (or delete it there) if it should not be.";
-  v.next += 1;
-  v.list.push(change);
-  log.save(v);
-  return change;
+  return new Changes(entry.id).add(change);
 }
+
+const CHANGED = "it changed after you looked at it: read it again, then send it";
 
 /**
  * Starts sending what the person checked on the page: `picks` [{id, rev}],
- * the revs they saw. Refused at once (and not sent): one that changed since
- * they saw it (`changed`), one that is not waiting, failed or unsure, one
- * already being sent, one that waits for another that is neither sent nor
- * checked. The rest are queued in the order they go (what another waits for
- * first) and sent by `run()`: one at a time, a second apart.
+ * the revs they saw. Refused at once (and not sent): one whose content is
+ * not what that rev was worked out from (`changed`), one that is not
+ * waiting, failed or unsure, a stale edit, one already being sent, one that
+ * waits for another that is neither sent nor checked. The rest are queued,
+ * each with the rev the person accepted, in the order they go (what another
+ * waits for first); `run()` sends them after any batch this process is
+ * sending already, one at a time, a second apart. Nothing changes a queued
+ * one: `replaces`, `withdraw` and × wait until it is sent.
  */
 export function startSend(entry, picks, { by = "page" } = {}) {
   if (!Array.isArray(picks) || !picks.length || picks.length > 100) throw new Fail("Invalid", "picks: [{id, rev}, …], at most 100");
   const store = new Proposals(entry.id);
-  const v = store.load();
-  const refused = [];
-  let chosen = [];
-  for (const pick of picks) {
-    const id = typeof pick?.id === "string" ? pick.id : "";
-    const p = v.list.find((x) => x.id === id);
-    if (!p) refused.push({ id, why: "there is no such proposal" });
-    else if (p.queuedAt || QUEUED.has(id) || p.state === "sending") refused.push({ id, why: "it is being sent already" });
-    else if (!SENDABLE.includes(p.state)) refused.push({ id, why: `it is ${p.state}` });
-    else if (pick.rev !== p.rev) refused.push({ id, why: "it changed after you looked at it: read it again, then send it", changed: true });
-    else if (!chosen.includes(p)) chosen.push(p);
-  }
-  for (let again = true; again; ) {
-    again = false;
-    for (const p of [...chosen]) {
-      const missing = (p.needs ?? []).find((n) => !(v.list.find((x) => x.id === n)?.state === "sent" || chosen.some((x) => x.id === n)));
-      if (!missing) continue;
-      const d = v.list.find((x) => x.id === missing);
-      refused.push({ id: p.id, why: `it waits for ${missing}${d ? ` (${d.what})` : ""}, which is ${!d ? "gone" : SENDABLE.includes(d.state) ? "not checked" : d.state}` });
-      chosen = chosen.filter((x) => x !== p);
-      again = true;
+  return store.change((v) => {
+    const refused = [];
+    let chosen = [];
+    for (const pick of picks) {
+      const id = typeof pick?.id === "string" ? pick.id : "";
+      const p = v.list.find((x) => x.id === id);
+      if (!p) refused.push({ id, why: "there is no such proposal" });
+      else if (p.queued || QUEUED.has(id) || p.state === "sending") refused.push({ id, why: "it is being sent already" });
+      else if (!SENDABLE.includes(p.state)) refused.push({ id, why: `it is ${p.state}` });
+      else if (p.stale) refused.push({ id, why: "it was edited on GitHub after it was proposed: ask the agent to propose it again from the text it has now", stale: true });
+      else if (typeof pick.rev !== "string" || pick.rev !== revOf(p)) refused.push({ id, why: CHANGED, changed: true });
+      else if (!chosen.includes(p)) chosen.push(p);
     }
-  }
-  const order = [];
-  const place = (p, seen = new Set()) => {
-    if (order.includes(p) || seen.has(p.id)) return;
-    seen.add(p.id);
-    for (const n of p.needs ?? []) {
-      const d = chosen.find((x) => x.id === n);
-      if (d) place(d, seen);
+    for (let again = true; again; ) {
+      again = false;
+      for (const p of [...chosen]) {
+        const missing = (p.needs ?? []).find((n) => !(v.list.find((x) => x.id === n)?.state === "sent" || chosen.some((x) => x.id === n)));
+        if (!missing) continue;
+        const d = v.list.find((x) => x.id === missing);
+        refused.push({ id: p.id, why: `it waits for ${missing}${d ? ` (${d.what})` : ""}, which is ${!d ? "gone" : SENDABLE.includes(d.state) ? "not checked" : d.state}`, waits: missing });
+        chosen = chosen.filter((x) => x !== p);
+        again = true;
+      }
     }
-    order.push(p);
-  };
-  for (const p of chosen.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))) place(p);
-  const at = now();
-  for (const p of order) {
-    p.queuedAt = at;
-    QUEUED.add(p.id);
-  }
-  if (order.length) store.save(v);
-  const ids = order.map((p) => p.id);
-  return { started: ids, refused, run: () => sendQueued(entry, store, ids, { by }) };
+    const order = [];
+    const place = (p, seen = new Set()) => {
+      if (order.includes(p) || seen.has(p.id)) return;
+      seen.add(p.id);
+      for (const n of p.needs ?? []) {
+        const d = chosen.find((x) => x.id === n);
+        if (d) place(d, seen);
+      }
+      order.push(p);
+    };
+    for (const p of chosen.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))) place(p);
+    const at = now();
+    for (const p of order) {
+      p.queued = { at, pid: process.pid, rev: revOf(p) };
+      QUEUED.add(p.id);
+    }
+    const queue = order.map((p) => ({ id: p.id, rev: p.queued.rev }));
+    return { started: queue.map((q) => q.id), refused, run: () => sendQueued(entry, store, queue, { by }) };
+  });
+}
+
+/** This process's batches, one after another: two Applies close together never send at the same moment. */
+let line = Promise.resolve();
+function sendQueued(entry, store, queue, opts) {
+  const run = line.then(() => sendBatch(entry, store, queue, opts));
+  line = run.catch(() => {});
+  return run;
 }
 
 /** Sends the queued ones in order, a second apart (GitHub asks for it), and keeps each one's end as it comes. {results, changes}. */
-async function sendQueued(entry, store, ids, { by }) {
+async function sendBatch(entry, store, queue, { by }) {
   const snap = loadSnapshot(entry.id);
   const c = { snap, repoIds: new Map(), users: new Map() };
   const gap = Number(process.env.TOME_PROJECT_SEND_GAP_MS ?? 1000);
@@ -760,36 +878,51 @@ async function sendQueued(entry, store, ids, { by }) {
   const results = [];
   const changes = [];
   try {
-    for (const id of ids) {
-      const r = await sendOne(c, entry, store, id, { by });
-      results.push({ id, ...r });
+    for (const q of queue) {
+      const r = await sendOne(c, entry, store, q, { by });
+      results.push({ id: q.id, ...r });
       if (r.change) changes.push(r.change);
     }
   } finally {
     jobs -= 1;
     if (!jobs) pace.gap = 0;
+    const ids = queue.map((q) => q.id);
     for (const id of ids) QUEUED.delete(id);
-    const v = store.load();
-    const stuck = v.list.filter((p) => ids.includes(p.id) && p.queuedAt);
-    for (const p of stuck) p.queuedAt = null;
-    if (stuck.length) store.save(v);
+    store.change((v) => {
+      const stuck = v.list.filter((p) => ids.includes(p.id) && p.queued?.pid === process.pid);
+      for (const p of stuck) p.queued = null;
+      return stuck.length > 0;
+    });
   }
   if (changes.length) saveSnapshot(entry.id, c.snap);
   return { results, changes };
 }
 
-/** One proposal: what it waits for was made, read again, marked sending (kept on disk), sent; then sent, failed or unsure. */
-async function sendOne(c, entry, store, id, { by }) {
+/** Why a check before sending turned it down, for the page: {by: "check", code}. */
+const held = (e) => ({ by: "check", code: e.hold ?? "other" });
+
+/**
+ * One proposal, with the rev the person accepted: its content is still what
+ * that rev was worked out from, what it waits for was made, it was looked
+ * for on GitHub when it was sent before (failed or unsure: never sent
+ * twice), read again; then marked sending (on disk, in the same step that
+ * checks its rev once more), and sent: sent, failed or unsure.
+ */
+async function sendOne(c, entry, store, { id, rev }, { by }) {
   let p = store.get(id);
-  const set = (fields) => (p = store.update(id, { queuedAt: null, ...fields }));
+  const set = (fields) => (p = store.update(id, { queued: null, ...fields }));
   if (!SENDABLE.includes(p.state)) {
     set({});
     return { skipped: p.state };
   }
+  if (revOf(p) !== rev) {
+    set({ note: `not sent: ${CHANGED}`, problem: { by: "changed", code: "changed" } });
+    return { skipped: "changed" };
+  }
   for (const n of p.needs ?? []) {
     const d = store.find(n);
     if (d?.state === "sent") continue;
-    set({ note: `not sent: it waits for ${n}, which ${!d ? "is gone" : d.state === "failed" ? "GitHub turned down" : `is ${d.state}`}` });
+    set({ note: `not sent: it waits for ${n}, which ${!d ? "is gone" : d.state === "failed" ? "GitHub turned down" : `is ${d.state}`}`, problem: { by: "wait", code: "waits", on: n, state: d?.state ?? "gone" } });
     return { skipped: "waits" };
   }
   let x;
@@ -797,23 +930,23 @@ async function sendOne(c, entry, store, id, { by }) {
     x = resolved(c, store, p.content);
   } catch (e) {
     if (!(e instanceof Fail)) throw e;
-    set({ note: `not sent: ${e.message}` });
+    set({ note: `not sent: ${e.message}`, problem: { by: "wait", code: "waits" } });
     return { skipped: "waits" };
   }
   const said = SAID[p.do];
   const sent = (made, extra = {}) => {
     const change = recordSaid(entry, c, p, made, by);
-    set({ state: "sent", sending: null, error: null, note: null, sent: { at: now(), change: change.id, made, ...extra } });
+    set({ state: "sent", sending: null, error: null, note: null, problem: null, sent: { at: now(), change: change.id, made, ...extra } });
     return { change: change.id };
   };
-  // Sent before, and no answer came: looked for first, never sent twice.
-  if (p.state === "unsure" && said) {
+  // Sent before (GitHub said no, or no clear answer came): it may be there all the same. Looked for first, never sent twice.
+  if (said && p.tried && (p.state === "unsure" || p.state === "failed")) {
     try {
       const found = await said.look(c, p, x);
       if (found) return sent(found, { found: true });
     } catch (e) {
       if (!(e instanceof GhError || e instanceof Fail)) throw e;
-      set({ note: `not sent again: GitHub could not be read to look for the first one (${e.message})` });
+      set({ note: `not sent again: GitHub could not be read to look for the first one (${e.message})`, problem: { by: "lost", code: "look-failed" } });
       return { unsure: true };
     }
   }
@@ -822,16 +955,28 @@ async function sendOne(c, entry, store, id, { by }) {
       await said.check(c, p, x);
     } catch (e) {
       if (!(e instanceof GhError || e instanceof Fail)) throw e;
-      set({ state: "failed", error: e.message, ...(e.stale ? { stale: true } : {}), note: null });
+      // Not sent: a check here turned it down (GitHub could not be read, or what it names is not so any more).
+      set({ state: "failed", error: e.message, ...(e.stale ? { stale: true } : {}), note: null, problem: e instanceof Fail ? held(e) : { by: "check", code: "unread" } });
       return { failed: e.message };
     }
   }
-  set({ state: "sending", sending: { at: now(), pid: process.pid }, tried: { at: now() }, error: null, note: null, stale: false });
+  // The last step before GitHub: its content is still what the person accepted, and it is still theirs to send.
+  const go = store.change((v) => {
+    const y = v.list.find((z) => z.id === id);
+    if (!y || !SENDABLE.includes(y.state) || revOf(y) !== rev) return false;
+    Object.assign(y, { queued: null, state: "sending", sending: { at: now(), pid: process.pid }, tried: { first: firstTry(y) ?? now(), at: now() }, error: null, note: null, problem: null, stale: false });
+    return y;
+  });
+  if (!go) {
+    set({ note: `not sent: ${CHANGED}`, problem: { by: "changed", code: "changed" } });
+    return { skipped: "changed" };
+  }
+  p = go;
   ACTIVE.add(id);
   try {
     if (!said) {
       const item = c.snap.items[x.item] ?? findItem(c.snap, x.item);
-      if (!item) throw new Fail("Invalid", `${x.item} is not an item of this project any more`);
+      if (!item) throw new Fail("Invalid", `${x.item} is not an item of this project any more`, { hold: "gone" });
       const got = await sendDirect(c, entry, item, p.do, x.op, { by, for: p.for, proposal: p.id });
       if (got.unchanged) {
         set({ state: "sent", sending: null, sent: { at: now(), change: null, unchanged: got.what } });
@@ -843,7 +988,7 @@ async function sendOne(c, entry, store, id, { by }) {
     return sent(await said.send(c, p, x));
   } catch (e) {
     if (lostOrNot(e)) {
-      set({ state: "unsure", sending: null, error: e.message });
+      set({ state: "unsure", sending: null, error: e.message, problem: { by: "lost", code: "no-answer" } });
       if (said) {
         try {
           const found = await said.look(c, p, x);
@@ -855,11 +1000,16 @@ async function sendOne(c, entry, store, id, { by }) {
       set({ note: said ? "Not found on GitHub when looked for: look there, then send it again (it is looked for again first)." : "GitHub does not have it so: it may be sent again (sending it again changes nothing more when it is so)." });
       return { unsure: true };
     }
-    if (e instanceof GhError || e instanceof Fail) {
-      set({ state: "failed", sending: null, error: e.message });
+    if (e instanceof GhError) {
+      set({ state: "failed", sending: null, error: e.message, problem: { by: "github", code: e.kind } });
       return { failed: e.message };
     }
-    set({ state: "unsure", sending: null, error: String(e?.message ?? e) });
+    if (e instanceof Fail) {
+      // Turned down here before GitHub was asked (sendDirect's checks): not sent.
+      set({ state: "failed", sending: null, error: e.message, problem: held(e) });
+      return { failed: e.message };
+    }
+    set({ state: "unsure", sending: null, error: String(e?.message ?? e), problem: { by: "lost", code: "no-answer" } });
     throw e;
   } finally {
     ACTIVE.delete(id);
@@ -868,15 +1018,14 @@ async function sendOne(c, entry, store, id, { by }) {
 
 /** The person's ×: they do not want it. */
 export function leave(entry, id) {
-  const store = new Proposals(entry.id);
-  const v = store.load();
-  const p = v.list.find((x) => x.id === id);
-  if (!p) throw new Fail("NotFound", `no proposal ${id}`);
-  if (p.queuedAt || p.state === "sending") throw new Fail("Invalid", `${id} is being sent`);
-  if (!SENDABLE.includes(p.state)) throw new Fail("Invalid", `${id} is ${p.state}`);
-  Object.assign(p, { state: "left", left: { at: now() } });
-  store.save(v);
-  return p;
+  return new Proposals(entry.id).change((v) => {
+    const p = v.list.find((x) => x.id === id);
+    if (!p) throw new Fail("NotFound", `no proposal ${id}`);
+    if (p.queued || p.state === "sending") throw new Fail("Invalid", `${id} is being sent`);
+    if (!SENDABLE.includes(p.state)) throw new Fail("Invalid", `${id} is ${p.state}`);
+    Object.assign(p, { state: "left", left: { at: now() } });
+    return p;
+  });
 }
 
 // ---- after: what a Project's workflows did, and Undo ----
@@ -888,20 +1037,46 @@ export function leave(entry, id) {
  */
 export function noteMade(entry, snap, ids) {
   if (!ids?.length) return [];
-  const log = new Changes(entry.id);
-  const v = log.load();
   const noted = [];
-  for (const id of ids) {
-    const change = v.list.find((x) => x.id === id);
-    if (change?.do !== "new-issue" || change.workflow || change.made?.itemId) continue;
-    const item = snap.items[change.made?.key];
-    if (item?.inProject !== true) continue;
-    const status = snap.project?.status;
-    change.workflow = { added: true, ...(status ? { field: status, to: item.fields?.[status] ?? null } : {}), at: snap.syncedAt };
-    noted.push({ change: id, item: item.key, did: `added it to the Project${status && item.fields?.[status] ? `, ${status} ${item.fields[status]}` : ""}` });
-  }
-  if (noted.length) log.save(v);
+  new Changes(entry.id).change((v) => {
+    let wrote = false;
+    for (const id of ids) {
+      const change = v.list.find((x) => x.id === id);
+      // A new draft: its fields and assignees as they were a few seconds after it was made (a workflow may have set its Status), for Undo to tell a person's later change from them.
+      if (change?.do === "draft" && !change.seen) {
+        const item = snap.items[`draft:${change.made?.itemId}`];
+        if (item) {
+          change.seen = { fields: item.fields ?? {}, assignees: (item.assignees ?? []).map((a) => (typeof a === "string" ? a : a.login)).sort() };
+          wrote = true;
+        }
+        continue;
+      }
+      if (change?.do !== "new-issue" || change.workflow || change.made?.itemId) continue;
+      const item = snap.items[change.made?.key];
+      if (item?.inProject !== true) continue;
+      const status = snap.project?.status;
+      change.workflow = { added: true, ...(status ? { field: status, to: item.fields?.[status] ?? null } : {}), at: snap.syncedAt };
+      noted.push({ change: id, item: item.key, did: `added it to the Project${status && item.fields?.[status] ? `, ${status} ${item.fields[status]}` : ""}` });
+      wrote = true;
+    }
+    return wrote;
+  });
   return noted;
+}
+
+/** A draft item as it is now, with its assignees and field values: {itemId, draftId, title, body, assignees, fields}, {issue}, or null. */
+async function draftNow(itemId) {
+  let d;
+  try {
+    d = await graphql(DRAFT_WHOLE, { id: itemId });
+  } catch (e) {
+    if (e instanceof GhError && e.kind === "notfound") return null;
+    throw e;
+  }
+  const n = d.node;
+  if (!n?.content) return null;
+  if (n.content.__typename === "Issue") return { itemId: n.id, issue: { key: keyOf(n.content.repository.nameWithOwner, n.content.number) } };
+  return { itemId: n.id, draftId: n.content.id, title: n.content.title, body: n.content.body ?? "", assignees: (n.content.assignees?.nodes ?? []).map((a) => a.login).sort(), fields: fieldsOf(n.fieldValues) };
 }
 
 /**
@@ -918,6 +1093,8 @@ export async function undoSaid(entry, snap, change, { by = "agent" } = {}) {
   const no = (why) => ({ refused: why, change: id });
   let words;
   let also = [];
+  if (change.undoOf) return no(`${id} is itself the undo of ${change.undoOf}: an undo is not undone`);
+  if (change.undone) return no(`${id} was put back already (${change.undone.by})`);
   if (change.noUndo) return no(change.noUndo);
   if (change.do === "comment") {
     const d = await graphql(COMMENT_NOW, { id: m.commentId }).catch((e) => {
@@ -948,22 +1125,30 @@ export async function undoSaid(entry, snap, change, { by = "agent" } = {}) {
     also = ["GitHub keeps the edit history: the words sent stay readable there."];
     if (change.do === "edit" && snap.items[change.item] && m.before.title !== undefined) snap.items[change.item].title = m.before.title;
   } else if (change.do === "draft") {
-    const cur = await readDraft(m.itemId);
+    // Deleting a draft cannot be taken back: only one nobody changed since, its words, assignees and fields.
+    const cur = await draftNow(m.itemId);
     if (!cur) return no("the draft is gone already");
     if (cur.issue) return no(`the draft became ${refWord(snap, cur.issue.key)}: left as it is`);
-    if (cur.title !== m.title || cur.body !== m.body) return no("the draft was edited since: left as it is");
+    if (!sameText(cur.title, m.title) || !sameText(cur.body, m.body)) return no("the draft was edited since: left as it is");
+    const sentTo = [...(m.assignees ?? [])].sort();
+    if (JSON.stringify(cur.assignees) !== JSON.stringify(sentTo)) return no("someone changed the draft's assignees since: deleting it would lose that, so it is left as it is");
+    const status = snap.project?.status;
+    const seen = change.seen?.fields;
+    const touched = Object.entries(cur.fields).filter(([k, v]) => (seen ? seen[k] !== v : k !== status)).map(([k]) => k);
+    if (seen) for (const k of Object.keys(seen)) if (!(k in cur.fields) && !touched.includes(k)) touched.push(k);
+    if (touched.length) return no(`someone set the draft's ${touched.join(", ")} since: deleting it would lose that, so it is left as it is`);
     await mutate("deleteProjectV2Item", { projectId: projectId(c), itemId: m.itemId });
     words = "the draft deleted";
     delete snap.items[`draft:${m.itemId}`];
   } else return no(`${id} has no way back`);
-  const log = new Changes(entry.id);
-  const v = log.load();
-  const back = { id: `c${v.next}`, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, what: `undo ${id}: ${words}`, undone: null, undoOf: id, ...(also.length ? { also } : {}) };
-  v.next += 1;
-  v.list.push(back);
-  const first = v.list.find((x) => x.id === id);
-  first.undone = { at: back.at, by: back.id };
-  log.save(v);
+  const back = { id: null, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, what: `undo ${id}: ${words}`, undone: null, undoOf: id, ...(also.length ? { also } : {}) };
+  new Changes(entry.id).change((v) => {
+    back.id = `c${v.next}`;
+    v.next += 1;
+    v.list.push(back);
+    const first = v.list.find((x) => x.id === id);
+    first.undone = { at: back.at, by: back.id };
+  });
   saveSnapshot(entry.id, snap);
   return { undone: id, change: back.id, what: back.what, ...(also.length ? { also } : {}) };
 }
@@ -975,7 +1160,7 @@ const shown = (p) => ({
   id: p.id,
   at: p.at,
   do: p.do,
-  state: p.queuedAt && SENDABLE.includes(p.state) ? "queued" : p.state,
+  state: p.queued && SENDABLE.includes(p.state) ? "queued" : p.state,
   for: p.for,
   said: p.said ?? null,
   what: p.what,
@@ -985,9 +1170,11 @@ const shown = (p) => ({
   content: p.content,
   public: p.public === true,
   mentions: p.mentions ?? [],
-  rev: p.rev,
+  rev: revOf(p),
+  ...(p.reason ? { reason: p.reason } : {}),
   ...(p.revised ? { revised: p.revised } : {}),
   ...(p.error ? { error: p.error } : {}),
+  ...(p.problem ? { problem: p.problem } : {}),
   ...(p.stale ? { stale: true } : {}),
   ...(p.note ? { note: p.note } : {}),
   ...(p.sent ? { sent: p.sent } : {}),
@@ -1008,10 +1195,13 @@ export function proposalsView(entry) {
   return { list, waiting: list.filter((p) => ["waiting", "queued", "sending", "failed", "unsure"].includes(p.state)).length, marks };
 }
 
-/** `proposals`: what waits (or every one, `all`), newest last. */
+/** `proposals`: what waits (or every one, `all`), newest last. Without their revs: only the page sends, with what the person saw. */
 export function proposalsList(entry, { all = false } = {}) {
   const v = new Proposals(entry.id).load();
-  return v.list.filter((p) => all || SENDABLE.includes(p.state) || p.state === "sending").map(shown);
+  return v.list
+    .filter((p) => all || SENDABLE.includes(p.state) || p.state === "sending")
+    .map(shown)
+    .map(({ rev, problem, ...p }) => p);
 }
 
 /** The new issues proposed and not sent: Tree shows them dashed, under their parent (one proposed with them that was sent since: the issue it made). */
@@ -1025,5 +1215,5 @@ export function newIssues(entry) {
   };
   return list
     .filter((p) => p.do === "new-issue" && (SENDABLE.includes(p.state) || p.state === "sending"))
-    .map((p) => ({ id: p.id, title: p.content.title, repo: p.content.repo, parent: parentOf(p.content.parent), state: p.queuedAt && SENDABLE.includes(p.state) ? "queued" : p.state, labels: p.content.labels, milestone: p.content.milestone }));
+    .map((p) => ({ id: p.id, title: p.content.title, repo: p.content.repo, parent: parentOf(p.content.parent), state: p.queued && SENDABLE.includes(p.state) ? "queued" : p.state, labels: p.content.labels, milestone: p.content.milestone }));
 }

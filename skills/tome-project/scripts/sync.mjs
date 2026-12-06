@@ -89,7 +89,7 @@ ${PR_FACTS}
 ${MERGED_FACTS}`;
 
 const FIELD_NAME = `field { ... on ProjectV2FieldCommon { name dataType } }`;
-const FIELD_VALUES = `fieldValues(first: 20) { nodes { __typename
+export const FIELD_VALUES = `fieldValues(first: 20) { nodes { __typename
       ... on ProjectV2ItemFieldSingleSelectValue { name optionId ${FIELD_NAME} }
       ... on ProjectV2ItemFieldIterationValue { title iterationId ${FIELD_NAME} }
       ... on ProjectV2ItemFieldTextValue { text ${FIELD_NAME} }

@@ -21,7 +21,7 @@
 import path from "node:path";
 import { change as ghChange, graphql, GhError } from "./gh.mjs";
 import { propose, PERSON, PERSON_MAX, Proposals, refsIn, undoSaid } from "./proposals.mjs";
-import { atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, saveSnapshot, shortRef } from "./store.mjs";
+import { atomicWrite, dataDir, Fail, findItem, keyOf, namedIn, now, readJson, saveSnapshot, shortRef, withLock } from "./store.mjs";
 import { VALUE_TYPES } from "./sync.mjs";
 
 export const CHAT_MAX = 5;
@@ -510,10 +510,9 @@ const sentValue = (change, half) => (half === "status" ? change.to : change.to?.
 export function noteWorkflows(entry, snap, ids) {
   const status = snap.project?.status;
   if (!status || !ids?.length) return [];
-  const log = new Changes(entry.id);
-  const v = log.load();
-  const batch = ids.map((id) => v.list.find((x) => x.id === id)).filter(Boolean);
   const noted = [];
+  new Changes(entry.id).change((v) => {
+  const batch = ids.map((id) => v.list.find((x) => x.id === id)).filter(Boolean);
   batch.forEach((change, i) => {
     const w = change.watch;
     if (!w || !HALVES.includes(w.half) || change.workflow || change.undone) return;
@@ -528,7 +527,8 @@ export function noteWorkflows(entry, snap, ids) {
     change.workflow = { half: w.half, ...(w.field ? { field: w.field } : {}), from: expected ?? null, to: cur, at: snap.syncedAt };
     noted.push({ change: change.id, item: change.item, did: w.half === "status" ? `${w.field} ${expected ?? "none"} → ${cur ?? "none"}` : cur === "closed" ? "closed it" : cur === "open" ? "reopened it" : cur });
   });
-  if (noted.length) log.save(v);
+  return noted.length > 0;
+  });
   return noted;
 }
 
@@ -575,6 +575,24 @@ export class Changes {
   save(v) {
     atomicWrite(this.file, JSON.stringify(v, null, 2));
   }
+  /** Reads the log, lets `fn` change it (no waiting in it), writes it back: under the file's lock, as the page's and the agent's processes both write it. */
+  change(fn) {
+    return withLock(this.file, () => {
+      const v = this.load();
+      const r = fn(v);
+      if (r !== false) this.save(v);
+      return r;
+    });
+  }
+  /** A new record, its id given under the lock. */
+  add(record) {
+    return this.change((v) => {
+      record.id = `c${v.next}`;
+      v.next += 1;
+      v.list.push(record);
+      return record;
+    });
+  }
   get(id) {
     const c = this.load().list.find((x) => x.id === id);
     if (!c) throw new Fail("NotFound", `no change ${id}`);
@@ -600,6 +618,8 @@ export function scopeOf(entry, snap, comments, forWhat) {
   if (!thread) return { refuse: `"${word}" is no comment of this project` };
   if (thread.resolved) return { refuse: `comment ${thread.n} is resolved` };
   if (!thread.sent) return { refuse: `comment ${thread.n} has not been sent by the person: it is their draft` };
+  // A comment on a proposal asks to change that proposal: it points at no item, so what it asks of one is proposed again (`replaces`, `withdraw` act at once).
+  if (thread.anchor?.proposal) return { kind: "comment", keys: new Set(), thread, about: thread.anchor.proposal.id, for: { thread: thread.id, n: thread.n } };
   const keys = new Set((thread.anchor?.items ?? []).map((i) => i.key));
   for (const m of thread.messages) if (m.from === "user") for (const k of namedIn(snap, m.text)) keys.add(k);
   return { kind: "comment", keys, thread, for: { thread: thread.id, n: thread.n } };
@@ -640,12 +660,7 @@ export async function sendDirect(c, entry, item, kind, rawOp, { by, for: forWhat
     change.lost = true;
   }
   change.at = now();
-  const log = new Changes(entry.id);
-  const v = log.load();
-  change.id = `c${v.next}`;
-  v.next += 1;
-  v.list.push(change);
-  log.save(v);
+  new Changes(entry.id).add(change);
   if (c.snap.items[item.key]) K.patch(c.snap.items[item.key], to, op, change, from);
   return { change };
 }
@@ -704,15 +719,16 @@ export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) 
     if (!KINDS[kind].kinds.includes(item.kind)) return refuse(i, op, `${kind} does not apply to ${item.kind === "draft" ? "a draft" : item.kind === "pr" ? "a pull request" : "an issue"}`);
     if (REPO_SIDE.includes(kind) && item.repo && snap.repos?.[item.repo]?.archived) return refuse(i, op, `${item.repo} is archived: GitHub does not let its issues and pull requests change (a Project's fields of them still can)`);
     const waitsFor = refsIn(op);
-    if (waitsFor.length) return proposed.push({ i, op, kind, item, why: `waits for ${waitsFor.map((x) => `the new issue ${x}`).join(", ")}, which is not on GitHub yet` });
+    if (waitsFor.length) return proposed.push({ i, op, kind, item, why: `waits for ${waitsFor.map((x) => `the new issue ${x}`).join(", ")}, which is not on GitHub yet`, reason: { code: "waits-new" } });
     if (op.replaces !== undefined) return proposed.push({ i, op, kind, item });
-    if (scope.keys && !scope.keys.has(item.key)) return proposed.push({ i, op, kind, item, why: `comment ${scope.thread.n} does not point at ${shortRef(item)}` });
+    if (scope.about) return proposed.push({ i, op, kind, item, why: `comment ${scope.thread.n} is about proposal ${scope.about}, and points at no item: what it asks is proposed, for the person to apply`, reason: { code: "about-proposal", comment: scope.thread.n, proposal: scope.about } });
+    if (scope.keys && !scope.keys.has(item.key)) return proposed.push({ i, op, kind, item, why: `comment ${scope.thread.n} does not point at ${shortRef(item)}`, reason: { code: "not-pointed", comment: scope.thread.n } });
     ready.push({ i, op, item, kind });
   });
   if (scope.kind === "chat") {
     const keys = [...new Set(ready.map((r) => r.item.key))];
     if (keys.length > CHAT_MAX) {
-      for (const r of ready.splice(0)) proposed.push({ ...r, why: `said in the chat: ${keys.length} items at once, and at most ${CHAT_MAX} go at once from the chat` });
+      for (const r of ready.splice(0)) proposed.push({ ...r, why: `said in the chat: ${keys.length} items at once, and at most ${CHAT_MAX} go at once from the chat`, reason: { code: "chat-many", count: keys.length, max: CHAT_MAX } });
       proposed.sort((a, b) => a.i - b.i);
     }
   }
@@ -751,6 +767,7 @@ export async function apply(entry, snap, comments, plan, { by = "agent" } = {}) 
 export async function undo(entry, snap, id, { by = "agent" } = {}) {
   const log = new Changes(entry.id);
   const change = log.get(id);
+  if (change.undoOf) return { refused: `${id} is itself the undo of ${change.undoOf}: an undo is not undone (send the change again instead)`, change: id };
   if (change.undone) return { refused: `${id} was put back already (${change.undone.by})`, change: id };
   if (PERSON.includes(change.do)) return undoSaid(entry, snap, change, { by });
   const K = KINDS[change.do];
@@ -769,13 +786,14 @@ export async function undo(entry, snap, id, { by = "agent" } = {}) {
   // An undo is a change too, which a workflow may answer: what the other half should be after it (after the step put back, if any).
   const watch = watchOf(c, n, change.do, change.op);
   if (watch && after?.half === watch.half) watch.value = after.value;
-  const v = log.load();
-  const back = { id: `c${v.next}`, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, op: change.op, from: current, to: change.from, what: `undo ${id}: ${K.what(current, change.from, change.op)}${also.length ? ` (also: ${also.join("; ")})` : ""}`, undone: null, undoOf: id, ...(also.length ? { also } : {}), ...(watch ? { watch } : {}) };
-  v.next += 1;
-  v.list.push(back);
-  const first = v.list.find((x) => x.id === id);
-  first.undone = { at: back.at, by: back.id };
-  log.save(v);
+  const back = { id: null, at: now(), by, for: { undo: id }, item: change.item, title: change.title, do: change.do, op: change.op, from: current, to: change.from, what: `undo ${id}: ${K.what(current, change.from, change.op)}${also.length ? ` (also: ${also.join("; ")})` : ""}`, undone: null, undoOf: id, ...(also.length ? { also } : {}), ...(watch ? { watch } : {}) };
+  log.change((v) => {
+    back.id = `c${v.next}`;
+    v.next += 1;
+    v.list.push(back);
+    const first = v.list.find((x) => x.id === id);
+    first.undone = { at: back.at, by: back.id };
+  });
   if (snap.items[change.item]) {
     K.patch(snap.items[change.item], change.from, change.op, change, current);
     saveSnapshot(entry.id, snap);

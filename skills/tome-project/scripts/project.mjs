@@ -294,9 +294,11 @@ export async function handle(ctx, req) {
       return json(200, r);
     }
     if (req.path.startsWith("/api/proposals/")) {
-      // Writes to GitHub in the person's name: only a POST of a JSON object, from the page (refuse above:
-      // the Host, Origin and Sec-Fetch-Site of this machine's page, and its write header).
+      // Writes to GitHub in the person's name: only a POST of a JSON object, from the page itself. Beyond the
+      // shell's checks (Host, an Origin if given, Sec-Fetch-Site if given, the write header): a browser's fetch
+      // always says both, so both must be there and be this page's. No command or agent has a call here.
       if (req.method !== "POST") return text(405, "POST only");
+      if (req.headers.origin !== `http://${req.headers.host}` || req.headers["sec-fetch-site"] !== "same-origin") return text(403, "only from the page, in the person's browser");
       if (!/^application\/json(\s*;|$)/i.test(req.headers["content-type"] ?? "")) return text(415, "a JSON body only");
       if (!entry) return bad("id");
       const b = body();

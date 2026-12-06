@@ -71,7 +71,8 @@ Project's address or its title; left out when only one is open.
 - `review [P]` → `{findings, by, list: [{rule, group, items, detail}]}` (below). `--rule <rule>`.
 - `apply [P] <file>` (or `-`, the JSON on stdin) → a batch of changes (below): sends some, proposes others.
 - `proposals [P]` → what you proposed and waits for the person (`--all`: sent, left and withdrawn ones too).
-  Only to read: no command sends a proposal.
+  Only to read: no command sends a proposal. Never call the page's address (`/api/…`) yourself: only the
+  person's browser sends, and it refuses anything else.
 - `changes [P]` → what `apply` and the page sent and `undo` put back, newest first, each with its old and new
   value.
 - `undo [P] <change id>` → puts one back.
@@ -270,15 +271,20 @@ exactly as shown, after reading the item again (an edit is not sent when the tex
   or a blocker. Those wait for it: the person's Apply sends it first, and sends nothing that waits for it when
   GitHub turns it down. A proposal's id (`p3`) can be named the same way.
 - To change one that waits, send it again with `"replaces": "p3"` (the same `do`); to take it back,
-  `{"do": "withdraw", "proposal": "p3"}`. Only ones that still wait. The person sees the change.
+  `{"do": "withdraw", "proposal": "p3"}`. Only one that waits, or that a check turned down before it was ever
+  sent (an edit whose text changed on GitHub: propose it again from the text it has now); not one the person
+  applied and is being sent. A changed one is marked revised and unchecked until the person checks it again:
+  say so in your reply.
 - After proposing, say in a line or two what waits in Changes and why (the person's name, or not pointed at),
   and that nothing is on GitHub until they apply it. Do not paste the bodies again: the page shows them whole.
 - What the person sent is in `changes` (`by: "page"`, its `proposal`). Undo takes back what GitHub lets: a
   comment is deleted, an edited title or body set back (GitHub keeps the edit history), a new issue closed as
   not planned (it stays), a draft deleted; a draft made an issue has no undo. Each only while it is still as
   sent.
-- An answer GitHub never gave: the proposal is `unsure`, never sent again by itself. Apply looks for it on
-  GitHub first (the person's newest issues, the item's last comments) and sends it only when it is not there.
+- An answer GitHub never gave, or an error that does not say whether it was made: the proposal is `unsure`,
+  never sent again by itself. Apply looks for it on GitHub first (the person's own newest issues, comments
+  and drafts, made after it was first sent) and sends it only when it is not there; so too for one GitHub
+  turned down after it was sent.
 - Refused, with why: a review, a Project's status update (said in the person's name, not proposed here);
   merging, deleting a branch, moving or deleting an issue, locking: anything that cannot be taken back. Tell
   the person what you would do; they do it on GitHub.
@@ -318,6 +324,8 @@ the comment keeps them.
 To change what a comment asks for, `apply` with `"for": "<its id>"`. A comment on a proposal (`about:
 "proposal"`, with `proposal`: its `id`, `do`, `what`, and `now`, how it is now) asks you to change it: answer
 with `replaces` or `withdraw` in a batch for that comment while it still waits, then reply what you changed.
+Such a comment points at no item: any other change in that batch, even on the proposal's own item, is only
+proposed.
 
 ## The page
 
