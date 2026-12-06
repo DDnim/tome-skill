@@ -11,11 +11,14 @@
 // check, a review thread, a file); `group` the group it was made on (Now's,
 // a List group, a Review finding, a block in People: a person, or an option
 // of the field it is split by; a column of the Board, a parent in Tree),
-// which is turned into its items the moment it is sent.
+// which is turned into its items the moment it is sent; `proposal` a
+// proposal of the agent's that waits on the page ({id, do, what, title}):
+// the agent answers it with `replaces` or `withdraw` (see proposals.mjs).
 
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Proposals } from "./proposals.mjs";
 import { atomicWrite, Fail, homeDir, now, readJson } from "./store.mjs";
 import { expandGroup } from "./views.mjs";
 
@@ -68,9 +71,16 @@ export function cleanAnchor(snap, a) {
     group = JSON.parse(JSON.stringify(a.group));
     if (JSON.stringify(group).length > 2000) throw new Fail("Invalid", "anchor.group");
   }
-  if (!items.length && !group) throw new Fail("Invalid", "anchor: no items");
+  let proposal = null;
+  if (a.proposal !== undefined && a.proposal !== null) {
+    const p = a.proposal;
+    if (typeof p !== "object" || typeof p.id !== "string" || !/^p\d{1,9}$/.test(p.id) || typeof p.do !== "string" || p.do.length > 40) throw new Fail("Invalid", "anchor.proposal");
+    if (items.length > 1 || part || group) throw new Fail("Invalid", "anchor.proposal: a proposal is on its own");
+    proposal = { id: p.id, do: p.do, what: typeof p.what === "string" ? p.what.slice(0, 400) : null, title: typeof p.title === "string" ? p.title.slice(0, 400) : null };
+  }
+  if (!items.length && !group && !proposal) throw new Fail("Invalid", "anchor: no items");
   const label = typeof a.label === "string" ? a.label.slice(0, 200) : null;
-  return { items, part, group, label };
+  return { items, part, group, label, ...(proposal ? { proposal } : {}) };
 }
 
 /** A group's items the moment the comment is sent. */
@@ -243,12 +253,19 @@ export function describeThread(entry, snap, thread, title) {
     const changed = !cur ? { gone: true } : cur.title !== i.title || curState !== i.state ? { now: { title: cur.title, state: curState } } : {};
     return { key: i.key, title: i.title, state: i.state, ...changed };
   });
+  // A proposal: as it was pointed at, and how it is now (the agent replaces or withdraws only one that waits).
+  let proposal = null;
+  if (a?.proposal) {
+    const cur = entry ? new Proposals(entry.id).find(a.proposal.id) : null;
+    proposal = { ...a.proposal, now: cur ? { state: cur.state, what: cur.what, ...(cur.state === "waiting" ? { content: cur.content } : {}), ...(cur.error ? { error: cur.error } : {}) } : { gone: true } };
+  }
   return {
     id: thread.id,
     n: thread.n,
     project: entry ? { id: entry.id, title, ...(entry.kind === "project" ? { project: entry.project.url } : { repos: entry.repos }) } : null,
-    about: !a ? "project" : a.part ? "part" : a.group ? "group" : items.length === 1 ? "item" : "items",
+    about: !a ? "project" : a.proposal ? "proposal" : a.part ? "part" : a.group ? "group" : items.length === 1 ? "item" : "items",
     items,
+    ...(proposal ? { proposal } : {}),
     ...(a?.part ? { part: a.part } : {}),
     ...(a?.group ? { group: a.group, label: a.label ?? null } : {}),
     messages: thread.messages,

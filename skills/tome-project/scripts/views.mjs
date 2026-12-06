@@ -745,7 +745,7 @@ export const TREE_DEPTH = 8;
  * parent and no sub-issues, newest change first. A parent's row carries
  * `items`: it and the open items under it (a comment on it points at these).
  */
-export function tree(snap, f = {}) {
+export function tree(snap, f = {}, proposed = []) {
   const pass = (i) => matches(snap, i, f) && (!f.kind || i.kind === f.kind);
   const here = (k) => {
     const i = snap.items?.[k];
@@ -765,6 +765,31 @@ export function tree(snap, f = {}) {
       if (!here(k)) break;
     }
   }
+  // New issues the agent proposed (not on GitHub yet): dashed, under the parent they name (shown as context
+  // when it is not through the filter), under another proposed one, or at the top.
+  const fresh = proposed.filter((p) => (!f.kind || f.kind === "issue") && (!f.repo || p.repo === f.repo || p.repo?.split("/")[1] === f.repo));
+  const freshIds = new Set(fresh.map((p) => p.id));
+  const freshUnder = new Map();
+  for (const p of fresh) {
+    const ref = p.parent && typeof p.parent === "object" ? p.parent.proposal : null;
+    const at = ref && freshIds.has(ref) ? `proposal:${ref}` : typeof p.parent === "string" && here(p.parent) ? p.parent : null;
+    if (at && !at.startsWith("proposal:")) {
+      const seen = new Set();
+      for (let k = at; k && !seen.has(k); k = here(k)?.parent) {
+        seen.add(k);
+        if (!shown.has(k)) shown.set(k, true);
+        if (!here(k)) break;
+      }
+    }
+    (freshUnder.get(at) ?? freshUnder.set(at, []).get(at)).push(p);
+  }
+  const visitFresh = (at, depth) => {
+    for (const p of freshUnder.get(at) ?? []) {
+      const key = `proposal:${p.id}`;
+      rows.push({ key, depth: Math.min(depth, TREE_DEPTH), parent: at, context: false, kids: (freshUnder.get(key) ?? []).length, closed: [], progress: null, proposed: { id: p.id, title: p.title, repo: p.repo, state: p.state, labels: p.labels ?? [], milestone: p.milestone ?? null } });
+      visitFresh(key, depth + 1);
+    }
+  };
   const parentOf = (k) => {
     const p = here(k)?.parent ?? null;
     return p && shown.has(p) ? p : null;
@@ -793,8 +818,10 @@ export function tree(snap, f = {}) {
     const progress = !i ? null : i.subIssues ? { completed: i.subIssues.completed, total: i.subIssues.total } : known.length ? { completed: known.filter((c) => !open(c)).length, total: known.length } : null;
     const row = { key, depth: Math.min(depth, TREE_DEPTH), parent, context: shown.get(key) === true, kids: kids.length, closed, progress };
     if (!i) Object.assign(row, { external: true, ...external(key) });
+    if (freshUnder.has(key)) row.proposedKids = freshUnder.get(key).length;
     rows.push(row);
     for (const k of kids) visit(k, depth + 1, key);
+    visitFresh(key, depth + 1);
   };
   const lastChange = (k) => {
     let latest = snap.items[k]?.updatedAt ?? "";
@@ -808,6 +835,7 @@ export function tree(snap, f = {}) {
   const family = (k) => shownKids.has(k) || !here(k) || (kidsOf.get(k) ?? []).length > 0 || (here(k)?.subIssues?.total ?? 0) > 0 || Boolean(here(k)?.parent);
   const families = roots.filter(family).sort((a, b) => cmpDesc(lastChange(a), lastChange(b)));
   const alone = roots.filter((k) => !family(k)).sort((a, b) => cmpDesc(snap.items[a].updatedAt, snap.items[b].updatedAt));
+  visitFresh(null, 0);
   for (const k of [...families, ...alone]) visit(k, 0, null);
   // A loop of parents (GitHub allows none): its items still shown, from the first.
   for (const k of shown.keys()) visit(k, 0, null);
@@ -815,17 +843,17 @@ export function tree(snap, f = {}) {
   const rowOf = new Map(rows.map((r) => [r.key, r]));
   const under = new Map();
   for (const r of rows) {
-    if (r.external || !open(snap.items[r.key])) continue;
+    if (r.external || r.proposed || !open(snap.items[r.key])) continue;
     const seen = new Set();
     for (let p = r.parent; p && !seen.has(p); p = rowOf.get(p)?.parent) {
       seen.add(p);
       (under.get(p) ?? under.set(p, []).get(p)).push(r.key);
     }
   }
-  for (const r of rows) if (!r.external && (r.kids || r.closed.length || r.progress)) r.items = [r.key, ...(under.get(r.key) ?? [])];
+  for (const r of rows) if (!r.external && !r.proposed && (r.kids || r.closed.length || r.progress)) r.items = [r.key, ...(under.get(r.key) ?? [])];
   return {
     rows,
-    total: { open: rows.filter((r) => !r.external && open(snap.items[r.key]) && !r.context).length, parents: rows.filter((r) => r.kids > 0).length },
+    total: { open: rows.filter((r) => !r.external && !r.proposed && open(snap.items[r.key]) && !r.context).length, parents: rows.filter((r) => r.kids > 0 && !r.proposed).length, proposed: rows.filter((r) => r.proposed).length },
   };
 }
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);

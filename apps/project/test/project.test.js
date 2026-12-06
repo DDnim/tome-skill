@@ -377,19 +377,27 @@ test("undo leaves an item that changed since it was sent, and says what it is no
   assert.equal(issueOf(gh.get(), 71).milestone, "v1.0");
 });
 
-test("apply refuses, with why, every change that is not one that can be undone, and sends none of them", async () => {
+test("apply proposes what is said in the person's name, refuses what cannot be taken back, and sends none of them", async () => {
   setup();
   const { entry, snap } = await openRepos();
   const since = recorder();
-  const kinds = ["comment", "new-issue", "sub-issue", "edit", "title", "body", "review", "merge", "delete-branch", "transfer", "delete", "lock", "draft", "convert-draft", "status-update", "rename-repo", ""];
-  const r = await apply(entry, snap(), new Comments(), { for: "chat", ops: kinds.map((k) => ({ do: k, item: "#71", text: "hello" })) });
+  const said = [
+    { do: "comment", item: "#71", body: "This looks like #66 again." },
+    { do: "new-issue", repo: "app", title: "Wide tables scroll sideways", body: "Seen on the List at 400 px." },
+    { do: "edit", item: "#71", title: "tome-md: tables wider than the page" },
+  ];
+  const kinds = ["sub-issue", "title", "body", "convert-draft", "review", "merge", "delete-branch", "transfer", "delete", "lock", "status-update", "rename-repo", ""];
+  const r = await apply(entry, snap(), new Comments(), { for: "chat", ops: [...said, ...kinds.map((k) => ({ do: k, item: "#71", text: "hello" }))] });
   assert.equal(r.done.length, 0);
+  assert.deepEqual(r.waiting.map((w) => [w.op, w.proposal, w.do]), [[0, "p1", "comment"], [1, "p2", "new-issue"], [2, "p3", "edit"]]);
   assert.equal(r.refused.length, kinds.length);
   for (const x of r.refused) assert.ok(x.why.length > 10, x.why);
-  assert.match(r.refused.find((x) => x.do === "comment").why, /in the person's name/);
+  assert.match(r.refused.find((x) => x.do === "review").why, /in the person's name/);
   assert.match(r.refused.find((x) => x.do === "merge").why, /cannot be taken back/);
+  assert.match(r.refused.find((x) => x.do === "title").why, /"edit" with "title"/);
+  assert.match(r.refused.find((x) => x.do === "sub-issue").why, /"new-issue" with "parent"/);
   assert.match(r.refused.find((x) => x.do === "rename-repo").why, /not a change made from here/);
-  assert.deepEqual(since(), [], "GitHub was not asked anything");
+  assert.deepEqual(mutations(since()), [], "nothing was sent to GitHub");
   for (const d of DIRECT) assert.ok(!kinds.includes(d));
   // What GitHub has no such thing for: refused, and nothing sent.
   const bad = await apply(entry, snap(), new Comments(), {
@@ -429,8 +437,9 @@ test("apply changes only what the person pointed at: a comment's items and those
     ],
   });
   assert.deepEqual(r.done.map((d) => d.item), [K(62), K(66)], "the comment's item and the one named in it");
-  assert.equal(r.refused.length, 1);
-  assert.match(r.refused[0].why, /comment 1 does not point at app#64/);
+  assert.deepEqual(r.refused, []);
+  assert.deepEqual(r.waiting.map((w) => w.item), [K(64)], "the one it does not point at waits for the person");
+  assert.match(r.waiting[0].why, /comment 1 does not point at app#64/);
   assert.deepEqual(new Changes(entry.id).load().list.map((c) => c.for), [{ thread: t.id, n: 1 }, { thread: t.id, n: 1 }]);
   const byNumber = await apply(entry, snap(), comments, { for: "comment 1", ops: [{ do: "label", item: "#62", remove: ["docs"] }] });
   assert.equal(byNumber.done.length, 1);
@@ -444,8 +453,8 @@ test("apply changes only what the person pointed at: a comment's items and those
   assert.equal(CHAT_MAX, 5);
   const tooMany = await apply(entry, snap(), comments, { for: "chat", ops: six });
   assert.equal(tooMany.done.length, 0);
-  assert.equal(tooMany.refused.length, 6);
-  assert.match(tooMany.refused[0].why, /at most 5 go from the chat/);
+  assert.equal(tooMany.waiting.length, 6, "more than 5 from the chat: all six wait for the person");
+  assert.match(tooMany.waiting[0].why, /at most 5 go at once from the chat/);
   const five = await apply(entry, snap(), comments, { for: "chat", ops: six.slice(0, 5) });
   assert.equal(five.done.length, 5);
   assert.equal(mutations(since()).length, 2 + 1 + 5);
@@ -1110,8 +1119,8 @@ test("a comment on a person becomes their items when sent (not the reviews asked
     ],
   });
   assert.deepEqual(r.done.map((d) => d.item), [K(61), K(65)]);
-  assert.deepEqual(r.refused.map((x) => x.item ?? x.op?.item), ["#72", "#62"]);
-  for (const x of r.refused) assert.match(x.why, /does not point at/);
+  assert.deepEqual(r.waiting.map((x) => x.item), [K(72), K(62)], "the others wait for the person, proposed");
+  for (const x of r.waiting) assert.match(x.why, /does not point at/);
   assert.equal(mutations(since()).length, 2);
   const none = comments.add(entry, snap(), { anchor: { items: [], group: { view: "people", who: null, filter: { repo: "web" } } }, text: "who takes these?", send: true });
   assert.deepEqual(none.anchor.items.map((i) => i.key).sort(), [K(40, "octo-org/web"), K(41, "octo-org/web")].sort());
@@ -1274,7 +1283,7 @@ test("a comment on a block of People split by a field becomes its open items whe
   assert.deepEqual(describeThread(entry, snap(), t, "x").group, { view: "people", by: "Priority", who: "P1", filter: {} });
   const r = await apply(entry, snap(), comments, { for: t.id, ops: [{ do: "label", item: "#61", add: ["docs"] }, { do: "label", item: "#62", add: ["docs"] }, { do: "label", item: "#80", add: ["docs"] }] });
   assert.deepEqual(r.done.map((d) => d.item), [K(61)]);
-  assert.deepEqual(r.refused.map((x) => x.item ?? x.op?.item), ["#62", "#80"]);
+  assert.deepEqual(r.waiting.map((x) => x.item), [K(62), K(80)]);
   const notSet = comments.add(entry, snap(), { anchor: { items: [], group: { view: "people", by: "Priority", who: null, filter: {} } }, text: "set these", send: true });
   assert.deepEqual(notSet.anchor.items.map((i) => i.key).sort(), [K(49), K(91)].sort());
   assert.deepEqual(expandGroup(snap(), { view: "people", by: "Gone", who: "P1" }), [], "a field that is gone: nothing");

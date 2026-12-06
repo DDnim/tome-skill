@@ -17,7 +17,14 @@
 //
 // As GitHub does: without "project" in `scopes`, a query that names a
 // Project's object is turned down whole (errors only, no data, exit 1).
-// A Project's workflows play only when its `workflows` turn them on.
+// A Project's workflows play only when its `workflows` turn them on:
+// itemClosed and autoClose at once, itemAdded (Status Todo) when an item is
+// added, autoAddSubIssues (a parent's new sub-issue added to the Project)
+// `world.workflowDelayMs` later, at the first call after that, as GitHub's
+// take a few seconds. Mutations: each alias of a request on its own, nothing
+// taken back when one fails, nothing kept apart when the same comes twice;
+// `world.refuse` turns one down, `world.lose` loses its answer (see
+// mutations()). A repo's `private`, a Project's `public`: who may read it.
 
 import fs from "node:fs";
 
@@ -298,7 +305,7 @@ function query(op, v, text) {
     const repo = `${v.owner}/${v.name}`;
     const r = world.repos[repo];
     if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { rateLimit: rate(), viewer: { login: world.viewer }, repository: null });
-    const repository = { nameWithOwner: repo, url: `https://github.com/${repo}`, isArchived: r.archived === true, viewerPermission: r.archived ? "READ" : "ADMIN" };
+    const repository = { nameWithOwner: repo, url: `https://github.com/${repo}`, isArchived: r.archived === true, isPrivate: r.private === true, viewerPermission: r.archived ? "READ" : "ADMIN" };
     if (v.withMeta) {
       repository.defaultBranchRef = { name: r.defaultBranch ?? "main", target: { statusCheckRollup: r.mainChecks ? { state: r.mainChecks } : null } };
       repository.latestRelease = r.release ?? null;
@@ -322,7 +329,7 @@ function query(op, v, text) {
     const p = world.projects?.[`${kind}:${v.login}:${v.number}`];
     if (!p) return notFound(`Could not resolve to a ProjectV2 with the number ${v.number}.`, { rateLimit: rate(), viewer: { login: world.viewer }, owner: { projectV2: null } });
     // As GitHub does: items lists only those not archived; the query asks for the archived ones apart.
-    const proj = { id: p.id, number: p.number, title: p.title, url: projectUrl(p), closed: p.closed === true, items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: p.items.filter((it) => !it.archived).map((it) => itemNode(p, it)) } };
+    const proj = { id: p.id, number: p.number, title: p.title, url: projectUrl(p), closed: p.closed === true, public: p.public === true, items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: p.items.filter((it) => !it.archived).map((it) => itemNode(p, it)) } };
     if (v.withMeta) {
       // As the query asks: an archived item's state every time; who has it and its values only withArchived.
       proj.archived = {
@@ -347,7 +354,50 @@ function query(op, v, text) {
     const p = r.pulls.find((x) => x.number === v.number);
     if (!i && !p) return notFound(`Could not resolve to an issue or pull request with the number of ${v.number}.`, { repository: { item: null } });
     const node = i ? issueNode(repo, i) : prNode(repo, p);
-    return out({ data: { ...(op === "ItemDetail" ? { rateLimit: rate() } : {}), repository: { item: node } } });
+    return out({ data: { ...(op === "ItemDetail" ? { rateLimit: rate() } : {}), repository: { isArchived: r.archived === true, item: node } } });
+  }
+  if (op === "ItemText") {
+    const repo = `${v.owner}/${v.name}`;
+    const r = world.repos[repo];
+    if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
+    const i = r.issues.find((x) => x.number === v.number);
+    const p = r.pulls.find((x) => x.number === v.number);
+    if (!i && !p) return notFound(`Could not resolve to an issue or pull request with the number of ${v.number}.`, { repository: { isArchived: r.archived === true, item: null } });
+    return out({ data: { repository: { isArchived: r.archived === true, item: i ? issueNode(repo, i) : prNode(repo, p) } } });
+  }
+  if (op === "DraftText") {
+    needScope();
+    const got = projectByItem(v.id);
+    if (!got) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
+    const n = itemNode(got.p, got.it);
+    const content = got.it.draft ? { __typename: "DraftIssue", id: got.it.draft.id, title: got.it.draft.title, body: got.it.draft.body ?? "" } : n.content ? { __typename: n.content.__typename, id: n.content.id, number: n.content.number, url: n.content.url, repository: n.content.repository } : null;
+    return out({ data: { node: { id: n.id, type: n.type, content } } });
+  }
+  if (op === "LookIssues") {
+    // As GitHub does: the newest first, the ones this login opened (found at once, unlike search).
+    const repo = `${v.owner}/${v.name}`;
+    const r = world.repos[repo];
+    if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
+    const mine = r.issues.filter((i) => i.author === v.login).sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.number - a.number)).slice(0, 10);
+    return out({ data: { repository: { issues: { nodes: mine.map((i) => ({ id: ID.issue(repo, i.number), number: i.number, url: `https://github.com/${repo}/issues/${i.number}`, title: i.title, body: i.body ?? "", createdAt: i.createdAt })) } } } });
+  }
+  if (op === "LookComments" || op === "CommentNow") {
+    if (op === "CommentNow") {
+      const got = findComment(v.id);
+      if (!got) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
+      return out({ data: { node: { __typename: "IssueComment", id: v.id, body: got.list[got.i].body } } });
+    }
+    const t = byId(v.id);
+    if (!t) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
+    const nodes = (t.item.thread ?? []).map((c, k) => ({ id: commentId(t.repo, t.item, c, k), url: null, body: c.body, createdAt: c.at, author: author(c.by) })).slice(-20);
+    return out({ data: { node: { __typename: t.kind === "pr" ? "PullRequest" : "Issue", comments: { nodes } } } });
+  }
+  if (op === "LookDrafts") {
+    needScope();
+    const p = projectById(v.id);
+    if (!p) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
+    const nodes = p.items.slice(-30).map((it) => ({ id: it.id, type: it.draft ? "DRAFT_ISSUE" : "ISSUE", content: it.draft ? { __typename: "DraftIssue", id: it.draft.id, title: it.draft.title, body: it.draft.body ?? "", createdAt: it.draft.createdAt, creator: { login: it.draft.creator } } : { __typename: "Issue" } }));
+    return out({ data: { node: { items: { nodes } } } });
   }
   if (op === "DraftNow" || op === "DraftDetail") {
     needScope();
@@ -359,7 +409,7 @@ function query(op, v, text) {
     const repo = `${v.owner}/${v.name}`;
     const r = world.repos[repo];
     if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
-    return out({ data: { repository: { id: ID.repo(repo), labels: { nodes: (r.labels ?? []).map((l) => ({ id: ID.label(repo, l.name), name: l.name })) }, milestones: { nodes: (r.milestones ?? []).map((m) => ({ id: ID.milestone(repo, m.number), title: m.title, number: m.number, state: m.state ?? "OPEN" })) }, issueTypes: { nodes: (r.issueTypes ?? []).map((t) => ({ id: ID.type(t.name), name: t.name, isEnabled: true })) } } } });
+    return out({ data: { repository: { id: ID.repo(repo), isArchived: r.archived === true, labels: { nodes: (r.labels ?? []).map((l) => ({ id: ID.label(repo, l.name), name: l.name })) }, milestones: { nodes: (r.milestones ?? []).map((m) => ({ id: ID.milestone(repo, m.number), title: m.title, number: m.number, state: m.state ?? "OPEN" })) }, issueTypes: { nodes: (r.issueTypes ?? []).map((t) => ({ id: ID.type(t.name), name: t.name, isEnabled: true })) } } } });
   }
   if (op === "UserId") {
     if (!(world.users ?? []).includes(v.login) && v.login !== world.viewer) return out({ data: { user: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a User with the login of '${v.login}'.` }] }, { code: 1 });
@@ -370,24 +420,62 @@ function query(op, v, text) {
 
 // ---- changes ----
 
+/** A mutation GitHub turned down: its part of the answer is null, with this error. */
+class No {
+  constructor(message, type = "UNPROCESSABLE") {
+    this.error = { type, message };
+  }
+}
 const touch = (x) => (x.updatedAt = nowIso());
+const nextNumber = (r) => Math.max(0, ...r.issues.map((x) => x.number), ...r.pulls.map((x) => x.number)) + 1;
+const repoById = (id) => (String(id).startsWith("R_") ? String(id).slice(2) : null);
+/** A comment's id, kept on it (those of the world's file get one when first asked). */
+function commentId(repo, item, c, i) {
+  c.id ??= `IC_${repo}#${item.number}_${i}`;
+  return c.id;
+}
+function findComment(id) {
+  for (const [repo, r] of Object.entries(world.repos)) {
+    for (const item of [...r.issues, ...r.pulls]) {
+      const list = item.thread ?? [];
+      const i = list.findIndex((c, k) => commentId(repo, item, c, k) === id);
+      if (i >= 0) return { repo, item, list, i };
+    }
+  }
+  return null;
+}
+/** A Project's workflows that act seconds later on GitHub: kept, and done when their time came (the next call after it). */
+function later(effect) {
+  (world.pending ??= []).push({ at: Date.now() + (world.workflowDelayMs ?? 0), ...effect });
+}
+function settlePending() {
+  const due = (world.pending ?? []).filter((e) => e.at <= Date.now());
+  if (!due.length) return;
+  world.pending = world.pending.filter((e) => e.at > Date.now());
+  for (const e of due) {
+    const p = world.projects?.[e.project];
+    if (!p || e.do !== "add") continue;
+    if (p.items.some((it) => it.content?.repo === e.repo && it.content?.number === e.number)) continue;
+    p.items.push({ id: `PVTI_auto${p.items.length + 1}`, archived: false, content: { repo: e.repo, number: e.number }, values: p.workflows?.itemAdded ? { Status: "Todo" } : {}, updatedAt: nowIso() });
+  }
+}
+const projectKeyOf = (p) => Object.keys(world.projects ?? {}).find((k) => world.projects[k] === p);
+
 function mutation(field, input) {
   const target = (id) => {
     const t = byId(id);
-    if (!t) out({ errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${id}'` }] }, { code: 1, err: "gh: not found" });
+    if (!t) throw new No(`Could not resolve to a node with the global id of '${id}'`, "NOT_FOUND");
     return t;
   };
   const projectItem = () => {
     needScope();
     const p = projectById(input.projectId);
     const it = p?.items.find((x) => x.id === input.itemId);
-    if (!it) out({ errors: [{ type: "NOT_FOUND", message: `Could not resolve to a ProjectV2Item with the id '${input.itemId}'` }] }, { code: 1, err: "gh: not found" });
+    if (!it) throw new No(`Could not resolve to a ProjectV2Item with the id '${input.itemId}'`, "NOT_FOUND");
     return { p, it };
   };
   const labelName = (id) => String(id).split(":").slice(1).join(":");
-  const done = (extra = {}) => {
-    out({ data: { [field]: { clientMutationId: null, ...extra } } });
-  };
+  const done = (extra = {}) => ({ clientMutationId: null, ...extra });
   switch (field) {
     case "addLabelsToLabelable":
     case "removeLabelsFromLabelable": {
@@ -408,12 +496,22 @@ function mutation(field, input) {
     case "updateIssue":
     case "updatePullRequest": {
       const t = target(input.id ?? input.pullRequestId);
-      const extra = Object.keys(input).filter((k) => !["id", "pullRequestId", "milestoneId"].includes(k));
-      if (extra.length) return out({ errors: [{ message: `the fake gh takes only milestoneId here, not ${extra.join(", ")}` }] }, { code: 1 });
-      const m = input.milestoneId ? world.repos[t.repo].milestones.find((x) => ID.milestone(t.repo, x.number) === input.milestoneId) : null;
-      t.item.milestone = m?.title ?? null;
+      const extra = Object.keys(input).filter((k) => !["id", "pullRequestId", "milestoneId", "title", "body"].includes(k));
+      if (extra.length) throw new No(`the fake gh takes only milestoneId, title and body here, not ${extra.join(", ")}`);
+      if (world.repos[t.repo].archived) throw new No("Repository was archived so is read-only.");
+      if ("milestoneId" in input) {
+        const m = input.milestoneId ? world.repos[t.repo].milestones.find((x) => ID.milestone(t.repo, x.number) === input.milestoneId) : null;
+        t.item.milestone = m?.title ?? null;
+      }
+      // As GitHub does: an edit of the title or body is kept in its history; sending what it is already changes nothing.
+      for (const k of ["title", "body"]) {
+        if (!(k in input) || (t.item[k] ?? "") === input[k]) continue;
+        (t.item.edits ??= []).push({ field: k, from: t.item[k] ?? "", to: input[k], at: nowIso() });
+        t.item[k] = input[k];
+      }
       touch(t.item);
-      return done();
+      const key = field === "updateIssue" ? "issue" : "pullRequest";
+      return done({ [key]: { id: input.id ?? input.pullRequestId, title: t.item.title, body: t.item.body ?? "" } });
     }
     case "updateIssueIssueType": {
       const t = target(input.issueId);
@@ -424,8 +522,8 @@ function mutation(field, input) {
     case "addSubIssue": {
       const parent = target(input.issueId);
       const child = target(input.subIssueId);
-      if (child.item.parent && !input.replaceParent) return out({ errors: [{ message: "Sub issue may only have one parent" }] }, { code: 1 });
-      child.item.parent = parent.item.number;
+      if (child.item.parent && !input.replaceParent) throw new No("Sub issue may only have one parent");
+      child.item.parent = parent.repo === child.repo ? parent.item.number : `${parent.repo}#${parent.item.number}`;
       touch(child.item);
       return done();
     }
@@ -467,6 +565,54 @@ function mutation(field, input) {
       touch(t.item);
       return done();
     }
+    case "createIssue": {
+      // As GitHub does: nothing keeps two of the same apart (clientMutationId is only given back).
+      const repo = repoById(input.repositoryId);
+      const r = world.repos[repo];
+      if (!r) throw new No(`Could not resolve to a node with the global id of '${input.repositoryId}'`, "NOT_FOUND");
+      if (r.archived) throw new No("Repository was archived so is read-only.");
+      if (!input.title) throw new No("Title can't be blank");
+      const number = nextNumber(r);
+      const parent = input.parentIssueId ? target(input.parentIssueId) : null;
+      const issue = {
+        number,
+        title: input.title,
+        body: input.body ?? "",
+        state: "OPEN",
+        author: world.viewer,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+        labels: (input.labelIds ?? []).map(labelName),
+        assignees: (input.assigneeIds ?? []).map(loginOf),
+        milestone: input.milestoneId ? r.milestones.find((m) => ID.milestone(repo, m.number) === input.milestoneId)?.title ?? null : null,
+        type: input.issueTypeId ? input.issueTypeId.slice(3) : null,
+        parent: parent ? (parent.repo === repo ? parent.item.number : `${parent.repo}#${parent.item.number}`) : null,
+        thread: [],
+      };
+      r.issues.push(issue);
+      // A Project's workflow that adds a parent's new sub-issues: a few seconds later on GitHub.
+      for (const p of Object.values(world.projects ?? {})) {
+        if (!parent || !p.workflows?.autoAddSubIssues) continue;
+        if (p.items.some((it) => it.content?.repo === parent.repo && it.content?.number === parent.item.number)) later({ do: "add", project: projectKeyOf(p), repo, number });
+      }
+      return done({ issue: { id: ID.issue(repo, number), number, url: `https://github.com/${repo}/issues/${number}`, title: issue.title } });
+    }
+    case "addComment": {
+      const t = target(input.subjectId);
+      if (world.repos[t.repo].archived) throw new No("Repository was archived so is read-only.");
+      if (!input.body?.trim()) throw new No("Body can't be blank");
+      world.nextComment = (world.nextComment ?? 0) + 1;
+      const c = { id: `IC_new${world.nextComment}`, by: world.viewer, at: nowIso(), body: input.body };
+      (t.item.thread ??= []).push(c);
+      touch(t.item);
+      return done({ commentEdge: { node: { id: c.id, url: `https://github.com/${t.repo}/issues/${t.item.number}#issuecomment-${world.nextComment}`, body: c.body, createdAt: c.at } } });
+    }
+    case "deleteIssueComment": {
+      const got = findComment(input.id);
+      if (!got) throw new No(`Could not resolve to a node with the global id of '${input.id}'`, "NOT_FOUND");
+      got.list.splice(got.i, 1);
+      return done();
+    }
     case "updateProjectV2ItemFieldValue": {
       const { p, it } = projectItem();
       const f = p.fields.find((x) => x.id === input.fieldId);
@@ -498,9 +644,45 @@ function mutation(field, input) {
       needScope();
       const p = projectById(input.projectId);
       const t = target(input.contentId);
+      const had = p.items.find((x) => x.content?.repo === t.repo && x.content?.number === t.item.number);
+      if (had) return done({ item: { id: had.id } });
       const id = `PVTI_new${p.items.length + 1}`;
-      p.items.push({ id, archived: false, content: { repo: t.repo, number: t.item.number }, values: {}, updatedAt: nowIso() });
+      p.items.push({ id, archived: false, content: { repo: t.repo, number: t.item.number }, values: p.workflows?.itemAdded ? { Status: "Todo" } : {}, updatedAt: nowIso() });
       return done({ item: { id } });
+    }
+    case "addProjectV2DraftIssue": {
+      needScope();
+      const p = projectById(input.projectId);
+      if (!p) throw new No(`Could not resolve to a ProjectV2 with the id '${input.projectId}'`, "NOT_FOUND");
+      world.nextDraft = (world.nextDraft ?? 0) + 1;
+      const n = world.nextDraft;
+      const it = { id: `PVTI_draft${n}`, archived: false, draft: { id: `DI_draft${n}`, title: input.title, body: input.body ?? "", creator: world.viewer, createdAt: nowIso(), updatedAt: nowIso(), assignees: (input.assigneeIds ?? []).map(loginOf) }, values: p.workflows?.itemAdded ? { Status: "Todo" } : {}, updatedAt: nowIso() };
+      p.items.push(it);
+      return done({ projectItem: { id: it.id, content: { id: it.draft.id } } });
+    }
+    case "updateProjectV2DraftIssue": {
+      needScope();
+      const got = Object.values(world.projects ?? {}).flatMap((p) => p.items.map((it) => ({ p, it }))).find((x) => x.it.draft?.id === input.draftIssueId);
+      if (!got) throw new No(`Could not resolve to a DraftIssue with the id '${input.draftIssueId}'`, "NOT_FOUND");
+      for (const k of ["title", "body"]) if (k in input) got.it.draft[k] = input[k];
+      got.it.draft.updatedAt = nowIso();
+      got.it.updatedAt = nowIso();
+      return done({ draftIssue: { id: got.it.draft.id, title: got.it.draft.title, body: got.it.draft.body } });
+    }
+    case "convertProjectV2DraftIssueItemToIssue": {
+      needScope();
+      const got = projectByItem(input.itemId);
+      if (!got?.it.draft) throw new No(`Could not resolve to a draft item with the id '${input.itemId}'`, "NOT_FOUND");
+      const repo = repoById(input.repositoryId);
+      const r = world.repos[repo];
+      if (!r) throw new No(`Could not resolve to a node with the global id of '${input.repositoryId}'`, "NOT_FOUND");
+      const number = nextNumber(r);
+      const d = got.it.draft;
+      r.issues.push({ number, title: d.title, body: d.body ?? "", state: "OPEN", author: world.viewer, createdAt: nowIso(), updatedAt: nowIso(), labels: [], assignees: d.assignees ?? [], thread: [] });
+      delete got.it.draft;
+      got.it.content = { repo, number };
+      got.it.updatedAt = nowIso();
+      return done({ item: { id: got.it.id, content: { id: ID.issue(repo, number), number, url: `https://github.com/${repo}/issues/${number}` } } });
     }
     case "deleteProjectV2Item": {
       const { p, it } = projectItem();
@@ -508,8 +690,41 @@ function mutation(field, input) {
       return done();
     }
     default:
-      return out({ errors: [{ message: `the fake gh does not take the mutation ${field}` }] }, { code: 1, err: `gh: unknown mutation ${field}` });
+      throw new No(`the fake gh does not take the mutation ${field}`);
   }
+}
+
+/**
+ * Answers a request of mutations as GitHub does: each (an alias each, when
+ * there are more) on its own; one turned down is null with its error, and
+ * the others are made all the same, with nothing taken back. `world.refuse`
+ * [{field, message}] turns one down; `world.lose` [{field, made}] loses the
+ * answer once (made: true, it was made first): no answer at all, gh ends 1.
+ */
+function mutations(text, variables) {
+  const parts = [...text.matchAll(/(?:(\w+)\s*:\s*)?(\w+)\(input:\s*\$(\w+)\)/g)].map((m) => ({ alias: m[1] ?? m[2], field: m[2], input: variables[m[3]] }));
+  const data = {};
+  const errors = [];
+  let lost = null;
+  for (const part of parts) {
+    const lose = (world.lose ?? []).findIndex((x) => x.field === part.field);
+    const turn = (world.refuse ?? []).find((x) => x.field === part.field);
+    try {
+      if (turn) throw new No(turn.message ?? "turned down", turn.type ?? "FORBIDDEN");
+      if (lose >= 0) {
+        lost = world.lose.splice(lose, 1)[0];
+        if (!lost.made) break;
+      }
+      data[part.alias] = mutation(part.field, part.input);
+      if (lost) break;
+    } catch (e) {
+      if (!(e instanceof No)) throw e;
+      data[part.alias] = null;
+      errors.push({ ...e.error, path: [part.alias] });
+    }
+  }
+  if (lost) out(undefined, { code: 1, err: 'Post "https://api.github.com/graphql": read tcp 10.0.0.2:50000->140.82.112.6:443: read: connection reset by peer\n' });
+  return out({ data, ...(errors.length ? { errors } : {}) }, errors.length ? { code: 1, err: `gh: ${errors[0].message}\n` } : {});
 }
 
 // ---- gh's words ----
@@ -522,11 +737,12 @@ if (args[0] === "api" && args[1] === "graphql") {
   const op = m?.[2] ?? "";
   // `project`: the query names a Project's object (what needs the project scope).
   const project = PROJECT_OBJECT.test(text);
+  settlePending();
   if (m?.[1] === "mutation") {
-    const field = /\{\s*(\w+)\(input:/.exec(text)?.[1];
-    log({ graphql: "mutation", op, field, input: variables.input, project });
+    const fields = [...text.matchAll(/(\w+)\(input:/g)].map((x) => x[1]);
+    log({ graphql: "mutation", op, field: fields[0], fields, input: variables.input, project, at: Date.now() });
     if (project) needScope();
-    mutation(field, variables.input);
+    mutations(text, variables);
   } else {
     log({ graphql: "query", op, variables, project });
     if (project) needScope();

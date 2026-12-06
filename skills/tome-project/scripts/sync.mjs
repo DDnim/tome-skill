@@ -73,7 +73,7 @@ export const REPO_QUERY = `query RepoItems($owner: String!, $name: String!, $sin
   rateLimit { cost remaining limit resetAt }
   viewer { login }
   repository(owner: $owner, name: $name) {
-    nameWithOwner url isArchived viewerPermission
+    nameWithOwner url isArchived isPrivate viewerPermission
     defaultBranchRef @include(if: $withMeta) { name target { ... on Commit { statusCheckRollup { state } } } }
     latestRelease @include(if: $withMeta) { tagName publishedAt url }
     milestones(states: OPEN, first: 25, orderBy: {field: DUE_DATE, direction: ASC}) @include(if: $withMeta) { nodes { number title dueOn url progressPercentage open: issues(states: OPEN) { totalCount } closed: issues(states: CLOSED) { totalCount } } }
@@ -103,7 +103,7 @@ export const ARCHIVED_ISSUE = `fragment ArchivedIssue on Issue {
   milestone { number title dueOn }
 }`;
 export const PROJECT_FACTS = `fragment ProjectFacts on ProjectV2 {
-  id number title url closed
+  id number title url closed public
   repositories(first: ${LINKED_REPOS}) @include(if: $withMeta) { nodes { nameWithOwner } }
   fields(first: 50) @include(if: $withMeta) { nodes { __typename
     ... on ProjectV2FieldCommon { id name dataType }
@@ -388,6 +388,8 @@ export async function syncRepo(snap, repo, started, { closed = true } = {}) {
   snap.repos[full] = {
     url: meta.url,
     archived: meta.isArchived === true,
+    // Whether anyone may read what is written there: a proposal to a public repo says so.
+    private: meta.isPrivate !== false,
     permission: meta.viewerPermission ?? null,
     defaultBranch: meta.defaultBranchRef?.name ?? null,
     mainChecks: lower(meta.defaultBranchRef?.target?.statusCheckRollup?.state),
@@ -469,6 +471,7 @@ export async function syncProject(snap, entry, started) {
     title: meta.title,
     url: meta.url,
     closed: meta.closed === true,
+    public: meta.public === true,
     owner: p.owner,
     ownerType: p.ownerType,
     fields,

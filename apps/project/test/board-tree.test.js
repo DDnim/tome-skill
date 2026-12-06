@@ -386,8 +386,8 @@ test("a comment on a column or on a parent becomes its open items when sent, and
   assert.equal(describeThread(entry, snap(), col, "x").about, "group");
   const r = await apply(entry, snap(), comments, { for: col.id, ops: [{ do: "label", item: "#80", add: ["enhancement"] }, { do: "label", item: "#70", add: ["enhancement"] }] });
   assert.deepEqual(r.done.map((d) => d.item), [K(80)]);
-  assert.deepEqual(r.refused.map((x) => x.item ?? x.op?.item), ["#70"]);
-  assert.match(r.refused[0].why, /does not point at/);
+  assert.deepEqual(r.waiting.map((x) => x.item), [K(70)]);
+  assert.match(r.waiting[0].why, /does not point at/);
   const web = comments.add(entry, snap(), { anchor: { items: [], group: { view: "board", by: "stage", value: "in progress", filter: { repo: "web" } } }, text: "later", send: false });
   assert.equal(web.anchor.expandedAt, undefined, "pending: still the column");
   assert.deepEqual(comments.send(web.id, snap()).thread.anchor.items.map((i) => i.key).sort(), [K(42, "octo-org/web"), K(45, "octo-org/web"), K(46, "octo-org/web")].sort());
@@ -397,7 +397,7 @@ test("a comment on a column or on a parent becomes its open items when sent, and
   assert.deepEqual(parent.anchor.items.map((i) => i.key), [K(52), K(54), K(87)]);
   const r2 = await apply(entry, snap(), comments, { for: parent.id, ops: [{ do: "label", item: "#87", add: ["docs"] }, { do: "label", item: "#88", add: ["docs"] }] });
   assert.deepEqual(r2.done.map((d) => d.item), [K(87)]);
-  assert.deepEqual(r2.refused.map((x) => x.item ?? x.op?.item), ["#88"]);
+  assert.deepEqual(r2.waiting.map((x) => x.item), [K(88)], "not under it: proposed, not sent");
   assert.deepEqual(expandGroup(snap(), { view: "tree", parent: "octo-org/docs#7" }), [], "a parent not in this project: nothing to point at");
   assert.deepEqual(expandGroup(snap(), { view: "tree", parent: K(52), filter: { text: "parent's progress" } }), [K(52), K(54), K(87)]);
   for (const bad of [{ view: "board", value: "todo" }, { view: "board", by: "stage" }, { view: "tree" }, { view: "tree", parent: 52 }]) assert.throws(() => cleanAnchor(snap(), { items: [], group: bad }), /anchor\.group/, JSON.stringify(bad));

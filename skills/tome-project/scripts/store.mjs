@@ -4,6 +4,7 @@
 //   projects.json              the opened projects
 //   data/<id>/snapshot.json    the items last read from GitHub, and the repos' and the Project's facts
 //   data/<id>/changes.json     what `apply` sent and `undo` put back
+//   data/<id>/proposals.json   what an agent proposed, waiting for the person to send it from the page
 //   data/<id>/sync.lock        while a sync of it runs
 //   comments/<id>/comments.json  the person's comments and the agent's replies
 //   servers/                   the page's process (the shared page server)
@@ -177,16 +178,17 @@ export function saveSnapshot(id, snap) {
   atomicWrite(snapshotFile(id), JSON.stringify(snap));
 }
 
-/** When the snapshot or the change log last changed: what the page asks with, to hear "nothing new". */
+/** When the snapshot, the change log or the proposals last changed: what the page asks with, to hear "nothing new". */
 export function revOf(id) {
   const m = (f) => Math.floor(fs.statSync(path.join(dataDir(id), f), { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36);
-  return `${m("snapshot.json")}.${m("changes.json")}.${fs.existsSync(path.join(dataDir(id), "sync.lock")) ? 1 : 0}`;
+  const size = (f) => (fs.statSync(path.join(dataDir(id), f), { throwIfNoEntry: false })?.size ?? 0).toString(36);
+  return `${m("snapshot.json")}.${m("changes.json")}.${m("proposals.json")}${size("proposals.json")}.${fs.existsSync(path.join(dataDir(id), "sync.lock")) ? 1 : 0}`;
 }
 
 // ---- one sync at a time ----
 
 const LOCK_STALE_MS = 10 * 60 * 1000;
-const alive = (pid) => {
+export const alive = (pid) => {
   try {
     process.kill(pid, 0);
     return true;

@@ -95,6 +95,7 @@ export function makeWorld(at = Date.now()) {
         ],
       },
       "octo-org/web": {
+        private: true,
         defaultBranch: "main",
         mainChecks: "FAILURE",
         release: null,

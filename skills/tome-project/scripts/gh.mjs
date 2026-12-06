@@ -41,7 +41,11 @@ export function run(args, { input = null, cwd = undefined, ms = RUN_MS } = {}) {
     }
     const out = [];
     const err = [];
-    const timer = setTimeout(() => child.kill("SIGTERM"), ms);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+    }, ms);
     child.stdout.on("data", (c) => out.push(c));
     child.stderr.on("data", (c) => err.push(c));
     child.on("error", (e) => {
@@ -50,7 +54,7 @@ export function run(args, { input = null, cwd = undefined, ms = RUN_MS } = {}) {
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ code: code ?? 1, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
+      resolve({ code: code ?? 1, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), timedOut });
     });
     child.stdin.on("error", () => {});
     child.stdin.end(input ?? "");
@@ -88,6 +92,51 @@ export async function graphql(query, variables = {}) {
   const empty = !data || Object.entries(data).every(([k, x]) => k === "rateLimit" || k === "viewer" || x === null);
   if (empty && (errors.length || r.code !== 0)) throw failure(r.stderr, errors);
   if (!data) throw failure(r.stderr || "gh gave no answer", errors);
+  if (errors.length) Object.defineProperty(data, "__errors", { value: errors, enumerable: false });
+  return data;
+}
+
+/**
+ * How far apart changes go: `gap` ms at least between the end of one change
+ * and the start of the next (GitHub asks for a second between requests that
+ * change something); 0, no wait. The page's sending of proposals sets it
+ * while it sends.
+ */
+export const pace = { gap: 0, last: 0 };
+
+/** Turned down before anything was made: gh's login, a 4xx, the rate limit. Not a lost answer. */
+const TURNED_DOWN = /HTTP 4\d\d|gh auth login|not logged in|authentication required|Bad credentials|rate limit/i;
+
+/**
+ * Sends one change (a mutation) and tells GitHub turning it down apart from
+ * an answer that never came. GitHub's answer: its `data` (as graphql gives
+ * it), or a GhError with GitHub's words. No answer (gh timed out, the
+ * connection broke, GitHub failed with a 5xx): a GhError of kind "lost",
+ * and the change may or may not have been made: look before sending again.
+ */
+export async function change(query, variables = {}) {
+  const wait = pace.last + pace.gap - Date.now();
+  if (pace.gap > 0 && wait > 0) await new Promise((r) => setTimeout(r, wait));
+  let r;
+  try {
+    r = await run(["api", "graphql", "--input", "-"], { input: JSON.stringify({ query, variables }) });
+  } finally {
+    pace.last = Date.now();
+  }
+  let v = null;
+  try {
+    v = JSON.parse(r.stdout);
+  } catch {
+    v = null;
+  }
+  const answered = v && typeof v === "object" && (v.data !== undefined || Array.isArray(v.errors));
+  if (!answered) {
+    if (!r.timedOut && TURNED_DOWN.test(r.stderr)) throw failure(r.stderr);
+    throw new GhError("lost", r.timedOut ? "No answer came from GitHub in time: it may or may not have been made." : "No answer came from GitHub: it may or may not have been made.", { detail: r.stderr.trim().slice(0, 2000) || null });
+  }
+  const errors = Array.isArray(v.errors) ? v.errors : [];
+  const data = v.data && typeof v.data === "object" ? v.data : null;
+  if (!data || Object.values(data).every((x) => x === null)) throw failure(r.stderr, errors.length ? errors : [{ message: r.stderr || "GitHub turned it down" }]);
   if (errors.length) Object.defineProperty(data, "__errors", { value: errors, enumerable: false });
   return data;
 }
