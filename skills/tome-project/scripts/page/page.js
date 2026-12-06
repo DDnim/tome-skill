@@ -610,7 +610,7 @@ async function showProject(id) {
       `<label class="pick"><small>${esc(t("Show"))}</small><select class="show">${[["all", t("All")], ["issue", t("Issues")], ["pr", t("Pull requests")], ...(p.kind === "project" ? [["draft", t("Drafts")]] : [])].map(([v, l]) => `<option value="${v}"${v === state.show ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>${filterChips()}<span class="sp"></span><span class="dim">${esc(t("{n} open", { n: list.length }))}</span></div>` +
       banner() +
       `<div class="tbl" style="--cols:${cols};--no:${many() ? "minmax(64px, 13ch)" : "46px"}"><div class="tr hd"><span></span><span></span><span>#</span><span>${esc(t("Title"))}</span>${head}<span style="text-align:right">${esc(t("Age"))}</span></div>${groups.map((g) => ghead(g) + g.items.map(row).join("")).join("") || `<div class="empty">${esc(p.syncedAt ? t("Nothing here.") : t("Reading GitHub…"))}</div>`}</div>` +
-      (state.checked.size ? `<div class="selbar"><b>${esc(t("{n} selected", { n: state.checked.size }))}</b><span class="sepr"></span><button class="comment-these"><kbd>C</kbd>${esc(t("Comment on these"))}</button><span class="sp"></span><button class="clear"><kbd>Esc</kbd>${esc(t("Clear"))}</button></div>` : "");
+      selbar();
   }
 
   // People: a block a person. What is theirs, its stage and the sums are the server's (views.mjs's people),
@@ -719,8 +719,11 @@ async function showProject(id) {
     main.innerHTML =
       `<div class="lhead"><b class="h">${esc(t("People"))}</b>${sum}${filterChips()}<span class="sp"></span>${legend}<span class="dim tot">${esc(totals)}</span></div>` +
       banner() +
-      `<div class="ppl" style="--pcols:${cols};--pnarrow:${d.field ? "10px 28px" : "10px"};--no:${many() ? "minmax(64px, 13ch)" : "46px"}">${blocks || `<div class="empty">${esc(p.syncedAt ? t("Nobody has anything open here.") : t("Reading GitHub…"))}</div>`}</div>`;
+      `<div class="ppl" style="--pcols:${cols};--pnarrow:${d.field ? "10px 28px" : "10px"};--no:${many() ? "minmax(64px, 13ch)" : "46px"}">${blocks || `<div class="empty">${esc(p.syncedAt ? t("Nobody has anything open here.") : t("Reading GitHub…"))}</div>`}</div>` +
+      selbar();
   }
+  /** The bar under List and People while items are checked: comment on them, or clear. */
+  const selbar = () => (state.checked.size ? `<div class="selbar"><b>${esc(t("{n} selected", { n: state.checked.size }))}</b><span class="sepr"></span><button class="comment-these"><kbd>C</kbd>${esc(t("Comment on these"))}</button><span class="sp"></span><button class="clear"><kbd>Esc</kbd>${esc(t("Clear"))}</button></div>` : "");
 
   function renderMain() {
     const keep = [...main.querySelectorAll(".rows, .tbl, .read, .ppl")].map((el) => [el.className, el.scrollTop]);
