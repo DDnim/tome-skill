@@ -129,7 +129,7 @@ test("what cannot be taken back: its buttons say what they send, and its facts s
 });
 
 test("every code the server gives has the page's words, in Chinese and Japanese too", () => {
-  const why = ["gone", "merged", "closed", "archived", "archived-to", "draft", "permission", "protected", "tip-ahead", "conflicts", "unknown", "method", "open", "cross-repo", "branch-gone", "no-repo", "same-repo", "other-owner", "own", "head-moved", "base-moved", "tip-moved"];
+  const why = ["gone", "merged", "closed", "archived", "archived-to", "draft", "permission", "protected", "tip-ahead", "in-use", "conflicts", "unknown", "method", "open", "cross-repo", "branch-gone", "no-repo", "same-repo", "other-owner", "own", "head-moved", "base-moved", "tip-moved"];
   const fallback = page.ownWhy("?", t);
   for (const c of why) assert.notEqual(page.ownWhy(c, t), fallback, c);
   for (const c of ["changed", "not-in-project", "undone", "undoing", "undo-of-undo", "own", "no-undo", "draft-made-issue"]) assert.notEqual(page.undoText({ refused: "English", code: c }, t), "English", c);
@@ -166,7 +166,7 @@ test("what is sent is what was shown: a review's facts give its words (read with
     ["Branch", "topic-63", false],
     ["Its last commit", "eeeeeee", true],
     ["Its pull request", "merged", false],
-    ["Open pull requests from it", "#72 (closed with it)", true],
+    ["Open pull requests from it", "#72", true],
     ["Open pull requests into it", "#64, #66", true],
   ]);
   assert.deepEqual(page.confirmBody(br, { rev: "r2", facts: fb }), { proposal: "p2", rev: "r2", expectedTipOid: "e".repeat(40) });

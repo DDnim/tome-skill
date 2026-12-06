@@ -356,8 +356,17 @@ test("a branch is deleted at the last commit the person read: new commits since,
   const ctx = {};
   const [del] = await propose(entry, snap, [{ do: "delete-branch", item: "#63" }]);
   const since = recorder();
+  // While open pull requests are from it or into it, GitHub says no (either is enough): they are named, and that is the reason.
+  const used = await facts(ctx, entry, del);
+  assert.deepEqual([used.facts.branch, used.facts.tipOid, used.facts.headOf, used.facts.baseOf, used.facts.warn, used.facts.can, used.facts.why], ["topic-63", "a".repeat(40), [72], [64], ["head-of-open", "base-of-open"], false, "in-use"]);
+  await confirm(ctx, entry, used);
+  assert.deepEqual(kept(entry, del).problem, { by: "check", code: "in-use" });
+  gh.change((w) => (pr(w, 72).state = "CLOSED"));
+  const half = await facts(ctx, entry, del);
+  assert.deepEqual([half.facts.headOf, half.facts.baseOf, half.facts.can, half.facts.why], [[], [64], false, "in-use"]);
+  gh.change((w) => (pr(w, 64).state = "CLOSED"));
   const f = await facts(ctx, entry, del);
-  assert.deepEqual([f.facts.branch, f.facts.tipOid, f.facts.headOf, f.facts.baseOf, f.facts.warn, f.facts.can], ["topic-63", "a".repeat(40), [72], [64], ["head-of-open", "base-of-open"], true]);
+  assert.deepEqual([f.facts.headOf, f.facts.baseOf, f.facts.warn, f.facts.can], [[], [], [], true]);
   assert.deepEqual(confirmBody({ id: del, do: "delete-branch" }, f), { proposal: del, rev: f.rev, expectedTipOid: "a".repeat(40) });
   // New commits on it after the person read it: not deleted.
   gh.change((w) => (pr(w, 63).headOid = "b".repeat(40)));
@@ -379,7 +388,6 @@ test("a branch is deleted at the last commit the person read: new commits since,
   gh.change((w) => delete pr(w, 63).viewerCanDeleteHeadRef);
   await confirm(ctx, entry, await facts(ctx, entry, del));
   assert.equal(pr(gh.get(), 63).branchGone, true);
-  assert.equal(pr(gh.get(), 72).state, "CLOSED", "the open one from it was closed with it, as its facts said");
   assert.deepEqual(mutations(since()).map((c) => c.field), ["deleteRef"]);
 });
 

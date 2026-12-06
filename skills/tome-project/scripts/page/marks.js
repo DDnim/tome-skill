@@ -251,6 +251,7 @@ export function ownWhy(code, t, kind = null) {
       permission: () => t("gh's login may not do this there."),
       protected: () => t("GitHub does not let this branch be deleted from here (it is protected, or gh's login may not)."),
       "tip-ahead": () => t("Commits came on the branch after the pull request was closed: GitHub does not let it be deleted from here."),
+      "in-use": () => t("Open pull requests still use this branch: GitHub does not let it be deleted from here. Merge or close them first."),
       conflicts: () => t("It has conflicts with its base branch."),
       unknown: () => t("GitHub is still working out whether it merges: read it again in a moment."),
       method: () => t("The repo does not allow that way of merging."),
@@ -320,7 +321,7 @@ export function ownFacts(x, f, { t }) {
     row(t("Branch"), f.branch ?? "");
     if (f.tipOid) row(t("Its last commit"), short(f.tipOid), Boolean(f.prHeadOid && f.tipOid !== f.prHeadOid));
     row(t("Its pull request"), f.state === "merged" ? t("merged") : f.state === "closed" ? t("closed") : t("open"));
-    if (f.headOf?.length) row(t("Open pull requests from it"), t("{refs} (closed with it)", { refs: refs(f.headOf) }), true);
+    if (f.headOf?.length) row(t("Open pull requests from it"), refs(f.headOf), true);
     if (f.baseOf?.length) row(t("Open pull requests into it"), refs(f.baseOf), true);
   } else if (x.do === "transfer") {
     row(t("From"), f.from ?? "");

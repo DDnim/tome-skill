@@ -130,9 +130,7 @@ async function branchFacts(c, x) {
   const state = pr.state === "MERGED" ? "merged" : lower(pr.state);
   const exists = Boolean(pr.headRef?.id);
   const tipOid = pr.headRef?.target?.oid ?? null;
-  // GitHub says no when commits came on the branch after the pull request was closed, and when the branch is protected or gh's login may not.
-  const why = state === "open" ? "open" : pr.isCrossRepository ? "cross-repo" : !exists ? "branch-gone" : r.isArchived ? "archived" : pr.viewerCanDeleteHeadRef !== true ? (tipOid && tipOid !== pr.headRefOid ? "tip-ahead" : "protected") : null;
-  // The open pull requests it is the head of (they are closed with it) or the base of.
+  // The open pull requests it is the head of or the base of.
   let headOf = [];
   let baseOf = [];
   if (exists && !pr.isCrossRepository) {
@@ -142,6 +140,10 @@ async function branchFacts(c, x) {
     baseOf = (d?.repository?.asBase?.nodes ?? []).map((p) => p.number);
   }
   const warn = [headOf.length ? "head-of-open" : null, baseOf.length ? "base-of-open" : null].filter(Boolean);
+  // GitHub says no when commits came on the branch after the pull request was closed, while an open pull request
+  // is from it or into it (seen on GitHub: either is enough), and when the branch is protected or gh's login may not.
+  const no = tipOid && tipOid !== pr.headRefOid ? "tip-ahead" : warn.length ? "in-use" : "protected";
+  const why = state === "open" ? "open" : pr.isCrossRepository ? "cross-repo" : !exists ? "branch-gone" : r.isArchived ? "archived" : pr.viewerCanDeleteHeadRef !== true ? no : null;
   return { ...base, title: pr.title, branch: pr.headRefName, refId: pr.headRef?.id ?? null, tipOid, prHeadOid: pr.headRefOid, headOf, baseOf, state, exists, can: !why, why, warn };
 }
 
@@ -193,6 +195,7 @@ const WHY = {
   permission: "gh's login may not do this there",
   protected: "GitHub does not let this branch be deleted from here (it is protected, or gh's login may not)",
   "tip-ahead": "commits came on the branch after the pull request was closed, and GitHub does not let it be deleted from here",
+  "in-use": "open pull requests are still from the branch or into it, and GitHub does not let it be deleted from here until they are merged or closed",
   conflicts: "it has conflicts with its base branch",
   unknown: "GitHub is still working out whether it merges: open it again in a moment",
   method: "that way of merging is not allowed in the repo",

@@ -471,8 +471,15 @@ function query(op, v, text) {
       headRefName: p.head ?? `branch-${p.number}`,
       headRefOid: p.headOid ?? "0".repeat(40),
       headRef: p.branchGone || p.crossRepo ? null : { id: `REF_${repo}:${p.head ?? `branch-${p.number}`}`, target: { oid: p.tipOid ?? p.headOid ?? "0".repeat(40) } },
-      // As GitHub: not when commits came on the branch after the pull request was closed (`tipOid` other than its head).
-      viewerCanDeleteHeadRef: !p.branchGone && !p.crossRepo && p.viewerCanDeleteHeadRef !== false && (p.tipOid ?? p.headOid) === p.headOid && ["WRITE", "MAINTAIN", "ADMIN"].includes(perm),
+      // As GitHub: not when commits came on the branch after the pull request was closed (`tipOid` other than its head),
+      // and not while another open pull request is from the branch or into it.
+      viewerCanDeleteHeadRef:
+        !p.branchGone &&
+        !p.crossRepo &&
+        p.viewerCanDeleteHeadRef !== false &&
+        (p.tipOid ?? p.headOid) === p.headOid &&
+        !r.pulls.some((x) => x !== p && (x.state ?? "OPEN") === "OPEN" && [x.head ?? `branch-${x.number}`, x.base ?? "main"].includes(p.head ?? `branch-${p.number}`)) &&
+        ["WRITE", "MAINTAIN", "ADMIN"].includes(perm),
       commits: { nodes: [{ commit: { oid: p.headOid ?? "0".repeat(40), statusCheckRollup: rollup ? { state: rollup } : null } }] },
     };
     return out({ data: { repository: { id: ID.repo(repo), nameWithOwner: repo, isArchived: r.archived === true, viewerPermission: perm, mergeCommitAllowed: m.merge !== false, squashMergeAllowed: m.squash !== false, rebaseMergeAllowed: m.rebase !== false, deleteBranchOnMerge: r.deleteBranchOnMerge === true, viewerDefaultMergeMethod: r.defaultMergeMethod ?? "MERGE", pullRequest: pr } } });
