@@ -16,7 +16,7 @@
 // only what the person clicks: Apply of the proposals they checked, each
 // exactly as shown here, and Undo.
 
-import { appliesOnKeys, arrive, canSend, checked, diffRows, freshness, groupHead, lineDiff, lookAt, problemText, reasonText, setChecked } from "./changes.js";
+import { appliesOnKeys, arrive, canSend, checked, freshness, groupHead, lookAt, problemText, proposalBody, proposalHead, reasonText, retryIn, setChecked } from "./changes.js";
 import { tables } from "./words.js";
 
 const language = navigator.language || "en";
@@ -377,7 +377,6 @@ async function showProject(id) {
   const proposals = () => p.proposals?.list ?? [];
   const OPEN_STATES = ["waiting", "queued", "sending", "failed", "unsure"];
   const SENDABLE = ["waiting", "failed", "unsure"];
-  const SAID_KINDS = ["comment", "new-issue", "edit", "draft", "draft-edit", "draft-to-issue"];
   const waitingProps = () => proposals().filter((x) => OPEN_STATES.includes(x.state));
   // Checked only at the rev the person saw: one that came while Changes was open, or that the agent changed since, waits for their check.
   const isChecked = (x) => checked(x, { check: state.propCheck, seen: state.propSeen });
@@ -1489,46 +1488,12 @@ async function showProject(id) {
   // Changes: on top what the agent proposed and waits for the person (dashed, not on GitHub yet), by the comment it
   // answers; each checked unless left out, shown whole as it will be sent. Below, what was sent, with Undo.
   const PROP_STATE = { queued: () => t("Waiting to send"), sending: () => t("Sending…"), failed: () => t("Not sent"), unsure: () => t("No clear answer"), sent: () => t("Sent"), left: () => t("Left out"), withdrawn: () => t("Withdrawn") };
-  const KIND_WORD = { comment: () => t("Comment on"), "new-issue": () => t("New issue in"), edit: () => t("Edit"), draft: () => t("New draft"), "draft-edit": () => t("Edit the draft"), "draft-to-issue": () => t("Turn the draft into an issue of") };
-  const refWordOf = (v) => (v && typeof v === "object" ? t("the new issue {id}", { id: v.proposal }) : refOfKey(String(v)));
-  function propBody(x) {
-    const c = x.content ?? {};
-    const quote = (s2) => `<blockquote>${esc(s2)}</blockquote>`;
-    const chip = (s2) => `<span class="chip">${esc(s2)}</span>`;
-    if (x.do === "comment") return quote(c.body);
-    if (x.do === "new-issue" || x.do === "draft") {
-      const facts = [
-        ...(c.labels ?? []).map(chip),
-        ...(c.assignees ?? []).map((a) => chip(`@${a}`)),
-        c.milestone ? `<span class="chip"><i class="ic flag" aria-hidden="true"></i>${esc(c.milestone)}</span>` : "",
-        c.type ? chip(c.type) : "",
-        c.parent ? chip(t("under {ref}", { ref: refWordOf(c.parent) })) : "",
-        ...(c.blockedBy ?? []).map((b) => chip(t("blocked by {ref}", { ref: refWordOf(b) }))),
-        c.project ? chip(t("in the Project")) : "",
-        ...Object.entries(c.fields ?? {}).map(([k, v]) => chip(`${k}: ${v}`)),
-      ].filter(Boolean);
-      return `<div class="nt">${esc(c.title)}</div>${c.body ? quote(c.body) : ""}${facts.length ? `<div class="pf">${facts.join("")}</div>` : ""}`;
-    }
-    if (x.do === "edit" || x.do === "draft-edit") {
-      // The title now beside the new one; the description as the lines it takes out and puts in, with a few kept around them.
-      let out = "";
-      if ("title" in c) out += `<div class="vs"><div class="pwas"><small>${esc(t("Title now"))}</small><div class="tx">${esc(c.before?.title ?? "")}</div></div><div class="pnew"><small>${esc(t("New title"))}</small><div class="tx">${esc(c.title)}</div></div></div>`;
-      if ("body" in c) {
-        const d = lineDiff(c.before?.body ?? "", c.body);
-        const plus = d.filter((r) => r.t === "+").length;
-        const minus = d.filter((r) => r.t === "-").length;
-        const rows = diffRows(d).map((r) => (r.t === "…" ? `<div class="dl skip">${esc(t("{n} lines as they are", { n: r.n }))}</div>` : `<div class="dl${r.t === "+" ? " add" : r.t === "-" ? " del" : ""}"><i aria-hidden="true">${r.t === "=" ? "" : r.t === "+" ? "+" : "−"}</i><span>${esc(r.s)}</span></div>`));
-        out += `<div class="pdiff"><small>${esc(t("Description: {minus} lines out, {plus} in", { minus, plus }))}</small><div class="dls">${rows.join("")}</div></div>`;
-      }
-      return out;
-    }
-    return "";
-  }
+  const shows = () => ({ esc, t, refOf: refOfKey });
   function propOp(x) {
-    const can = canSend(x);
+    // An unclear one is not checked until its last try can no longer land (it counts down).
+    const can = canSend(x) && retryIn(x) === 0;
     const on = isChecked(x);
-    const target = x.target?.key ? `<code>${esc(refOfKey(x.target.key))}</code>` : x.content?.repo ? `<code>${esc(x.content.repo.split("/")[1])}</code>` : "";
-    const head = SAID_KINDS.includes(x.do) ? `<b>${esc(KIND_WORD[x.do]())}</b>${target}${x.target?.key && x.target.title ? `<span class="pt">${esc(x.target.title)}</span>` : ""}` : `${target}<span>${esc(x.what.split(" · ").slice(1).join(" · ") || x.what)}</span>`;
+    const head = proposalHead(x, shows());
     // New (came while Changes was open) or revised (the agent changed it since you saw it): not checked until you check it.
     const fresh = freshness(x, state.propSeen);
     const tags = [
@@ -1542,17 +1507,31 @@ async function showProject(id) {
     if (why) lines.push(`<div class="pwhy">${esc(why)}</div>`);
     if (x.mentions?.length) lines.push(`<div class="notify">${esc(t("Will notify: {who}", { who: x.mentions.map((m) => `@${m}`).join(" ") }))}</div>`);
     const problem = problemText(x, t);
-    if (problem) lines.push(`<div class="${problem.kind === "github" ? "perr" : "pwarn"}">${esc(problem.text)}</div>`);
+    if (problem) lines.push(`<div class="${problem.kind === "github" ? "perr" : "pwarn"}"${problem.retry ? ` data-retry="${esc(x.id)}"` : ""}>${esc(problem.text)}</div>`);
     if (state.propSaid[x.id]) lines.push(`<div class="perr">${esc(state.propSaid[x.id])}</div>`);
     const spin = ["queued", "sending"].includes(x.state) ? `<i class="ic refresh spin" aria-hidden="true"></i>` : "";
     return (
       `<div class="op${on ? " on" : ""}${state.propCur === x.id ? " cur" : ""}${can ? "" : " off"}" data-prop="${esc(x.id)}">` +
       (can ? `<button class="cb${on ? " on" : ""}" data-pcheck="${esc(x.id)}" aria-label="${esc(t("Check or leave out"))}" aria-pressed="${on}"></button>` : `<span class="cbs">${spin}</span>`) +
-      `<div class="pb"><div class="phd">${head}${tags}<span class="sp"></span><span class="pe"><span class="pid">${esc(x.id)}</span>${SENDABLE.includes(x.state) ? `<button class="px" data-leave="${esc(x.id)}" title="${esc(t("Leave it out: it is not sent"))}" aria-label="${esc(t("Leave it out: it is not sent"))}">×</button>` : ""}</span></div>${propBody(x)}${lines.join("")}</div></div>`
+      `<div class="pb"><div class="phd">${head}${tags}<span class="sp"></span><span class="pe"><span class="pid">${esc(x.id)}</span>${SENDABLE.includes(x.state) ? `<button class="px" data-leave="${esc(x.id)}" title="${esc(t("Leave it out: it is not sent"))}" aria-label="${esc(t("Leave it out: it is not sent"))}">×</button>` : ""}</span></div>${proposalBody(x, shows())}${lines.join("")}</div></div>`
     );
+  }
+  /** The countdown of an unclear one, each second the page looks; when it ends, it can be checked again. */
+  function tickRetry() {
+    if (state.side !== "changes") return;
+    let ended = false;
+    for (const el of side.querySelectorAll("[data-retry]")) {
+      const x = proposals().find((y) => y.id === el.dataset.retry);
+      const now = x && problemText(x, t);
+      if (now?.retry) el.textContent = now.text;
+      else ended = true;
+    }
+    if (ended) renderChanges();
   }
   function renderChanges() {
     const list = p.changes ?? [];
+    // Drawn again as the agent and GitHub change: where the person had scrolled to stays.
+    const was = state.side === "changes" ? side.querySelector(".scroll")?.scrollTop ?? 0 : 0;
     const wait = waitingProps();
     const n = checkedProps().length;
     let html = `<h2>${esc(t("Changes"))} <small>${esc(wait.length ? t("{n} wait for you", { n: wait.length }) : t("sent to GitHub"))}</small><span class="sp"></span>${wait.length ? `<button class="sbtn primary apply"${n && !state.applying ? "" : " disabled"}>${esc(t("Apply {n} checked", { n }))} <kbd>${esc(KEY.all)}</kbd></button>` : ""}<button class="close" aria-label="${esc(t("Close"))}">×</button></h2><div class="scroll">`;
@@ -1587,6 +1566,8 @@ async function showProject(id) {
     html += `</div>`;
     if (wait.length) html += `<div class="keys"><span><kbd>Space</kbd> ${esc(t("Check or leave out"))}</span><span><kbd>J</kbd> <kbd>K</kbd> ${esc(t("Next"))}</span><span><kbd>C</kbd> ${esc(t("Comment on a proposal"))}</span><span><kbd>${esc(KEY.all)}</kbd> ${esc(t("Apply"))}</span></div>`;
     side.innerHTML = html;
+    const scroll = side.querySelector(".scroll");
+    if (scroll && was) scroll.scrollTop = was;
   }
   /** Sends the checked proposals: the server's process sends them one by one, exactly as shown (their rev). */
   async function applyChecked() {
@@ -1603,6 +1584,8 @@ async function showProject(id) {
           ? t("It changed after you looked at it: read it again, then apply.")
           : x.stale
             ? t("Not sent: it was edited on GitHub after this was proposed. Ask the agent to propose it again from the text it has now (C on it).")
+            : x.wait
+              ? t("Not sent: GitHub may still be answering its last try. Apply it again in {n} s.", { n: x.wait })
             : x.waits
               ? t("Not sent: it waits for {id}. Check that one too, or apply it first.", { id: x.waits })
               : t("Not sent now: it is being sent already, or it no longer waits.");
@@ -1620,7 +1603,7 @@ async function showProject(id) {
   }
   function toggleProposal(pid) {
     const x = proposals().find((y) => y.id === pid);
-    if (!x || !canSend(x)) return;
+    if (!x || !canSend(x) || retryIn(x) > 0) return;
     // What the person sees now is what they check (or leave out).
     setChecked(x, !isChecked(x), { check: state.propCheck, seen: state.propSeen });
     keepSeen();
@@ -2085,6 +2068,7 @@ async function showProject(id) {
     await sleep(document.hidden ? 6000 : busy() ? 700 : 2000);
     await refresh();
     await loadComments();
+    tickRetry();
   }
 }
 
