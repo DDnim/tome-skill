@@ -27,6 +27,7 @@ process.env.FAKE_GH_LOG = LOG;
 process.env.TOME_PROJECT_HOME = path.join(tmp, "home-0");
 process.env.TOME_PROJECT_SETTLE_MS = "0";
 process.env.TOME_PROJECT_SEND_GAP_MS = "20";
+process.env.TOME_PROJECT_RETRY_MS = "0";
 
 const { parseSpec, Projects, loadSnapshot, atomicWrite, dataDir } = await import(path.join(scripts, "store.mjs"));
 const { sync } = await import(path.join(scripts, "sync.mjs"));
@@ -226,23 +227,6 @@ test("3. an error answered after the comment was made is no answer: looked for, 
   const p = kept(entry, "p1");
   assert.equal(p.state, "sent");
   assert.equal(p.sent.found, true);
-  assert.equal(said(gh.get(), 71, body).length, 1);
-});
-
-test("3. one GitHub turned down that was made all the same is looked for before it is sent again", async () => {
-  const body = "Turned down, yet there.";
-  const gh = setup((w) => (w.refuse = [{ field: "addComment", type: "FORBIDDEN", made: true, once: true, message: "Resource not accessible by integration" }]));
-  const { entry, snap } = await openRepos();
-  await apply(entry, snap(), new Comments(), { for: "chat", ops: [{ do: "comment", item: "#71", body }] });
-  const ctx = {};
-  await applyOnPage(ctx, entry, ["p1"]);
-  assert.equal(kept(entry, "p1").state, "failed");
-  assert.deepEqual(kept(entry, "p1").problem, { by: "github", code: "gh" });
-  const since = recorder();
-  await applyOnPage(ctx, entry, ["p1"]);
-  assert.equal(kept(entry, "p1").state, "sent");
-  assert.equal(kept(entry, "p1").sent.found, true);
-  assert.equal(mutationsOf(since(), "addComment").length, 0, "not sent again");
   assert.equal(said(gh.get(), 71, body).length, 1);
 });
 

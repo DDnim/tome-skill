@@ -25,6 +25,7 @@ process.env.TOME_PROJECT_HOME = path.join(tmp, "home-0");
 process.env.TOME_PROJECT_SETTLE_MS = "0";
 // A second between sends, as GitHub asks; here 20 ms, but for the test that measures it.
 process.env.TOME_PROJECT_SEND_GAP_MS = "20";
+process.env.TOME_PROJECT_RETRY_MS = "0";
 
 const { parseSpec, Projects, loadSnapshot, atomicWrite, dataDir } = await import(path.join(scripts, "store.mjs"));
 const { sync } = await import(path.join(scripts, "sync.mjs"));

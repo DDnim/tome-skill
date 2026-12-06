@@ -24,7 +24,11 @@
 // take a few seconds. Mutations: each alias of a request on its own, nothing
 // taken back when one fails, nothing kept apart when the same comes twice;
 // `world.refuse` turns one down, `world.lose` loses its answer (see
-// mutations()). A repo's `private`, a Project's `public`: who may read it.
+// mutations()); `world.failQueries` [op]: those queries answer with an error
+// that says nothing (GitHub could not be read). A repo's `private`, a
+// Project's `public`: who may read it. The lookups (LookIssues,
+// LookComments, LookDrafts) come a page at a time, the page's size as the
+// query asks, with offsets for cursors.
 
 import fs from "node:fs";
 
@@ -385,8 +389,12 @@ function query(op, v, text) {
     const repo = `${v.owner}/${v.name}`;
     const r = world.repos[repo];
     if (!r) return notFound(`Could not resolve to a Repository with the name '${repo}'.`, { repository: null });
-    const mine = r.issues.filter((i) => i.author === v.login).sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.number - a.number)).slice(0, 10);
-    return out({ data: { repository: { issues: { nodes: mine.map((i) => ({ id: ID.issue(repo, i.number), number: i.number, url: `https://github.com/${repo}/issues/${i.number}`, title: i.title, body: i.body ?? "", createdAt: i.createdAt, author: { login: i.author } })) } } } });
+    // A page of `first: N` after the cursor (an offset here).
+    const all = r.issues.filter((i) => i.author === v.login).sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.number - a.number));
+    const size = Number(/issues\(first: (\d+)/.exec(text)?.[1] ?? 10);
+    const from = v.cursor ? Number(v.cursor) : 0;
+    const mine = all.slice(from, from + size);
+    return out({ data: { repository: { issues: { pageInfo: { hasNextPage: from + size < all.length, endCursor: String(from + size) }, nodes: mine.map((i) => ({ id: ID.issue(repo, i.number), number: i.number, url: `https://github.com/${repo}/issues/${i.number}`, title: i.title, body: i.body ?? "", createdAt: i.createdAt, author: { login: i.author } })) } } } });
   }
   if (op === "LookComments" || op === "CommentNow") {
     if (op === "CommentNow") {
@@ -396,15 +404,23 @@ function query(op, v, text) {
     }
     const t = byId(v.id);
     if (!t) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
-    const nodes = (t.item.thread ?? []).map((c, k) => ({ id: commentId(t.repo, t.item, c, k), url: null, body: c.body, createdAt: c.at, author: author(c.by) })).slice(-20);
-    return out({ data: { node: { __typename: t.kind === "pr" ? "PullRequest" : "Issue", comments: { nodes } } } });
+    // A page of `last: N` before the cursor (an offset here), oldest first in it.
+    const all = (t.item.thread ?? []).map((c, k) => ({ id: commentId(t.repo, t.item, c, k), url: null, body: c.body, createdAt: c.at, author: author(c.by) }));
+    const size = Number(/comments\(last: (\d+)/.exec(text)?.[1] ?? 20);
+    const end = v.cursor ? Number(v.cursor) : all.length;
+    const start = Math.max(0, end - size);
+    return out({ data: { node: { __typename: t.kind === "pr" ? "PullRequest" : "Issue", comments: { pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) }, nodes: all.slice(start, end) } } } });
   }
   if (op === "LookDrafts") {
     needScope();
     const p = projectById(v.id);
     if (!p) return out({ data: { node: null }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${v.id}'` }] }, { code: 1, err: "gh: not found" });
-    const nodes = p.items.slice(-30).map((it) => ({ id: it.id, type: it.draft ? "DRAFT_ISSUE" : "ISSUE", content: it.draft ? { __typename: "DraftIssue", id: it.draft.id, title: it.draft.title, body: it.draft.body ?? "", createdAt: it.draft.createdAt ?? null, creator: it.draft.creator ? { login: it.draft.creator } : null } : { __typename: "Issue" } }));
-    return out({ data: { node: { items: { nodes } } } });
+    // A page of `last: N` before the cursor (an offset here), in the Project's order.
+    const size = Number(/items\(last: (\d+)/.exec(text)?.[1] ?? 30);
+    const end = v.cursor ? Number(v.cursor) : p.items.length;
+    const start = Math.max(0, end - size);
+    const nodes = p.items.slice(start, end).map((it) => ({ id: it.id, type: it.draft ? "DRAFT_ISSUE" : "ISSUE", createdAt: it.createdAt ?? it.draft?.createdAt ?? null, content: it.draft ? { __typename: "DraftIssue", id: it.draft.id, title: it.draft.title, body: it.draft.body ?? "", createdAt: it.draft.createdAt ?? null, creator: it.draft.creator ? { login: it.draft.creator } : null } : { __typename: "Issue" } }));
+    return out({ data: { node: { items: { pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) }, nodes } } } });
   }
   if (op === "DraftNow" || op === "DraftDetail") {
     needScope();
@@ -762,6 +778,7 @@ if (args[0] === "api" && args[1] === "graphql") {
   } else {
     log({ graphql: "query", op, variables, project });
     if (project) needScope();
+    if ((world.failQueries ?? []).includes(op)) out({ data: null, errors: [{ message: "Something went wrong while executing your query." }] }, { code: 1, err: "gh: Something went wrong while executing your query.\n" });
     query(op, variables, text);
   }
 } else if (args[0] === "api") {
