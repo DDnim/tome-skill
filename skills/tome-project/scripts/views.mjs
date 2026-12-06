@@ -1,8 +1,9 @@
 // What the snapshot says, worked out without asking GitHub or a model: Now
 // (what waits for the person, grouped by why), Review (the project's
 // troubles, rule by rule), the items a filter picks, a group of the List,
-// what is in each person's hands (People), and an item as one line for an
-// agent.
+// what is in each person's hands and what they did lately (People, by
+// assignee or by a Project's single-select field), and an item as one line
+// for an agent.
 
 import { Fail, shortRef } from "./store.mjs";
 
@@ -10,6 +11,8 @@ const DAY = 24 * 3600 * 1000;
 export const QUIET_DAYS = 14;
 export const REVIEW_WAIT_DAYS = 3;
 export const DUE_DAYS = 7;
+/** How far back People counts what was done (closedLately): the issues closed as completed and the pull requests merged. */
+export const CLOSED_DAYS = 14;
 
 export const NOW_GROUPS = ["review-requested", "needs-work", "ready-to-merge", "not-triaged", "assigned-quiet", "from-bots"];
 export const RULES = {
@@ -42,6 +45,32 @@ export function closesBoardIssue(snap, pr) {
 }
 /** What Now and Review's pull request rules look at: List's items, and in a Project the pull requests that close an issue on its board. */
 export const nowItems = (snap) => Object.values(snap.items ?? {}).filter((i) => inView(snap, i) || closesBoardIssue(snap, i));
+
+/** When an item was done: an issue closed as completed (not as not planned or a duplicate), a pull request merged; else null. A draft never is. */
+export function doneAt(item) {
+  if (item?.kind === "issue") return item.state === "closed" && item.reason === "completed" ? item.closedAt ?? null : null;
+  if (item?.kind === "pr") return item.state === "merged" ? item.mergedAt ?? item.closedAt ?? null : null;
+  return null;
+}
+
+/**
+ * What was done in the last CLOSED_DAYS (doneAt in the window), of what
+ * People looks at: in repos every item; in a GitHub Project the items on it,
+ * archived ones too, and the pull requests of its repos that close an issue
+ * on it. Newest first. People and the page both take it from here.
+ */
+export function closedLately(snap, at = Date.now()) {
+  const from = at - CLOSED_DAYS * DAY;
+  const onIt = (k) => snap.items?.[k]?.inProject === true;
+  const ours = (i) => !snap.project || i.inProject === true || (i.kind === "pr" && (snap.project.repos ?? []).includes(i.repo) && (i.closes ?? []).some(onIt));
+  return Object.values(snap.items ?? {})
+    .filter((i) => {
+      const d = doneAt(i);
+      return d !== null && Date.parse(d) >= from && ours(i);
+    })
+    .sort((a, b) => cmpDesc(doneAt(a), doneAt(b)));
+}
+const cmpDesc = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
 
 /**
  * Not triaged. In a GitHub Project with a Status field: an open item on its
@@ -296,97 +325,187 @@ function stagesOf(snap) {
 const person = (login) => typeof login === "string" && login !== "" && login !== "ghost" && !login.endsWith("[bot]") && !login.startsWith("team:");
 const round = (n) => Math.round(n * 100) / 100;
 
+/** The single-select fields People can split by besides the assignee: a GitHub Project's, not its Status (the stage). Repos have none. */
+export function byFields(snap) {
+  return (snap.project?.fields ?? []).filter((f) => f.type === "single" && f.name !== snap.project.status).map((f) => f.name);
+}
+
+/** What People splits by: `by` "assignee" (or left out) or one of byFields (any case): {kind: "assignee"} or {kind: "field", field}. */
+function byOf(snap, by) {
+  if (by === undefined || by === null || by === "" || String(by).toLowerCase() === "assignee") return { kind: "assignee" };
+  const fields = byFields(snap);
+  const hit = fields.find((n) => n === by) ?? fields.find((n) => n.toLowerCase() === String(by).toLowerCase());
+  if (!hit) throw new Fail("Invalid", fields.length ? `no single-select field "${by}" to split by: it is assignee, or one of ${fields.join(", ")}` : `no single-select field "${by}" to split by: ${snap.project ? "this Project has none but its Status" : "repos have none"}, so it is by assignee`);
+  return { kind: "field", field: hit };
+}
+
 /**
  * People: what is in each person's hands, from the items Now looks at
- * (nowItems), open, through a filter (what `matches` takes). A person is a
- * login that is an open item's assignee, an open pull request's author, or
- * asked for a review, and not a bot or a team; listed when they have
- * something. Theirs (`items`): the issues, drafts and pull requests assigned
- * to them and the pull requests they opened; a pull request that closes an
- * issue that is theirs too has no row of its own, it is on that issue's row
- * (`prs`). `reviews`: open pull requests, not drafts and not their own, that
- * ask them for a review (not in `open` or `sum`). `none`: the open issues and
- * drafts with no one assigned. Each row's `stage` is stageOf; the numbers sum
- * `sum` (a number field's name, "none", or left out: sumFields' choice) over
- * the rows; `noEstimate` counts the issues and drafts without it. The gh
- * login first, then the most open (then the largest sum, then the name).
- * The totals count each item once, though it is two people's.
+ * (nowItems), open, through a filter (what `matches` takes), and what they
+ * did in the last CLOSED_DAYS (closedLately, through the same filter).
+ *
+ * By assignee (`by` left out or "assignee"): a person is a login that is an
+ * open item's assignee, an open pull request's author, asked for a review,
+ * or who did something lately, and not a bot or a team; listed when they
+ * have something. Theirs (`items`): the issues, drafts and pull requests
+ * assigned to them and the pull requests they opened; a pull request that
+ * closes an issue that is theirs too has no row of its own, it is on that
+ * issue's row (`prs`). `reviews`: open pull requests, not drafts and not
+ * their own, that ask them for a review (not in `open` or `sum`). `none`: the
+ * open issues and drafts with no one assigned. `closed`: the issues done
+ * lately assigned to them now (no one: `none`'s) and the pull requests
+ * merged lately they opened or are assigned, a bot's not; a pull request on
+ * an issue of theirs in it is on that issue's row. The gh login first, then
+ * the most open (then the largest sum, then the name): those with nothing
+ * open come after.
+ *
+ * By a field (`by` one of byFields): a block an option, in the field's
+ * order, each with the items whose value it is; `none` (Not set) those with
+ * none. A pull request off the board has no value: it goes with the issue it
+ * closes in the same set (open, or done lately) and is on its row, else to
+ * Not set. No `you` and no reviews.
+ *
+ * Each row's `stage` is stageOf; the numbers sum `sum` (a number field's
+ * name, "none", or left out: sumFields' choice) over the rows; `noEstimate`
+ * counts the issues and drafts without it. The totals count each item once,
+ * though it is in two blocks.
  */
 export function people(snap, f = {}, at = Date.now()) {
   const field = sumFieldOf(snap, f.sum);
+  const by = byOf(snap, f.by);
   const status = snap.project?.status ?? null;
   const order = stagesOf(snap);
   const rank = (s) => (s === null ? Infinity : order.indexOf(s) < 0 ? order.length : order.indexOf(s));
   const range = nowItems(snap).filter((i) => open(i) && matches(snap, i, f));
+  const done = closedLately(snap, at).filter((i) => matches(snap, i, f));
   const own = new Map();
+  const did = new Map();
   const asked = new Map();
-  const add = (m, login, key) => (m.get(login) ?? m.set(login, new Set()).get(login)).add(key);
-  for (const i of range) {
-    for (const a of i.assignees ?? []) if (person(a)) add(own, a, i.key);
-    if (i.kind !== "pr") continue;
-    if (!i.bot && person(i.author)) add(own, i.author, i.key);
-    if (!i.draft) for (const r of i.reviewRequests ?? []) if (person(r) && r !== i.author) add(asked, r, i.key);
+  const noneOpen = new Set();
+  const noneDone = new Set();
+  const add = (m, who, key) => (m.get(who) ?? m.set(who, new Set()).get(who)).add(key);
+  if (by.kind === "assignee") {
+    for (const i of range) {
+      const who = (i.assignees ?? []).filter(person);
+      for (const a of who) add(own, a, i.key);
+      if (i.kind !== "pr") {
+        if (!who.length) noneOpen.add(i.key);
+        continue;
+      }
+      if (!i.bot && person(i.author)) add(own, i.author, i.key);
+      if (!i.draft) for (const r of i.reviewRequests ?? []) if (person(r) && r !== i.author) add(asked, r, i.key);
+    }
+    for (const i of done) {
+      const who = new Set((i.assignees ?? []).filter(person));
+      if (i.kind === "pr" && !i.bot && person(i.author)) who.add(i.author);
+      for (const w of who) add(did, w, i.key);
+      if (!who.size && i.kind !== "pr") noneDone.add(i.key);
+    }
+  } else {
+    /** An item's option: its own value; a pull request off the board takes the value of the issue it closes in `set`. */
+    const valueOf = (i, set) => {
+      let it = i;
+      if (i.kind === "pr" && i.inProject !== true) {
+        const to = (i.closes ?? []).find((k) => set.has(k) && snap.items[k]?.kind === "issue");
+        if (!to) return null;
+        it = snap.items[to];
+      }
+      const v = it.fields?.[by.field];
+      return v === undefined || v === null ? null : String(v);
+    };
+    const place = (list, m, none) => {
+      const set = new Set(list.map((i) => i.key));
+      for (const i of list) {
+        const v = valueOf(i, set);
+        if (v === null) none.add(i.key);
+        else add(m, v, i.key);
+      }
+    };
+    place(range, own, noneOpen);
+    place(done, did, noneDone);
   }
   const estimate = (i) => (field && typeof i.fields?.[field] === "number" ? i.fields[field] : null);
   const newer = (a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0);
   /** The rows of a set of items: a pull request closing an issue of the same set goes on that issue's row. */
-  const rowsOf = (keys) => {
+  const rowsOf = (keys, closed = false) => {
     const into = new Map();
     for (const k of keys) {
       const i = snap.items[k];
       const to = i.kind === "pr" ? (i.closes ?? []).find((c) => keys.has(c) && snap.items[c]?.kind === "issue") : null;
       if (to) into.set(k, to);
     }
-    return [...keys]
-      .filter((k) => !into.has(k))
-      .map((k) => snap.items[k])
+    const prsOf = (key) => [...into].filter(([, to]) => to === key).map(([pr]) => pr);
+    const list = [...keys].filter((k) => !into.has(k)).map((k) => snap.items[k]);
+    if (closed) return list.sort((a, b) => cmpDesc(doneAt(a), doneAt(b)) || newer(a, b)).map((i) => ({ key: i.key, kind: i.kind, at: doneAt(i), estimate: estimate(i), prs: prsOf(i.key) }));
+    return list
       .sort((a, b) => rank(stageOf(snap, a)) - rank(stageOf(snap, b)) || newer(a, b))
-      .map((i) => ({ key: i.key, kind: i.kind, stage: stageOf(snap, i), estimate: estimate(i), quiet: quiet(i, at), prs: [...into].filter(([, to]) => to === i.key).map(([pr]) => pr) }));
+      .map((i) => ({ key: i.key, kind: i.kind, stage: stageOf(snap, i), estimate: estimate(i), quiet: quiet(i, at), prs: prsOf(i.key) }));
   };
-  const tally = (login, rows, reviews = []) => {
+  const sumOf = (rows) => (field ? round(rows.reduce((n, r) => n + (r.estimate ?? 0), 0)) : null);
+  // What a comment on a block points at: its rows' items, each pull request after the issue whose row it is on.
+  const itemsOf = (rows) => rows.flatMap((r) => [r.key, ...r.prs]);
+  const tally = (who, openKeys = new Set(), doneKeys = new Set(), reviews = []) => {
+    const rows = rowsOf(openKeys);
+    const closedRows = rowsOf(doneKeys, true);
     const stages = new Map();
-    let sum = 0;
     for (const r of rows) {
       const s = stages.get(r.stage) ?? stages.set(r.stage, { stage: r.stage, count: 0, sum: 0 }).get(r.stage);
       s.count += 1;
       s.sum = round(s.sum + (r.estimate ?? 0));
-      sum += r.estimate ?? 0;
     }
     return {
-      login,
-      you: login !== null && login === snap.viewer,
+      who,
+      ...(by.kind === "assignee" ? { login: who } : {}),
+      you: by.kind === "assignee" && who !== null && who === snap.viewer,
       open: rows.length,
-      sum: field ? round(sum) : null,
+      sum: sumOf(rows),
       noEstimate: field ? rows.filter((r) => r.kind !== "pr" && r.estimate === null).length : null,
       stages: [...stages.values()].sort((a, b) => rank(a.stage) - rank(b.stage)).map((s) => (field ? s : { stage: s.stage, count: s.count })),
       reviews,
       quiet: rows.filter((r) => r.quiet).length,
       rows,
-      // What a comment on this person points at: their items, each pull request after the issue whose row it is on.
-      items: rows.flatMap((r) => [r.key, ...r.prs]),
+      items: itemsOf(rows),
+      closed: { count: closedRows.length, sum: sumOf(closedRows), rows: closedRows, items: itemsOf(closedRows) },
     };
   };
-  const reviewsOf = (login) =>
-    [...(asked.get(login) ?? [])]
-      .map((k) => snap.items[k])
-      .map((pr) => ({ key: pr.key, author: pr.author, since: lastReview(pr) ?? pr.createdAt }))
-      .sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : 0))
-      .map((r) => ({ ...r, long: older(r.since, REVIEW_WAIT_DAYS, at) }));
-  const list = [...new Set([...own.keys(), ...asked.keys()])]
-    .map((login) => tally(login, rowsOf(own.get(login) ?? new Set()), reviewsOf(login)))
-    .sort((a, b) => Number(b.you) - Number(a.you) || b.open - a.open || (b.sum ?? 0) - (a.sum ?? 0) || (a.login.toLowerCase() < b.login.toLowerCase() ? -1 : 1));
-  const none = tally(null, rowsOf(new Set(range.filter((i) => i.kind !== "pr" && !(i.assignees ?? []).some(person)).map((i) => i.key))));
+  let list;
+  if (by.kind === "assignee") {
+    const reviewsOf = (login) =>
+      [...(asked.get(login) ?? [])]
+        .map((k) => snap.items[k])
+        .map((pr) => ({ key: pr.key, author: pr.author, since: lastReview(pr) ?? pr.createdAt }))
+        .sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : 0))
+        .map((r) => ({ ...r, long: older(r.since, REVIEW_WAIT_DAYS, at) }));
+    list = [...new Set([...own.keys(), ...asked.keys(), ...did.keys()])]
+      .map((login) => tally(login, own.get(login), did.get(login), reviewsOf(login)))
+      .sort((a, b) => Number(b.you) - Number(a.you) || b.open - a.open || (b.sum ?? 0) - (a.sum ?? 0) || (a.who.toLowerCase() < b.who.toLowerCase() ? -1 : 1));
+  } else {
+    const options = (snap.project.fields ?? []).find((x) => x.name === by.field)?.options ?? [];
+    const names = options.map((o) => o.name);
+    // A value that is no option now (renamed since it was read): after the options.
+    const others = [...new Set([...own.keys(), ...did.keys()])].filter((v) => !names.includes(v)).sort();
+    list = [...names, ...others].filter((v) => own.has(v) || did.has(v)).map((v) => ({ ...tally(v, own.get(v), did.get(v)), color: options.find((o) => o.name === v)?.color ?? null }));
+  }
+  const none = tally(null, noneOpen, noneDone);
   const all = new Map();
-  for (const p of [...list, none]) for (const r of p.rows) all.set(r.key, r);
+  const allDone = new Map();
+  for (const p of [...list, none]) {
+    for (const r of p.rows) all.set(r.key, r);
+    for (const r of p.closed.rows) allDone.set(r.key, r);
+  }
   const present = new Set([...all.values()].map((r) => r.stage));
   return {
+    by,
+    // What it can split by: the assignee, and a Project's single-select fields but its Status.
+    bys: [{ kind: "assignee" }, ...byFields(snap).map((name) => ({ kind: "field", field: name }))],
     field,
     fields: sumFields(snap).fields,
     status,
     // Every stage there is, in order (a stage keeps its place, and so its color, whatever the filter leaves), and those present.
     order,
     stages: [...present].sort((a, b) => rank(a) - rank(b)),
-    total: { people: list.length, open: all.size, sum: field ? round([...all.values()].reduce((n, r) => n + (r.estimate ?? 0), 0)) : null },
+    closedDays: CLOSED_DAYS,
+    total: { people: list.length, open: all.size, sum: field ? round([...all.values()].reduce((n, r) => n + (r.estimate ?? 0), 0)) : null, closed: { count: allDone.size, sum: sumOf([...allDone.values()]) } },
     people: list,
     none,
   };
@@ -396,9 +515,11 @@ export function people(snap, f = {}, at = Date.now()) {
  * A group a comment points at, as the items in it now: Now's
  * ({view: "now", who, id}), a List group ({view: "list", by, value, show,
  * filter}), one of Review's findings ({view: "review", rule, repo?,
- * milestone?, items?}: a looks-duplicate pair by its items), or a person's
- * in People ({view: "people", who: a login, "@me", or null for no one,
- * filter}: their items, not the reviews asked of them).
+ * milestone?, items?}: a looks-duplicate pair by its items), or a block in
+ * People ({view: "people", by?, who, filter}: by assignee (no `by`) a login,
+ * "@me", or null for no one; by a field (`by` its name) an option, or null
+ * for not set): its open items, not the reviews asked of them nor what was
+ * done lately. A field that is gone: no items.
  */
 export function expandGroup(snap, g, at = Date.now()) {
   if (!g || typeof g !== "object") return [];
@@ -416,11 +537,17 @@ export function expandGroup(snap, g, at = Date.now()) {
     return [...new Set(review(snap, at).filter(same).flatMap((f) => f.items))];
   }
   if (g.view === "people") {
-    const { sum: _, ...f } = g.filter && typeof g.filter === "object" ? g.filter : {};
-    const got = people(snap, { ...f, sum: "none" }, at);
+    const { sum: _, by: _by, ...f } = g.filter && typeof g.filter === "object" ? g.filter : {};
+    let got;
+    try {
+      got = people(snap, { ...f, sum: "none", by: typeof g.by === "string" ? g.by : undefined }, at);
+    } catch (e) {
+      if (e instanceof Fail) return [];
+      throw e;
+    }
     if (g.who === null || g.who === undefined) return got.none.items;
-    const who = g.who === "@me" ? snap.viewer : String(g.who);
-    return got.people.find((x) => x.login === who)?.items ?? [];
+    const who = got.by.kind === "assignee" && g.who === "@me" ? snap.viewer : String(g.who);
+    return got.people.find((x) => x.who === who)?.items ?? [];
   }
   return [];
 }

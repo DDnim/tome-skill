@@ -234,6 +234,12 @@ const zh = {
   "In work": "在做",
   "Not started": "没开始",
   "Nobody has anything open here.": "这里没有谁手上有开着的条目。",
+  "By": "按",
+  "Not set": "没填",
+  "Closed in {n} days": "{n} 天内关掉",
+  "Closed in the last {n} days": "最近 {n} 天关掉的",
+  "{n} closed in {d} days": "{d} 天内关掉 {n} 条",
+  "Nobody is assigned here. By a field:": "这里没有人被指派。按字段分：",
 };
 
 const ja = {
@@ -469,6 +475,12 @@ const ja = {
   "In work": "作業中",
   "Not started": "未着手",
   "Nobody has anything open here.": "ここには、だれの手元にも開いているものがありません。",
+  "By": "区分",
+  "Not set": "未設定",
+  "Closed in {n} days": "{n} 日以内にクローズ",
+  "Closed in the last {n} days": "直近 {n} 日にクローズ",
+  "{n} closed in {d} days": "{d} 日以内にクローズ {n} 件",
+  "Nobody is assigned here. By a field:": "ここにはだれも割り当てられていません。フィールドで分ける：",
 };
 
 export const tables = { zh, ja };

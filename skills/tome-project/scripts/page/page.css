@@ -311,6 +311,23 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .tr .age.quiet { color: var(--warn); }
 .ppl .sub { height: 24px; display: flex; align-items: center; padding: 0 14px 0 50px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--queue-text); background: var(--queue-wash); border-bottom: 1px solid var(--line); }
 .ppl .more { display: block; width: 100%; height: 28px; padding: 0 14px 0 50px; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--sel); font-size: 12px; }
+/* People's head on two lines: By, Sum and the stages, then the totals; what was done lately is said quieter */
+.lhead.tall { height: auto; min-height: 44px; flex-wrap: wrap; row-gap: 4px; padding-top: 8px; padding-bottom: 7px; }
+.lhead.tall .tot2 { flex-basis: 100%; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ph .st .done, .ph .st .done b { color: var(--dim); }
+.ppl .sub.done { justify-content: space-between; gap: 8px; text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 12px; color: var(--dim); background: transparent; }
+.ppl .sub.done .show { border: 0; background: none; padding: 0; color: var(--sel); font-size: 12px; white-space: nowrap; }
+.tr.p.shut .t { color: var(--dim); }
+.ppl .nobody { padding: 9px 14px; font-size: 12.5px; color: var(--dim); background: var(--soft); border-bottom: 1px solid var(--line); }
+.ppl .nobody button { border: 0; background: none; padding: 0; color: var(--sel); font-weight: 600; }
+/* an option of a Project's single-select field, in its color */
+.ph > .av.opt { border-radius: 7px; }
+.av.o-gray { background: #d9d7d1; } .av.o-blue { background: #b9d2f3; } .av.o-green { background: #bfe3cc; } .av.o-yellow { background: #f0e1a6; }
+.av.o-orange { background: #f3cfa9; } .av.o-red { background: #f2c0bb; } .av.o-pink { background: #f1c3dd; } .av.o-purple { background: #d8c9f1; }
+@media (prefers-color-scheme: dark) {
+  .av.o-gray { background: #55534e; } .av.o-blue { background: #2e4a72; } .av.o-green { background: #2c5a40; } .av.o-yellow { background: #6a5a22; }
+  .av.o-orange { background: #6e4824; } .av.o-red { background: #6e3430; } .av.o-pink { background: #6a3354; } .av.o-purple { background: #4c3c72; }
+}
 
 /* Changes: what was sent */
 .logln { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; padding: 6px 16px; font-size: 12.5px; border-bottom: 1px solid var(--wash); }

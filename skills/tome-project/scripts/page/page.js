@@ -2,8 +2,9 @@
 // views (Now, List, People) and filters (milestones, labels, repos; a
 // Project's iterations and single-select fields). Middle: Now (what waits for
 // the person, grouped by why) with the chosen item beside it, List (a line an
-// item, checkable, grouped), or People (a block a person: what is theirs by
-// stage, summed, as the server works it out). Right: Comments, Review (the project's
+// item, checkable, grouped), or People (a block a person, or an option of a
+// Project's single-select field: what is theirs by stage, summed, and what was
+// done lately, as the server works it out). Right: Comments, Review (the project's
 // troubles; one lights its items up) and Changes (what was sent, with Undo).
 // The person points at an item, the checked ones, a group, a finding or a
 // part of an item (a check, a review thread, a file) and comments; an agent
@@ -227,10 +228,28 @@ async function showProject(id) {
     order: [],
     unfolded: new Set(), // the items whose long description is shown whole
     sum: null, // People: the number field summed ("none": count only; null: the project's own choice)
-    people: null, // People as the server gave it for a filter and sum: {sig, data, error}
-    peopleShow: new Map(), // People: how many rows a block shows (a login, "" for no one)
+    by: null, // People: the single-select field it is split by (null: the assignee)
+    people: null, // People as the server gave it for a filter, split and sum: {sig, data, error}
+    peopleShow: new Map(), // People: how many rows a block shows (by the block's key)
+    peopleDone: new Set(), // People: the blocks whose rows done lately are shown
     sideOpen: false, // narrower than 1100px: the side panel is shown over the page
     railOpen: false, // narrower than 900px: the rail too
+  };
+  // People's split and sum are remembered for this project in this browser (none when it keeps nothing).
+  const KEPT = `tome-project:people:${id}`;
+  try {
+    const kept = JSON.parse(localStorage.getItem(KEPT) ?? "null");
+    if (typeof kept?.by === "string") state.by = kept.by;
+    if (typeof kept?.sum === "string") state.sum = kept.sum;
+  } catch {
+    // Nothing kept, or the browser keeps nothing here.
+  }
+  const keepPeople = () => {
+    try {
+      localStorage.setItem(KEPT, JSON.stringify({ by: state.by, sum: state.sum }));
+    } catch {
+      // The browser keeps nothing here: the choice lasts until the page is left.
+    }
   };
   const byKey = () => new Map(p.items.map((i) => [i.key, i]));
   let items = byKey();
@@ -631,7 +650,7 @@ async function showProject(id) {
     return from < 6 ? `s${from + 1}` : `s${2 + ((from - 1) % 5)}`;
   };
   const num = (n) => String(Math.round(n * 100) / 100);
-  const peopleSig = () => JSON.stringify([p.rev, serverFilter(), state.sum]);
+  const peopleSig = () => JSON.stringify([p.rev, serverFilter(), state.sum, state.by]);
   let peopleTimer = null;
   function askPeople() {
     const sig = peopleSig();
@@ -642,20 +661,28 @@ async function showProject(id) {
     // While the filter is being typed, asked once it stops.
     peopleTimer = setTimeout(async () => {
       try {
-        const data = await api.people(id, { ...serverFilter(), sum: state.sum });
+        const data = await api.people(id, { ...serverFilter(), sum: state.sum, by: state.by });
         if (state.people?.sig !== sig) return;
         state.people = { sig, data, error: null };
       } catch (e) {
         if (state.people?.sig !== sig) return;
-        // The field it summed is gone from the Project: back to the project's own choice.
-        if (state.sum !== null && e.code === "Invalid") {
+        // The field it split by or summed is gone from the Project: back to the project's own choice.
+        if ((state.sum !== null || state.by !== null) && e.code === "Invalid") {
           state.sum = null;
+          state.by = null;
           state.people = null;
+          keepPeople();
         } else state.people = { sig, data: null, error: e.message };
       }
       if (state.view === "people") renderMain();
     }, had ? 150 : 0);
   }
+  /** A block's key in People: what it is split by and who (a login or an option; null: no one, not set). */
+  const blockKey = (d, x) => JSON.stringify([d.by.field ?? null, x.who ?? null]);
+  const groupKey = (g) => JSON.stringify([g.by ?? null, g.who ?? null]);
+  /** The words for a block: a login, an option, no one or not set. */
+  const blockName = (d, x) => (x.who !== null ? x.who : d.by.kind === "field" ? t("Not set") : t("No one"));
+  const OPTION_COLORS = ["GRAY", "BLUE", "GREEN", "YELLOW", "ORANGE", "RED", "PINK", "PURPLE"];
   function renderPeople() {
     if (whole()) {
       main.className = "main";
@@ -670,23 +697,31 @@ async function showProject(id) {
       main.innerHTML = `<div class="lhead"><b class="h">${esc(t("People"))}</b>${filterChips()}</div>` + banner() + `<div class="empty">${esc(state.people?.error ? t("GitHub could not be read: {why}", { why: state.people.error }) : t("Reading GitHub…"))}</div>`;
       return;
     }
+    const byField = d.by.kind === "field";
     const pins = pinsOf();
-    const personPins = new Map();
-    for (const x of openThreads()) if (x.anchor?.group?.view === "people") personPins.set(x.anchor.group.who ?? null, x.n);
+    const blockPins = new Map();
+    for (const x of openThreads()) if (x.anchor?.group?.view === "people") blockPins.set(groupKey(x.anchor.group), x.n);
     const it = p.kind === "project" ? (p.project?.fields ?? []).find((f) => f.type === "iteration")?.name ?? null : null;
     const cols = [d.field ? "112px 34px" : "112px", it ? "84px" : "", "150px"].filter(Boolean).join(" ");
-    // A bar is full for the person with the largest sum (with no field summed: the most open).
+    // A bar is full for the block with the largest sum (with no field summed: the most open).
     const scale = Math.max(1e-9, ...d.people.map((x) => (d.field ? x.sum : x.open)));
     const order = [];
     const cells = (i) => `<button class="cb${state.checked.has(i.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? "—" : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${pins.has(i.key) ? `<span class="pin">${pins.get(i.key)}</span>` : ""}</span>`;
-    const trClass = (k) => `tr p${k === state.sel ? " sel" : ""}${state.checked.has(k) ? " checked" : ""}${state.lit.has(k) ? " lit" : ""}`;
+    const trClass = (k, more = "") => `tr p${more}${k === state.sel ? " sel" : ""}${state.checked.has(k) ? " checked" : ""}${state.lit.has(k) ? " lit" : ""}`;
+    const estCell = (r, i) => (!d.field ? "" : r.estimate === null ? `<span class="est${i.kind !== "pr" ? " none" : " dim"}">–</span>` : `<span class="est">${esc(num(r.estimate))}</span>`);
     const rowOf = (r) => {
       const i = items.get(r.key);
       if (!i) return "";
       order.push(r.key);
-      const est = !d.field ? "" : r.estimate === null ? `<span class="est${i.kind !== "pr" ? " none" : " dim"}">–</span>` : `<span class="est">${esc(num(r.estimate))}</span>`;
       const prc = prCell(i) || (r.quiet ? `<span class="st warn">${esc(t("quiet"))}</span>` : "");
-      return `<div class="${trClass(r.key)}" data-key="${esc(r.key)}">${cells(i)}<span class="stg"><i class="${stageClass(r.stage, d)}"></i><span class="w">${esc(stageWord(r.stage, d))}</span></span>${est}${it ? `<span class="it">${esc(i.fields?.[it] ?? "")}</span>` : ""}<span class="prc">${prc}</span><span class="age${r.quiet ? " quiet" : ""}"${r.quiet ? ` title="${esc(t("quiet for 14 days"))}"` : ""}>${esc(ago(i.updatedAt))}</span></div>`;
+      return `<div class="${trClass(r.key)}" data-key="${esc(r.key)}">${cells(i)}<span class="stg"><i class="${stageClass(r.stage, d)}"></i><span class="w">${esc(stageWord(r.stage, d))}</span></span>${estCell(r, i)}${it ? `<span class="it">${esc(i.fields?.[it] ?? "")}</span>` : ""}<span class="prc">${prc}</span><span class="age${r.quiet ? " quiet" : ""}"${r.quiet ? ` title="${esc(t("quiet for 14 days"))}"` : ""}>${esc(ago(i.updatedAt))}</span></div>`;
+    };
+    // A row done lately: when it was closed or merged instead of its stage, and how long ago.
+    const doneOf = (r) => {
+      const i = items.get(r.key);
+      if (!i) return "";
+      order.push(r.key);
+      return `<div class="${trClass(r.key, " shut")}" data-key="${esc(r.key)}">${cells(i)}<span class="stg dim"><span class="w">${esc(STATE_WORD[i.state]?.() ?? i.state)}</span></span>${estCell(r, i)}${it ? `<span class="it">${esc(i.fields?.[it] ?? "")}</span>` : ""}<span class="prc">${prCell(i)}</span><span class="age">${esc(ago(r.at))}</span></div>`;
     };
     const askedOf = (r) => {
       const i = items.get(r.key);
@@ -694,39 +729,54 @@ async function showProject(id) {
       order.push(r.key);
       return `<div class="${trClass(r.key)}" data-key="${esc(r.key)}">${cells(i)}<span class="stg dim"><span class="w">${esc(t("by {who}", { who: r.author }))}</span></span>${d.field ? `<span class="est"></span>` : ""}${it ? `<span class="it"></span>` : ""}<span class="prc${r.long ? " st warn" : ""}">${esc(t("waiting {ago}", { ago: ago(r.since) }))}</span><span class="age">${esc(ago(i.updatedAt))}</span></div>`;
     };
+    const doneWords = (c) => `${c.count}${d.field ? ` · ${c.sum ? num(c.sum) : "–"}` : ""}`;
     const block = (x) => {
-      const key = x.login ?? "";
-      const none = x.login === null;
+      const key = blockKey(d, x);
+      const none = x.who === null;
       const limit = state.peopleShow.get(key) ?? (none ? 0 : 12);
-      const sel = state.group?.group.view === "people" && (state.group.group.who ?? null) === x.login;
+      const sel = state.group?.group.view === "people" && groupKey(state.group.group) === JSON.stringify([d.by.field ?? null, x.who]);
       const flags = [...(d.field && x.noEstimate ? [t("{n} without an estimate", { n: x.noEstimate })] : []), ...(x.quiet ? [t("{n} quiet", { n: x.quiet })] : [])];
       const stages = x.stages.map((s) => `<span><i class="${stageClass(s.stage, d)}"></i><b>${esc(stageWord(s.stage, d))}</b> ${s.count}${d.field ? ` · ${s.sum ? esc(num(s.sum)) : "–"}` : ""}</span>`).join("");
       const asked = x.reviews.length ? `<span class="ask"><b>${esc(t("Review asked of them"))}</b> ${x.reviews.length}</span>` : "";
+      const done = x.closed.count ? `<span class="done"><b>${esc(t("Closed in {n} days", { n: d.closedDays }))}</b> ${esc(doneWords(x.closed))}</span>` : "";
       const bar = none
         ? x.open
-          ? `<button class="unfold" data-more="" data-to="${limit ? 0 : 12}">${esc(limit ? t("Show less") : t("Show {n}", { n: x.open }))}</button>`
+          ? `<button class="unfold" data-more="${esc(key)}" data-to="${limit ? 0 : 12}">${esc(limit ? t("Show less") : t("Show {n}", { n: x.open }))}</button>`
           : ""
         : `<div class="lb">${x.stages.map((s) => ((d.field ? s.sum : s.count) > 0 ? `<i class="${stageClass(s.stage, d)}" style="width:${(((d.field ? s.sum : s.count) / scale) * 100).toFixed(2)}%"></i>` : "")).join("")}</div>`;
-      const pin = personPins.has(x.login) ? `<span class="pin">${personPins.get(x.login)}</span>` : "";
+      const pin = blockPins.has(key) ? `<span class="pin">${blockPins.get(key)}</span>` : "";
+      const color = OPTION_COLORS.includes(x.color) ? x.color.toLowerCase() : "gray";
+      const face = none ? `<span class="av">–</span>` : byField ? `<span class="av opt o-${color}"></span>` : avatar(x.who);
       let html =
-        `<section class="pp" aria-label="${esc(none ? t("No one") : x.login)}"><div class="ph${sel ? " sel" : ""}${pin ? " pinned" : ""}${none ? " none" : ""}" data-person="${esc(key)}">` +
-        `${none ? `<span class="av">–</span>` : avatar(x.login)}<div class="who"><b>${esc(none ? t("No one") : x.login)}</b>${x.you ? `<span class="you">${esc(t("you"))}</span>` : ""}<span class="tot">${esc(t("{n} open", { n: x.open }))}${d.field ? ` · ${esc(num(x.sum))} ${esc(d.field)}` : ""}</span>${flags.map((f) => `<span class="flag">${esc(f)}</span>`).join("")}${pin}</div>` +
-        `<div class="load">${bar}</div><div class="st">${stages}${asked}${sel ? `<span class="hint-c">${esc(t("C · comment on this group"))}</span>` : ""}</div></div>`;
+        `<section class="pp" aria-label="${esc(blockName(d, x))}"><div class="ph${sel ? " sel" : ""}${pin ? " pinned" : ""}${none ? " none" : ""}" data-who="${esc(JSON.stringify(x.who))}">` +
+        `${face}<div class="who"><b>${esc(blockName(d, x))}</b>${x.you ? `<span class="you">${esc(t("you"))}</span>` : ""}<span class="tot">${esc(t("{n} open", { n: x.open }))}${d.field ? ` · ${esc(num(x.sum))} ${esc(d.field)}` : ""}</span>${flags.map((f) => `<span class="flag">${esc(f)}</span>`).join("")}${pin}</div>` +
+        `<div class="load">${bar}</div><div class="st">${stages}${asked}${done}${sel ? `<span class="hint-c">${esc(t("C · comment on this group"))}</span>` : ""}</div></div>`;
       html += x.rows.slice(0, limit).map(rowOf).join("");
       if (limit > 0 && x.rows.length > 12) html += `<button class="more" data-more="${esc(key)}" data-to="${limit < x.rows.length ? "all" : 12}">${esc(limit < x.rows.length ? t("Show {n} more", { n: x.rows.length - limit }) : t("Show less"))}</button>`;
       if (x.reviews.length) html += `<div class="sub">${esc(t("Review asked of them"))}</div>` + x.reviews.map(askedOf).join("");
+      // Done lately: a line with the numbers (folded with the block when it is no one's), its rows when unfolded.
+      if (x.closed.count && (!none || limit > 0)) {
+        const shown = state.peopleDone.has(key);
+        html += `<div class="sub done"><span>${esc(t("Closed in the last {n} days", { n: d.closedDays }))} · ${esc(doneWords(x.closed))}</span><button class="show" data-done="${esc(key)}">${esc(shown ? t("Show less") : t("Show {n}", { n: x.closed.count }))}</button></div>`;
+        if (shown) html += x.closed.rows.map(doneOf).join("");
+      }
       return html + `</section>`;
     };
-    const blocks = [...d.people, ...(d.none.open ? [d.none] : [])].map(block).join("");
+    const fields = d.bys.filter((b) => b.kind === "field").map((b) => b.field);
+    // A board where no one is assigned: say so, and offer its single-select fields to split by.
+    const nobody = !byField && d.total.people === 0 && fields.length ? `<div class="nobody">${esc(t("Nobody is assigned here. By a field:"))} ${fields.map((f) => `<button data-by="${esc(f)}">${esc(f)}</button>`).join(" · ")}</div>` : "";
+    const blocks = [...d.people, ...(d.none.open || d.none.closed.count ? [d.none] : [])].map(block).join("");
     state.order = [...new Set(order)];
     if (state.sel && !state.order.includes(state.sel)) state.sel = null;
+    const by = fields.length ? `<label class="pick"><small>${esc(t("By"))}</small><select class="by">${[["", t("Assignee")], ...fields.map((f) => [f, f])].map(([v, l]) => `<option value="${esc(v)}"${(d.by.field ?? "") === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` : "";
     const sum = d.fields.length ? `<label class="pick"><small>${esc(t("Sum"))}</small><select class="sum">${[...d.fields.map((f) => [f, f]), ["none", t("Count only")]].map(([v, l]) => `<option value="${esc(v)}"${(d.field ?? "none") === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` : "";
     const legend = d.stages.map((s) => `<span class="lg"><i class="${stageClass(s, d)}"></i>${esc(stageWord(s, d))}</span>`).join("");
-    const totals = [d.total.people === 1 ? t("1 person") : t("{n} people", { n: d.total.people }), t("{n} open", { n: d.total.open }), ...(d.field ? [`${num(d.total.sum)} ${d.field}`] : [])].join(" · ");
+    const closed = t("{n} closed in {d} days", { n: d.total.closed.count, d: d.closedDays }) + (d.field && d.total.closed.count ? ` (${num(d.total.closed.sum)} ${d.field})` : "");
+    const totals = [...(byField ? [] : [d.total.people === 1 ? t("1 person") : t("{n} people", { n: d.total.people })]), t("{n} open", { n: d.total.open }), ...(d.field ? [`${num(d.total.sum)} ${d.field}`] : []), closed].join(" · ");
     main.innerHTML =
-      `<div class="lhead"><b class="h">${esc(t("People"))}</b>${sum}${filterChips()}<span class="sp"></span>${legend}<span class="dim tot">${esc(totals)}</span></div>` +
+      `<div class="lhead tall"><b class="h">${esc(t("People"))}</b>${by}${sum}${filterChips()}<span class="sp"></span>${legend}<span class="tot2">${esc(totals)}</span></div>` +
       banner() +
-      `<div class="ppl" style="--pcols:${cols};--pnarrow:${d.field ? "10px 28px" : "10px"};--no:${many() ? "minmax(64px, 13ch)" : "46px"}">${blocks || `<div class="empty">${esc(p.syncedAt ? t("Nobody has anything open here.") : t("Reading GitHub…"))}</div>`}</div>` +
+      `<div class="ppl" style="--pcols:${cols};--pnarrow:${d.field ? "10px 28px" : "10px"};--no:${many() ? "minmax(64px, 13ch)" : "46px"}">${nobody}${blocks || `<div class="empty">${esc(p.syncedAt ? t("Nobody has anything open here.") : t("Reading GitHub…"))}</div>`}</div>` +
       selbar();
   }
   /** The bar under List and People while items are checked: comment on them, or clear. */
@@ -785,15 +835,31 @@ async function showProject(id) {
       state.peopleShow.set(more.dataset.more, more.dataset.to === "all" ? Infinity : Number(more.dataset.to));
       return void renderMain();
     }
-    const ph = e.target.closest(".ph[data-person]");
+    const done = e.target.closest("[data-done]");
+    if (done) {
+      if (state.peopleDone.has(done.dataset.done)) state.peopleDone.delete(done.dataset.done);
+      else state.peopleDone.add(done.dataset.done);
+      return void renderMain();
+    }
+    const byf = e.target.closest("[data-by]");
+    if (byf) {
+      state.by = byf.dataset.by || null;
+      state.group = null;
+      keepPeople();
+      return void renderMain();
+    }
+    const ph = e.target.closest(".ph[data-who]");
     if (ph) {
-      // A person's block: their items, as the server counts them, become the comment's when it is sent.
-      const who = ph.dataset.person || null;
+      // A block: its open items, as the server counts them, become the comment's when it is sent.
+      const who = JSON.parse(ph.dataset.who);
       const d = state.people?.data;
-      const x = who === null ? d?.none : d?.people.find((y) => y.login === who);
-      const same = state.group?.group.view === "people" && (state.group.group.who ?? null) === who;
+      if (!d) return;
+      const x = who === null ? d.none : d.people.find((y) => y.who === who);
+      const by = d.by.field ?? null;
+      const same = state.group?.group.view === "people" && groupKey(state.group.group) === JSON.stringify([by, who]);
       state.touched = true;
-      state.group = same || !x ? null : { group: { view: "people", who, filter: serverFilter() }, label: `${who ?? t("No one")} · ${t("{n} open", { n: x.open })}`, items: x.items };
+      const name = `${by ? `${by}: ` : ""}${blockName(d, { who })}`;
+      state.group = same || !x ? null : { group: { view: "people", ...(by ? { by } : {}), who, filter: serverFilter() }, label: `${name} · ${t("{n} open", { n: x.open })}`, items: x.items };
       return void renderMain();
     }
     const grp = e.target.closest(".grp[data-group]");
@@ -828,6 +894,8 @@ async function showProject(id) {
     if (e.target.matches(".groupby")) state.groupBy = e.target.value;
     if (e.target.matches(".show")) state.show = e.target.value;
     if (e.target.matches(".sum")) state.sum = e.target.value;
+    if (e.target.matches(".by")) state.by = e.target.value || null;
+    if (e.target.matches(".sum, .by")) keepPeople();
     state.group = null;
     renderMain();
   });

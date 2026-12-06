@@ -6,7 +6,8 @@
 // Nothing here reaches the network.
 //
 // The world: {viewer, scopes, loggedOut, rate: {remaining, limit, resetAt},
-// cwdRepo, users: [login], jobLogs: {jobId: text},
+// cwdRepo, users: [login], jobLogs: {jobId: text}, pageSize (how many closed
+// issues or merged pull requests a page holds; default: all),
 // repos: {"owner/name": {labels, milestones, issueTypes, defaultBranch,
 //   mainChecks, release, issues: [...], pulls: [...]}},
 // projects: {"org:owner:7": {id, number, title, closed, repos, fields, items,
@@ -270,6 +271,13 @@ function rate() {
   world.rate = r;
   return { cost: 1, remaining: r.remaining, limit: r.limit, resetAt: r.resetAt };
 }
+/** A connection's page: `world.pageSize` nodes from the cursor (an offset) on. */
+function page(list, after, node) {
+  const size = world.pageSize ?? Infinity;
+  const from = after ? Number(after) : 0;
+  const to = Math.min(list.length, from + size);
+  return { pageInfo: { hasNextPage: to < list.length, endCursor: to < list.length ? String(to) : null }, nodes: list.slice(from, to).map(node) };
+}
 const notFound = (message, data = {}) => out({ data, errors: [{ type: "NOT_FOUND", path: ["repository"], message }] }, { code: 1, err: `gh: ${message}` });
 
 function query(op, v, text) {
@@ -283,8 +291,10 @@ function query(op, v, text) {
       repository.latestRelease = r.release ?? null;
       repository.milestones = { nodes: (r.milestones ?? []).filter((m) => (m.state ?? "OPEN") === "OPEN").map((m) => { const all = [...r.issues, ...r.pulls].filter((i) => i.milestone === m.title); const closed = all.filter((i) => i.state && i.state !== "OPEN").length; return { number: m.number, title: m.title, dueOn: m.dueOn ?? null, url: `https://github.com/${repo}/milestone/${m.number}`, progressPercentage: all.length ? (closed / all.length) * 100 : 0, open: { totalCount: all.length - closed }, closed: { totalCount: closed } }; }) };
       repository.labels = { nodes: (r.labels ?? []).map((l) => ({ name: l.name, color: l.color })) };
-      repository.merged = { nodes: r.pulls.filter((p) => p.state === "MERGED").map((p) => ({ number: p.number, mergedAt: p.mergedAt, closingIssuesReferences: { nodes: (p.closes ?? []).map((n) => ({ number: n, repository: { nameWithOwner: repo } })) } })) };
     }
+    const newest = (a, b) => (a.updatedAt < b.updatedAt ? 1 : -1);
+    if (v.withMerged) repository.merged = page(r.pulls.filter((p) => p.state === "MERGED").sort(newest), v.mergedAfter, (p) => prNode(repo, p));
+    if (v.withClosed) repository.closed = page(r.issues.filter((i) => i.state === "CLOSED" && (!v.closedSince || i.updatedAt >= v.closedSince)).sort(newest), v.closedAfter, (i) => issueNode(repo, i));
     if (v.withIssues) {
       const states = v.states ?? null;
       const list = r.issues.filter((i) => (!states || states.includes(i.state ?? "OPEN")) && (!v.since || i.updatedAt >= v.since)).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
@@ -301,11 +311,14 @@ function query(op, v, text) {
     // As GitHub does: items lists only those not archived; the query asks for the archived ones apart.
     const proj = { id: p.id, number: p.number, title: p.title, url: projectUrl(p), closed: p.closed === true, items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: p.items.filter((it) => !it.archived).map((it) => itemNode(p, it)) } };
     if (v.withMeta) {
+      // As the query asks: an archived item's state every time; who has it and its values only withArchived.
       proj.archived = {
         nodes: p.items.filter((it) => it.archived).map((it) => {
-          if (it.draft) return { id: it.id, type: "DRAFT_ISSUE", content: { __typename: "DraftIssue", id: it.draft.id, title: it.draft.title } };
+          const values = v.withArchived ? { fieldValues: valuesOf(p, it) } : {};
+          if (it.draft) return { id: it.id, type: "DRAFT_ISSUE", ...values, content: { __typename: "DraftIssue", id: it.draft.id, title: it.draft.title } };
           const n = itemNode(p, it).content;
-          return { id: it.id, type: n.__typename === "PullRequest" ? "PULL_REQUEST" : "ISSUE", content: { __typename: n.__typename, number: n.number, title: n.title, state: n.state, repository: n.repository } };
+          const brief = { __typename: n.__typename, number: n.number, title: n.title, state: n.state, closedAt: n.closedAt, updatedAt: n.updatedAt, repository: n.repository, ...(n.__typename === "PullRequest" ? { mergedAt: n.mergedAt } : { stateReason: n.stateReason }) };
+          return { id: it.id, type: n.__typename === "PullRequest" ? "PULL_REQUEST" : "ISSUE", ...values, content: v.withArchived ? n : brief };
         }),
       };
       proj.repositories = { nodes: (p.repos ?? []).map((nameWithOwner) => ({ nameWithOwner })) };

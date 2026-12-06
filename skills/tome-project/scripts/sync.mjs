@@ -1,15 +1,18 @@
 // Reading GitHub into the snapshot. A repo is one GraphQL query: its open
-// pull requests, its issues (the open ones the first time; after that only
-// those changed since the last sync, `filterBy.since`), its milestones,
-// labels, the default branch's checks, the last release and the pull
-// requests merged lately. A GitHub Project is its fields and its items with
-// their field values (the issues and pull requests in it carry the same
-// facts as a repo's), then the repos it links, for what is open there and
-// not in it. Every answer says how much of the hour's rate is left; below
-// MIN_RATE nothing is read until it resets.
+// pull requests, its issues (the open ones the first time, with those closed
+// in the last CLOSED_DAYS; after that only those changed since the last
+// sync, `filterBy.since`), its milestones, labels, the default branch's
+// checks, the last release and the pull requests merged lately (who opened
+// them, their assignees, labels, milestone: what People counts as done). A
+// GitHub Project is its fields and its items with their field values (the
+// issues and pull requests in it carry the same facts as a repo's; the
+// archived ones too, the first time), then the repos it links, for what is
+// open there and not in it. Every answer says how much of the hour's rate is
+// left; below MIN_RATE nothing is read until it resets.
 
 import { graphql, GhError } from "./gh.mjs";
 import { keyOf, loadSnapshot, lock, now, saveSnapshot } from "./store.mjs";
+import { CLOSED_DAYS } from "./views.mjs";
 
 export const MIN_RATE = 250;
 /** What the page's own reading may spend of the hour's rate (5000): it waits longer when a sync costs more. */
@@ -21,7 +24,8 @@ const ISSUE_PAGES = 10;
 const PR_PAGES = 4;
 const ITEM_PAGES = 20;
 const OVERLAP_MS = 5 * 60 * 1000;
-const KEEP_CLOSED_MS = 30 * 24 * 3600 * 1000;
+const DAY_MS = 24 * 3600 * 1000;
+const KEEP_CLOSED_MS = 30 * DAY_MS;
 const LINKED_REPOS = 10;
 
 // ---- the queries ----
@@ -55,7 +59,17 @@ export const PR_FACTS = `fragment PrFacts on PullRequest {
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 1) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
 }`;
 
-export const REPO_QUERY = `query RepoItems($owner: String!, $name: String!, $since: DateTime, $states: [IssueState!], $issuesAfter: String, $prsAfter: String, $withMeta: Boolean!, $withIssues: Boolean!, $withPrs: Boolean!) {
+/** A merged pull request, as far as People needs it (who, what it closes, the filters'): no checks, reviews or files. */
+export const MERGED_FACTS = `fragment MergedFacts on PullRequest {
+  id number title url state isDraft createdAt updatedAt closedAt mergedAt
+  author { login __typename }
+  labels(first: 20) { nodes { name color } }
+  assignees(first: 10) { nodes { login } }
+  milestone { number title dueOn }
+  closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
+}`;
+
+export const REPO_QUERY = `query RepoItems($owner: String!, $name: String!, $since: DateTime, $states: [IssueState!], $issuesAfter: String, $prsAfter: String, $withMeta: Boolean!, $withIssues: Boolean!, $withPrs: Boolean!, $closedSince: DateTime, $closedAfter: String, $withClosed: Boolean!, $mergedAfter: String, $withMerged: Boolean!) {
   rateLimit { cost remaining limit resetAt }
   viewer { login }
   repository(owner: $owner, name: $name) {
@@ -66,13 +80,28 @@ export const REPO_QUERY = `query RepoItems($owner: String!, $name: String!, $sin
     labels(first: 100) @include(if: $withMeta) { nodes { name color } }
     issues(first: 100, after: $issuesAfter, filterBy: {since: $since, states: $states}, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $withIssues) { pageInfo { hasNextPage endCursor } nodes { ...IssueFacts } }
     pullRequests(states: OPEN, first: 50, after: $prsAfter, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $withPrs) { pageInfo { hasNextPage endCursor } nodes { ...PrFacts } }
-    merged: pullRequests(states: MERGED, first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $withMeta) { nodes { number mergedAt closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } } } }
+    closed: issues(first: 100, after: $closedAfter, filterBy: {since: $closedSince, states: [CLOSED]}, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $withClosed) { pageInfo { hasNextPage endCursor } nodes { ...IssueFacts } }
+    merged: pullRequests(states: MERGED, first: 30, after: $mergedAfter, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $withMerged) { pageInfo { hasNextPage endCursor } nodes { ...MergedFacts } }
   }
 }
 ${ISSUE_FACTS}
-${PR_FACTS}`;
+${PR_FACTS}
+${MERGED_FACTS}`;
 
 const FIELD_NAME = `field { ... on ProjectV2FieldCommon { name dataType } }`;
+const FIELD_VALUES = `fieldValues(first: 20) { nodes { __typename
+      ... on ProjectV2ItemFieldSingleSelectValue { name optionId ${FIELD_NAME} }
+      ... on ProjectV2ItemFieldIterationValue { title iterationId ${FIELD_NAME} }
+      ... on ProjectV2ItemFieldTextValue { text ${FIELD_NAME} }
+      ... on ProjectV2ItemFieldNumberValue { number ${FIELD_NAME} }
+      ... on ProjectV2ItemFieldDateValue { date ${FIELD_NAME} } } }`;
+/** An archived issue the first time a Project is read: who has it and the filters' facts, for what was done lately. */
+export const ARCHIVED_ISSUE = `fragment ArchivedIssue on Issue {
+  id url createdAt author { login __typename }
+  labels(first: 20) { nodes { name color } }
+  assignees(first: 10) { nodes { login } }
+  milestone { number title dueOn }
+}`;
 export const PROJECT_FACTS = `fragment ProjectFacts on ProjectV2 {
   id number title url closed
   repositories(first: ${LINKED_REPOS}) @include(if: $withMeta) { nodes { nameWithOwner } }
@@ -80,32 +109,31 @@ export const PROJECT_FACTS = `fragment ProjectFacts on ProjectV2 {
     ... on ProjectV2FieldCommon { id name dataType }
     ... on ProjectV2SingleSelectField { options { id name color } }
     ... on ProjectV2IterationField { configuration { iterations { id title startDate duration } completedIterations { id title startDate duration } } } } }
-  archived: items(first: 100, archivedStates: [ARCHIVED]) @include(if: $withMeta) { nodes { id type content { __typename
+  archived: items(first: 100, archivedStates: [ARCHIVED]) @include(if: $withMeta) { nodes { id type
+    ${FIELD_VALUES.replace("fieldValues(first: 20)", "fieldValues(first: 20) @include(if: $withArchived)")}
+    content { __typename
     ... on DraftIssue { id title }
-    ... on Issue { number title state repository { nameWithOwner } }
-    ... on PullRequest { number title state repository { nameWithOwner } } } } }
+    ... on Issue { number title state stateReason closedAt updatedAt repository { nameWithOwner } ...ArchivedIssue @include(if: $withArchived) }
+    ... on PullRequest { number title state closedAt mergedAt updatedAt repository { nameWithOwner } ...MergedFacts @include(if: $withArchived) } } } }
   items(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
     id isArchived type updatedAt
-    fieldValues(first: 20) { nodes { __typename
-      ... on ProjectV2ItemFieldSingleSelectValue { name optionId ${FIELD_NAME} }
-      ... on ProjectV2ItemFieldIterationValue { title iterationId ${FIELD_NAME} }
-      ... on ProjectV2ItemFieldTextValue { text ${FIELD_NAME} }
-      ... on ProjectV2ItemFieldNumberValue { number ${FIELD_NAME} }
-      ... on ProjectV2ItemFieldDateValue { date ${FIELD_NAME} } } }
+    ${FIELD_VALUES}
     content { __typename
       ... on DraftIssue { id title createdAt updatedAt creator { login } assignees(first: 10) { nodes { login } } }
       ... on Issue { ...IssueFacts repository { nameWithOwner } }
       ... on PullRequest { ...PrFacts repository { nameWithOwner } } } } }
 }`;
 
-const projectQuery = (ownerType) => `query ProjectItems($login: String!, $number: Int!, $after: String, $withMeta: Boolean!) {
+const projectQuery = (ownerType) => `query ProjectItems($login: String!, $number: Int!, $after: String, $withMeta: Boolean!, $withArchived: Boolean!) {
   rateLimit { cost remaining limit resetAt }
   viewer { login }
   owner: ${ownerType === "org" ? "organization" : "user"}(login: $login) { projectV2(number: $number) { ...ProjectFacts } }
 }
 ${PROJECT_FACTS}
 ${ISSUE_FACTS}
-${PR_FACTS}`;
+${PR_FACTS}
+${ARCHIVED_ISSUE}
+${MERGED_FACTS}`;
 export const PROJECT_QUERY = { user: projectQuery("user"), org: projectQuery("org") };
 
 // ---- what an answer says, as items ----
@@ -252,30 +280,72 @@ function noteRate(snap, data) {
   if (data.viewer?.login) snap.viewer = data.viewer.login;
 }
 
-/** Reads one repo into the snapshot (its changed issues, its open pull requests, its facts). */
-export async function syncRepo(snap, repo, started) {
+/** What an item read with fewer facts (MergedFacts, ArchivedIssue) says, laid over what the snapshot knew of it. */
+const BRIEF = ["key", "kind", "repo", "number", "id", "url", "title", "author", "bot", "createdAt", "updatedAt", "closedAt", "state", "labels", "assignees", "milestone"];
+const overlay = (old, fresh, more = []) => (old ? { ...old, ...Object.fromEntries([...BRIEF, ...more].filter((k) => fresh[k] !== undefined).map((k) => [k, fresh[k]])) } : fresh);
+/** A merged pull request read with MergedFacts, over what the snapshot knew of it (its checks and reviews from when it was open). */
+const mergedOf = (n, repo, old) => overlay(old, prOf(n, repo), ["mergedAt", "draft", "closes"]);
+
+/**
+ * Reads one repo into the snapshot (its changed issues, its open pull
+ * requests, its facts, the pull requests merged lately). The first time (and
+ * once for a snapshot from before it was so) it also reads what was done in
+ * the last CLOSED_DAYS: the issues closed in that window (`closed`: false for
+ * a Project's linked repo, whose closed issues off the board count for
+ * nothing) and, page by page, the pull requests merged in it; after that
+ * `since` brings the issues closed since, and the newest merged ones are
+ * enough (a page more only while they all are newer than `since`).
+ */
+export async function syncRepo(snap, repo, started, { closed = true } = {}) {
   const [owner, name] = repo.split("/");
   const known = snap.repos[repo] ?? Object.entries(snap.repos).find(([k]) => k.toLowerCase() === repo.toLowerCase())?.[1];
   const since = known?.since ?? null;
+  const windowFrom = new Date(Date.parse(started) - CLOSED_DAYS * DAY_MS).toISOString();
+  const first = !known?.doneFrom || !since;
+  const mergedEdge = first ? windowFrom : since;
   let issuesAfter = null;
   let prsAfter = null;
+  let closedAfter = null;
+  let mergedAfter = null;
   let pages = 0;
   const issues = [];
   const prs = [];
+  const merged = [];
   let meta = null;
   for (;;) {
     const withMeta = pages === 0;
-    const data = await graphql(REPO_QUERY, { owner, name, since, states: since ? null : ["OPEN"], issuesAfter, prsAfter, withMeta, withIssues: withMeta || issuesAfter !== null, withPrs: withMeta || prsAfter !== null });
+    const data = await graphql(REPO_QUERY, {
+      owner,
+      name,
+      since,
+      states: since ? null : ["OPEN"],
+      issuesAfter,
+      prsAfter,
+      withMeta,
+      withIssues: withMeta || issuesAfter !== null,
+      withPrs: withMeta || prsAfter !== null,
+      closedSince: windowFrom,
+      closedAfter,
+      withClosed: (withMeta && first && closed) || closedAfter !== null,
+      mergedAfter,
+      withMerged: withMeta || mergedAfter !== null,
+    });
     noteRate(snap, data);
     const r = data.repository;
     if (!r) throw new GhError("notfound", `no repo ${repo}, or gh's login may not see it`);
     if (withMeta) meta = r;
-    issues.push(...(r.issues?.nodes ?? []));
+    issues.push(...(r.issues?.nodes ?? []), ...(r.closed?.nodes ?? []));
     prs.push(...(r.pullRequests?.nodes ?? []));
+    merged.push(...(r.merged?.nodes ?? []));
     pages += 1;
-    issuesAfter = r.issues?.pageInfo?.hasNextPage && pages < ISSUE_PAGES ? r.issues.pageInfo.endCursor : null;
-    prsAfter = r.pullRequests?.pageInfo?.hasNextPage && pages < PR_PAGES ? r.pullRequests.pageInfo.endCursor : null;
-    if (!issuesAfter && !prsAfter) break;
+    const next = (conn, max) => (conn?.pageInfo?.hasNextPage && pages < max ? conn.pageInfo.endCursor : null);
+    issuesAfter = next(r.issues, ISSUE_PAGES);
+    prsAfter = next(r.pullRequests, PR_PAGES);
+    closedAfter = next(r.closed, ISSUE_PAGES);
+    // Merged ones, newest change first: a page more only while the last one read changed after the edge.
+    const last = r.merged?.nodes?.at(-1);
+    mergedAfter = last && last.updatedAt >= mergedEdge ? next(r.merged, PR_PAGES) : null;
+    if (!issuesAfter && !prsAfter && !closedAfter && !mergedAfter) break;
   }
   const full = meta.nameWithOwner;
   if (full !== repo) for (const k of Object.keys(snap.repos)) if (k.toLowerCase() === repo.toLowerCase() && k !== full) delete snap.repos[k];
@@ -289,15 +359,22 @@ export async function syncRepo(snap, repo, started) {
     open.add(item.key);
     snap.items[item.key] = strip({ ...item, ...keepProject(snap.items[item.key]) });
   }
-  const merged = new Map((meta.merged?.nodes ?? []).map((m) => [keyOf(full, m.number), m]));
+  const mergedNow = new Map(merged.map((m) => [keyOf(full, m.number), m]));
   // A pull request that was open and is not now: merged, or closed.
   for (const item of Object.values(snap.items)) {
-    if (item.kind !== "pr" || item.repo !== full || item.state !== "open" || open.has(item.key)) continue;
-    const m = merged.get(item.key);
-    Object.assign(item, m ? { state: "merged", mergedAt: m.mergedAt, closedAt: m.mergedAt } : { state: "closed", closedAt: started });
+    if (item.kind !== "pr" || item.repo !== full || item.state !== "open" || open.has(item.key) || mergedNow.has(item.key)) continue;
+    Object.assign(item, { state: "closed", closedAt: started });
+  }
+  // The merged ones, with who opened them and what they close (what People counts as done); those merged before
+  // what the snapshot keeps are left out unless it holds them already.
+  const keepFrom = Date.parse(started) - KEEP_CLOSED_MS;
+  for (const [key, m] of mergedNow) {
+    const old = snap.items[key];
+    if (!old && Date.parse(m.mergedAt ?? m.updatedAt ?? started) < keepFrom) continue;
+    snap.items[key] = strip({ ...mergedOf(m, full, old), ...keepProject(old) });
   }
   // A merged pull request that closes an issue: the issue knows it, even when the issue itself did not change.
-  for (const [prKey, m] of merged) {
+  for (const [prKey, m] of mergedNow) {
     for (const ref of m.closingIssuesReferences?.nodes ?? []) {
       const issue = snap.items[refKey(ref)];
       if (issue?.kind !== "issue") continue;
@@ -305,7 +382,7 @@ export async function syncRepo(snap, repo, started) {
     }
   }
   const release = meta.latestRelease ? { tag: meta.latestRelease.tagName, at: meta.latestRelease.publishedAt, url: meta.latestRelease.url } : null;
-  const mergedAfter = release ? [...merged.values()].filter((m) => m.mergedAt > release.at).length : null;
+  const mergedAfterRelease = release ? merged.filter((m) => m.mergedAt > release.at).length : null;
   snap.repos[full] = {
     url: meta.url,
     archived: meta.isArchived === true,
@@ -313,10 +390,12 @@ export async function syncRepo(snap, repo, started) {
     defaultBranch: meta.defaultBranchRef?.name ?? null,
     mainChecks: lower(meta.defaultBranchRef?.target?.statusCheckRollup?.state),
     release,
-    mergedSinceRelease: mergedAfter === null ? null : { count: mergedAfter, more: mergedAfter >= (meta.merged?.nodes ?? []).length && mergedAfter >= 30 },
+    mergedSinceRelease: mergedAfterRelease === null ? null : { count: mergedAfterRelease, more: mergedAfterRelease >= merged.length && mergedAfterRelease >= 30 },
     milestones: (meta.milestones?.nodes ?? []).map((m) => ({ number: m.number, title: m.title, dueOn: m.dueOn ?? null, url: m.url, open: m.open?.totalCount ?? 0, closed: m.closed?.totalCount ?? 0, progress: Math.round(m.progressPercentage ?? 0) })),
     labels: (meta.labels?.nodes ?? []).map((l) => ({ name: l.name, color: l.color })),
     since: new Date(Date.parse(started) - OVERLAP_MS).toISOString(),
+    // From when what was done is in the snapshot whole (the window read the first time, kept since).
+    doneFrom: first ? windowFrom : known.doneFrom,
     syncedAt: started,
     error: null,
   };
@@ -330,8 +409,11 @@ export async function syncProject(snap, entry, started) {
   let after = null;
   let pages = 0;
   let meta = null;
+  // The archived items' facts (who has them, their field values) the first time; after, what the snapshot holds of
+  // them stays, and their state is read every time.
+  const withArchived = !snap.project?.archivedRead;
   for (;;) {
-    const data = await graphql(PROJECT_QUERY[p.ownerType], { login: p.owner, number: p.number, after, withMeta: pages === 0 });
+    const data = await graphql(PROJECT_QUERY[p.ownerType], { login: p.owner, number: p.number, after, withMeta: pages === 0, withArchived });
     noteRate(snap, data);
     const proj = data.owner?.projectV2;
     if (!proj) throw new GhError("notfound", `no Project #${p.number} of ${p.owner}, or gh's login may not see it`);
@@ -353,7 +435,8 @@ export async function syncProject(snap, entry, started) {
     after = proj.items?.pageInfo?.hasNextPage && pages < ITEM_PAGES ? proj.items.pageInfo.endCursor : null;
     if (!after) break;
   }
-  // The archived ones (GitHub lists them apart): kept as on the Project and archived, out of the views.
+  // The archived ones (GitHub lists them apart): kept as on the Project and archived, out of the views (People
+  // counts those done lately). Their state is read every time; who has them and their values, the first time.
   for (const node of meta.archived?.nodes ?? []) {
     const c = node?.content;
     if (!c) continue;
@@ -361,10 +444,18 @@ export async function syncProject(snap, entry, started) {
     if (!draft && !c.repository) continue;
     const key = draft ? `draft:${node.id}` : keyOf(c.repository.nameWithOwner, c.number);
     const old = snap.items[key];
+    const pr = c.__typename === "PullRequest";
     const shell = draft
       ? { key, kind: "draft", repo: null, number: null, id: c.id, url: null, title: c.title ?? "", author: "ghost", bot: false, state: "open", labels: [], assignees: [], milestone: null, comments: 0, fields: {} }
-      : { key, kind: c.__typename === "PullRequest" ? "pr" : "issue", repo: c.repository.nameWithOwner, number: c.number, title: c.title ?? "", author: "ghost", bot: false, state: c.state === "MERGED" ? "merged" : lower(c.state) ?? "open", labels: [], assignees: [], milestone: null, comments: 0, fields: {} };
-    snap.items[key] = { ...(old ?? shell), inProject: true, projectItem: node.id, archived: true };
+      : { key, kind: pr ? "pr" : "issue", repo: c.repository.nameWithOwner, number: c.number, title: c.title ?? "", author: "ghost", bot: false, state: "open", labels: [], assignees: [], milestone: null, comments: 0, fields: {} };
+    let item = old ?? shell;
+    if (!draft && c.author !== undefined) item = pr ? mergedOf(c, c.repository.nameWithOwner, old) : overlay(old, issueOf(c, c.repository.nameWithOwner), ["reason"]);
+    if (!draft) {
+      const state = c.state === "MERGED" || c.mergedAt ? "merged" : lower(c.state) ?? "open";
+      item = { ...item, title: c.title ?? item.title, state, closedAt: c.closedAt ?? null, updatedAt: c.updatedAt ?? item.updatedAt, ...(pr ? { mergedAt: c.mergedAt ?? null } : { reason: lower(c.stateReason) }) };
+    }
+    const fields = node.fieldValues ? fieldsOf(node.fieldValues) : item.fields ?? {};
+    snap.items[key] = strip({ ...item, inProject: true, projectItem: node.id, archived: true, fields });
     seen.add(key);
   }
   // Only the fields that hold a value of their own (Title, Assignees, Labels… are the item's, not settable here).
@@ -383,6 +474,8 @@ export async function syncProject(snap, entry, started) {
     others: (meta.fields?.nodes ?? []).filter((f) => f?.name && !VALUE_TYPES.includes(f.dataType)).map((f) => f.name),
     status: status?.name ?? null,
     repos: (meta.repositories?.nodes ?? []).map((r) => r.nameWithOwner),
+    // Whether its archived items were read whole once (see withArchived).
+    archivedRead: true,
   };
   // What left the Project since: a draft is gone; an issue or a pull request stays as a repo's.
   for (const item of Object.values(snap.items)) {
@@ -393,7 +486,7 @@ export async function syncProject(snap, entry, started) {
   const linked = [];
   for (const repo of snap.project.repos) {
     try {
-      linked.push(await syncRepo(snap, repo, started));
+      linked.push(await syncRepo(snap, repo, started, { closed: false }));
     } catch (e) {
       if (!(e instanceof GhError) || e.kind !== "notfound") throw e;
       snap.repos[repo] = { ...(snap.repos[repo] ?? {}), error: e.message };
