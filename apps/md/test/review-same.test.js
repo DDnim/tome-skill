@@ -43,8 +43,8 @@ test("every skill's page asks the same operations, and an agent reads the same f
   for (const [skill, file] of Object.entries(SCRIPTS)) {
     const src = read(skill, "scripts", file);
     for (const op of OPS) assert.ok(src.includes(`b.op === "${op}"`), `${skill}: op ${op}`);
-    // A described thread: its state right after its messages, its batch right after sent.
-    assert.match(src, /messages: thread\.messages,\n\s*state: threadState\(thread\),/, `${skill}: state`);
+    // A described thread: its state right after its messages (and the agent's steps, where comment-status is), its batch right after sent.
+    assert.match(src, /messages: thread\.messages,\n(?:\s*steps: thread\.steps \?\? \[\],\n)?\s*state: threadState\(thread\),/, `${skill}: state`);
     assert.match(src, /sent: Boolean\(thread\.sent\),\n\s*batch: thread\.batch \?\? null,/, `${skill}: batch`);
     // The wait prints the first thread, the rest in `also`, and how to wait again.
     assert.match(src, /print\(\{ \.\.\.thread, also: also \?\? \[\], next: again \}\)/, `${skill}: --wait output`);
