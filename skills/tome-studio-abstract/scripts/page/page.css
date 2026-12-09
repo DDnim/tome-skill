@@ -8,6 +8,7 @@
   --bad: #c9463d; --bad-wash: rgba(201, 70, 61, 0.1);
   --warn: #9a6512; --warn-wash: rgba(214, 158, 46, 0.18);
   --queue-text: #245a94; --queue-wash: rgba(47, 109, 176, 0.09);
+  --work: #6b4fd6; --work-text: #5a3fc0; --work-wash: rgba(107, 79, 214, 0.1);
   --mono: "SF Mono", ui-monospace, Menlo, monospace;
 }
 * { box-sizing: border-box; }
@@ -275,3 +276,40 @@ button.primary, .primary { background: var(--text); color: #fff; border-color: v
 .check.more:hover .say { color: var(--accent); }
 .check.untaken .say { font-style: italic; }
 .chip-link.many { border-style: dashed; }
+
+/* -- an agent at work, and the bubble by a place -- */
+.agent-pill.working { background: var(--work-wash); color: var(--work-text); }
+.agent-pill.working i { background: var(--work); animation: tome-pulse 1.2s infinite; }
+.working { box-shadow: 0 0 0 2px var(--work) !important; }
+.node.working { box-shadow: none !important; }
+.node.working rect { stroke: var(--work) !important; stroke-width: 3; stroke-dasharray: 6 4; }
+table.grid tr.working { box-shadow: none !important; }
+table.grid tr.working td { background: var(--work-wash); }
+.pin.working { background: var(--work); }
+.chip.working { background: var(--work-wash); color: var(--work-text); }
+.thread.working { border-color: var(--work); }
+.dots { display: inline-flex; gap: 2px; }
+.dots i { width: 4px; height: 4px; border-radius: 2px; background: currentColor; animation: tome-dot 1.2s infinite; }
+.dots i:nth-child(2) { animation-delay: 0.2s; }
+.dots i:nth-child(3) { animation-delay: 0.4s; }
+.steps { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; }
+.steps li { display: flex; gap: 6px; align-items: baseline; padding: 1px 0; color: var(--dim); }
+.steps li::before { content: "✓"; flex: none; width: 12px; color: var(--new); font-weight: 700; }
+.steps li span:first-child { flex: 1; overflow-wrap: anywhere; }
+.steps .meta { font-size: 11px; }
+.steps li.now { color: var(--text); }
+.steps li.now::before { content: "●"; color: var(--work); animation: tome-pulse 1.2s infinite; }
+.bubble { position: fixed; z-index: 8; width: 320px; max-height: min(70vh, 560px); overflow-y: auto; padding: 2px 12px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 32px rgba(0, 0, 0, 0.22); }
+.bubble .thread { border: 0; box-shadow: none; padding: 0; margin: 10px 0 0; cursor: default; background: none; }
+.bubble .steps { max-height: 12em; overflow-y: auto; }
+.bubble .link { color: var(--dim); }
+.bubble-foot { margin-top: 6px; font-size: 12px; color: var(--dim); }
+.writing { margin: 2px 0 0; }
+@media (max-width: 699px) {
+  .bubble { left: 0; right: 0; bottom: 0; top: auto; width: auto; max-height: 60vh; border-radius: 14px 14px 0 0; padding-bottom: 16px; }
+}
+@keyframes tome-pulse { 50% { opacity: 0.35; } }
+@keyframes tome-dot { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .dots i, .steps li.now::before, .agent-pill.working i { animation: none; }
+}
