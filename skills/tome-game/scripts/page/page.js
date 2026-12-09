@@ -27,7 +27,7 @@ const zh = {
   "{n} problems in the files": "文件里有 {n} 个问题",
   "No boards yet.": "还没有板子。",
   "This board's file is missing.": "这块板的文件不在了。",
-  "Click a thing, a tile, a pixel or a number, or drag over an area. Esc to stop.": "点一个东西、一格、一个像素或一个数值，或者拖出一块区域。Esc 退出。",
+  "Click a thing, a tile, a pixel or a number, or drag over an area, then the next one. Esc to stop.": "点一个东西、一格、一个像素或一个数值，或者拖出一块区域，接着点下一处。Esc 退出。",
   "Back to the canvas": "回到画布",
   "Previous board": "上一块",
   "Next board": "下一块",
@@ -54,6 +54,13 @@ const zh = {
   "Pending": "待发",
   "Queued": "排队中",
   "Agent got it": "Agent 已收到",
+  "Agent working": "Agent 在改",
+  "Add": "补充",
+  "Add a word: the agent hears it at its next step.": "补一句：Agent 下一步就会看到。",
+  "Click the next place to go on: this one is kept pending.": "接着点下一处：这一条会先攒着。",
+  "Writing next to it on the board.": "在画板上它旁边写。",
+  "Close": "关闭",
+  "New": "新的",
   "Agent replied": "Agent 已回",
   "Editing": "编辑中",
   "Sent": "已发",
@@ -99,7 +106,7 @@ const ja = {
   "{n} problems in the files": "ファイルに問題が {n} 件",
   "No boards yet.": "ボードはまだありません。",
   "This board's file is missing.": "このボードのファイルがありません。",
-  "Click a thing, a tile, a pixel or a number, or drag over an area. Esc to stop.": "物・タイル・ピクセル・数値をクリックするか、範囲をドラッグ。Esc でやめる。",
+  "Click a thing, a tile, a pixel or a number, or drag over an area, then the next one. Esc to stop.": "物・タイル・ピクセル・数値をクリックするか範囲をドラッグ、続けて次の場所へ。Esc でやめる。",
   "Back to the canvas": "キャンバスに戻る",
   "Previous board": "前のボード",
   "Next board": "次のボード",
@@ -126,6 +133,13 @@ const ja = {
   "Pending": "保留中",
   "Queued": "送信待ち",
   "Agent got it": "Agent 受信済み",
+  "Agent working": "Agent 作業中",
+  "Add": "付け足す",
+  "Add a word: the agent hears it at its next step.": "ひとこと付け足す：Agent は次の手順で読みます。",
+  "Click the next place to go on: this one is kept pending.": "次の場所をクリックして続ける：これは保留にしておきます。",
+  "Writing next to it on the board.": "ボードの上、その横で書いています。",
+  "Close": "閉じる",
+  "New": "新規",
   "Agent replied": "Agent 返信済み",
   "Editing": "編集中",
   "Sent": "送信済み",
@@ -216,6 +230,12 @@ const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 /** The order comments go to an agent: as they were sent; those sent together, as they were written. */
 const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a)?.at ?? "", lastOf(b)?.at ?? "") || a.n - b.n;
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** How long an agent that took a comment and said nothing since counts as working on it. */
+const WORKING_MS = 15 * 60 * 1000;
+/** An agent took it and spoke of it lately (comment-status), or took it lately: it works on it now. */
+const working = (x) => !x.resolved && stateOf(x) === "taken" && Date.now() - Date.parse(x.steps?.length ? x.steps[x.steps.length - 1].at : x.taken) < WORKING_MS;
+/** A window too narrow for the panel beside the boards (it covers them then). */
+const NARROW = () => matchMedia("(max-width: 899px)").matches;
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /** The keys: send one, keep it pending, send everything pending. */
 const KEY = MAC ? { send: "⌘↵", pend: "⌥↵", all: "⇧⌘↵" } : { send: "Ctrl+↵", pend: "Alt+↵", all: "Ctrl+Shift+↵" };
@@ -302,6 +322,9 @@ async function showGame(id) {
   const sendAllButton = page.querySelector(".sendall");
   const pickButton = page.querySelector(".pick");
   const zoomButton = page.querySelector(".zoom");
+  // The thread in hand (being written, or opened from its pin), next to its place on the board.
+  const bubble = el(`<div class="bubble" hidden></div>`);
+  page.append(bubble);
 
   /**
    * What the page holds. `view`: the canvas's offset and scale. `focus`: the board shown
@@ -326,6 +349,8 @@ async function showGame(id) {
     seen: "",
     sessions: {},
     moved: {},
+    // Where the bubble's place is on its board, in the board's own px ({board, at: [x, y]}); null: beside the board.
+    place: null,
   };
   const boardOf = (bid) => state.game.boards.find((b) => b.id === bid) ?? null;
   const boardName = (b) => (b ? t(b.title) : "");
@@ -345,8 +370,12 @@ async function showGame(id) {
     for (const f of iframes()) if (f.contentWindow !== but) tell(f, msg);
   };
   /** The open comments of a board, as its frame marks them. */
-  const threadsOn = (bid) => openThreads().filter((x) => x.anchor?.board === bid).map((x) => ({ id: x.id, n: x.n, state: stateOf(x), anchor: x.anchor }));
-  const tellThreads = (frame) => tell(frame, { type: "threads", threads: threadsOn(frame.dataset.board), active: state.active });
+  const threadsOn = (bid) =>
+    openThreads()
+      .filter((x) => x.anchor?.board === bid)
+      .map((x) => ({ id: x.id, n: x.n, state: stateOf(x), anchor: x.anchor, working: working(x), step: working(x) && x.steps?.length && !bubbleOn(x.id) ? x.steps[x.steps.length - 1].text : null }));
+  // `place`: the board says where the opened comment's pin is, when the page does not know it.
+  const tellThreads = (frame) => tell(frame, { type: "threads", threads: threadsOn(frame.dataset.board), active: state.active, place: Boolean(state.active && !state.place && frame === frameOf(frame.dataset.board)) });
   const newFrame = (b, mode) => {
     // Its own origin (the second port), and nothing that leaves the frame: no windows, no leading the page away.
     const frame = el(`<iframe sandbox="allow-scripts allow-same-origin" title="${esc(boardName(b))}"></iframe>`);
@@ -371,8 +400,18 @@ async function showGame(id) {
     pickButton.classList.toggle("on", state.picking);
     toggle.textContent = `${t("Comments")} ${openThreads().length}`;
     const queued = inState("queued").length;
-    pill.className = "agent-pill" + (state.listening ? " on" : queued ? " queued" : "");
-    pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent Online")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent Offline"))}` : esc(t("Agent Offline")));
+    const busy = openThreads().filter(working);
+    if (busy.length) {
+      // Those the agent took together, and how many of them it answered.
+      const last = busy.map((x) => x.taken).sort().pop();
+      const group = state.threads.filter((x) => x.taken === last);
+      const done = group.filter((x) => x.resolved || stateOf(x) === "answered").length;
+      pill.className = "agent-pill working";
+      pill.innerHTML = `<span class="dot" aria-hidden="true"></span>${esc(t("Agent working"))}` + (group.length > 1 ? ` · ${done}/${group.length}` : "");
+    } else {
+      pill.className = "agent-pill" + (state.listening ? " on" : queued ? " queued" : "");
+      pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent Online")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent Offline"))}` : esc(t("Agent Offline")));
+    }
     const pending = inState("pending").length;
     sendAllButton.disabled = pending === 0;
     sendAllButton.innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span>` + (pending ? `<kbd>${esc(KEY.all)}</kbd>` : "");
@@ -390,6 +429,7 @@ async function showGame(id) {
     stage.style.backgroundSize = `${g}px ${g}px`;
     stage.style.backgroundPosition = `${x}px ${y}px`;
     zoomButton.textContent = Math.round(s * 100) + "%";
+    placeBubble();
   }
 
   /** What is drawn on the canvas, in its px: {x, y, w, h}. */
@@ -497,6 +537,7 @@ async function showGame(id) {
       const n = openThreads().filter((x) => x.anchor?.board === bid).length;
       f.node.querySelector(".strip").innerHTML = `<b>${esc(boardName(b))}</b> <span>${esc(b.file ?? "")}</span>` + (n ? `<span class="pin-count">${n}</span>` : "");
     }
+    placeBubble();
   }
 
   // Moving and zooming the canvas.
@@ -639,17 +680,20 @@ async function showGame(id) {
     page.querySelector(".focus")?.classList.toggle("picking", on);
     tellAll({ type: "pick", on });
     hint.hidden = !on;
-    hint.textContent = t("Click a thing, a tile, a pixel or a number, or drag over an area. Esc to stop.");
+    hint.textContent = t("Click a thing, a tile, a pixel or a number, or drag over an area, then the next one. Esc to stop.");
     const focus = page.querySelector(".focus");
     if (on && focus) focus.append(hint);
     else stage.append(hint);
     renderBar();
+    // Here after a board is shown alone or the canvas comes back: the bubble follows its board.
+    placeBubble();
   }
 
-  function dropDraft() {
+  /** The place in hand goes from the boards (`but`: a board that marked a new one itself). */
+  function dropDraft(but = null) {
     if (!state.draft) return;
     state.draft = null;
-    tellAll({ type: "draft", on: false });
+    tellAll({ type: "draft", on: false }, but);
   }
 
   // -- the numbers: a slider of a board writes the game's tuning file --
@@ -693,6 +737,9 @@ async function showGame(id) {
     });
   }
 
+  /** A point a board sent, in its own px: [x, y], or null. */
+  const pointOf = (v) => (Array.isArray(v) && v.length === 2 && v.every((n) => Number.isFinite(n)) ? [v[0], v[1]] : null);
+
   addEventListener("message", (e) => {
     const m = e.data;
     if (!m || m.tome !== 1 || e.origin !== playOrigin()) return;
@@ -704,17 +751,28 @@ async function showGame(id) {
       frame.dataset.ready = "1";
       tell(frame, { type: "hello", threads: threadsOn(bid), active: state.active, picking: state.picking, session: alone ? (state.sessions[bid] ?? null) : null });
     } else if (m.type === "pick" && state.picking && m.anchor && typeof m.anchor === "object") {
+      // Interacting stays on: the next place takes the one in hand, whose words are kept pending (none: it goes).
       const anchor = { ...m.anchor, board: bid };
-      if (Object.keys(state.moved).length) anchor.tweaks = { ...state.moved };
-      else delete anchor.tweaks;
-      state.draft = { anchor, attach: m.attach && typeof m.attach === "object" ? m.attach : null };
-      state.active = null;
-      setPicking(false);
-      page.classList.add("panel-open");
-      renderMarks();
-      renderPanel();
-      panel.querySelector('.composer[data-key="new"] textarea')?.focus();
-    } else if (m.type === "pin" && typeof m.id === "string") show(m.id);
+      const attach = m.attach && typeof m.attach === "object" ? m.attach : null;
+      const at = pointOf(m.at);
+      void (async () => {
+        await keepDraft(e.source);
+        if (Object.keys(state.moved).length) anchor.tweaks = { ...state.moved };
+        else delete anchor.tweaks;
+        state.draft = { anchor, attach };
+        state.active = null;
+        state.place = at ? { board: bid, at } : null;
+        // Narrow: the panel would cover the board; the bubble is a sheet below it.
+        page.classList.toggle("panel-open", !NARROW());
+        renderMarks();
+        renderPanel();
+        page.querySelector('.composer[data-key="new"] textarea')?.focus();
+      })();
+    } else if (m.type === "pin" && typeof m.id === "string") show(m.id, pointOf(m.at) ? { board: bid, at: pointOf(m.at) } : null);
+    else if (m.type === "place" && m.id === state.active && pointOf(m.at) && !state.place) {
+      state.place = { board: bid, at: pointOf(m.at) };
+      placeBubble();
+    }
     else if (m.type === "session" && alone && m.session && typeof m.session === "object") state.sessions[bid] = m.session;
     else if (m.type === "tuning" && m.values && typeof m.values === "object") {
       const values = {};
@@ -755,46 +813,162 @@ async function showGame(id) {
     return html;
   }
 
-  /** A box to write in; what was typed outlives the panel being drawn again. */
-  const composer = (key, placeholder) => `
+  /** A box to write in; what was typed outlives the panel being drawn again. `add`: words for the agent working on it, sent at once. */
+  const composer = (key, placeholder, add = false) => `
     <div class="composer" data-key="${esc(key)}">
-      <textarea rows="3" placeholder="${esc(placeholder)}">${esc(state.texts[key] ?? "")}</textarea>
-      <div class="actions"><button class="pend">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button><button class="primary submit">${esc(t("Send"))} <kbd>${esc(KEY.send)}</kbd></button></div>
+      <textarea rows="${add ? 2 : 3}" placeholder="${esc(placeholder)}">${esc(state.texts[key] ?? "")}</textarea>
+      <div class="actions">${add ? "" : `<button class="pend">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>`}<button class="primary submit">${esc(add ? t("Add") : t("Send"))} <kbd>${esc(KEY.send)}</kbd></button></div>
     </div>`;
 
-  /** One comment in the panel, as its state shows it. */
-  function card(x) {
+  /** What the agent did on a thread this round (comment-status), the last one going on while it works. */
+  function stepsHtml(x, all) {
+    const steps = x.steps ?? [];
+    if (!steps.length) return "";
+    const busy = working(x);
+    const shown = all ? steps : steps.slice(-4);
+    return `<ul class="steps">` + shown.map((s, i) => `<li class="${busy && i === shown.length - 1 ? "now" : ""}"><span>${esc(s.text)}</span><span class="meta">${esc(clock(s.at))}</span></li>`).join("") + `</ul>`;
+  }
+
+  /** One comment, as its state shows it: in the panel, or in the bubble (`inBubble`) by its place. */
+  function card(x, inBubble = false) {
     const st = stateOf(x);
     const on = x.id === state.active;
+    const busy = working(x);
     const editing = st === "pending" && state.editing === x.id;
     const chip = {
       pending: `<span class="chip pending">${esc(t("Pending"))}</span>`,
       queued: `<span class="chip queued">${CLOCK_ICON}${esc(t("Queued"))}</span>`,
-      taken: `<span class="chip got">${CHECK_ICON}${esc(t("Agent got it"))}</span><span class="meta">${esc(clock(x.taken))}</span>`,
+      taken: busy
+        ? `<span class="chip working"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>${esc(t("Agent working"))}</span><span class="meta">${esc(clock(x.taken))}</span>`
+        : `<span class="chip got">${CHECK_ICON}${esc(t("Agent got it"))}</span><span class="meta">${esc(clock(x.taken))}</span>`,
       answered: `<span class="chip replied">${esc(t("Agent replied"))}</span>`,
     }[st];
-    const right = st === "queued" ? `<button class="link unsend">${esc(t("Withdraw"))}</button>` : st === "pending" ? "" : `<button class="link resolve">${esc(t("Resolve"))}</button>`;
+    const right =
+      (st === "queued" ? `<button class="link unsend">${esc(t("Withdraw"))}</button>` : st === "pending" ? "" : `<button class="link resolve">${esc(t("Resolve"))}</button>`) +
+      (inBubble ? `<button class="link close" title="${esc(t("Close"))} (esc)">×</button>` : "");
     const messages = editing ? x.messages.slice(0, -1) : x.messages;
+    const said = (m) => `<div class="message ${esc(m.from)}"><i>${esc(m.from === "agent" ? t("Agent") : t("You"))}</i><div>${esc(m.text)}</div></div>`;
+    // The agent's steps this round come before its answer.
+    const words = st === "answered" && x.steps?.length ? messages.slice(0, -1).map(said).join("") + stepsHtml(x, inBubble) + said(lastOf(x)) : messages.map(said).join("") + stepsHtml(x, inBubble);
+    const box = inBubble || (on && !bubbleOn(x.id));
     return (
-      `<div class="thread ${st}${on ? " on" : ""}" data-thread="${esc(x.id)}">` +
-      `<div class="thread-head"><span class="pin static${{ pending: " pending", answered: " replied" }[st] ?? ""}">${x.n}</span>${chip}` +
+      `<div class="thread ${st}${busy ? " working" : ""}${on ? " on" : ""}" data-thread="${esc(x.id)}">` +
+      `<div class="thread-head"><span class="pin static${busy ? " working" : ({ pending: " pending", answered: " replied" }[st] ?? "")}">${x.n}</span>${chip}` +
       (x.anchor ? "" : `<span class="dim">${esc(t("Whole game"))}</span>`) +
       (editing ? `<span class="dim">${esc(t("Editing"))}</span>` : "") +
       `<span class="right">${right}</span></div>` +
       (x.anchor ? `<div class="about">${aboutHtml(x.anchor)}</div>` : "") +
       (on && x.anchor?.shot ? `<img class="shot" alt="${esc(t("The picture of that moment"))}" src="/api/shot?${esc(q({ id, thread: x.id }))}">` : "") +
       (on && x.anchor?.replay ? `<button class="small moment">▶ ${esc(t("Show that moment"))}</button>` : "") +
-      messages.map((m) => `<div class="message ${esc(m.from)}"><i>${esc(m.from === "agent" ? t("Agent") : t("You"))}</i><div>${esc(m.text)}</div></div>`).join("") +
+      words +
       (editing
         ? `<div class="composer" data-key="edit:${esc(x.id)}"><textarea rows="3">${esc(state.texts["edit:" + x.id] ?? lastOf(x).text)}</textarea>` +
           `<div class="actions"><button class="cancel">${esc(t("Cancel"))} <kbd>esc</kbd></button><button class="primary save">${esc(t("Save"))} <kbd>${esc(KEY.send)}</kbd></button></div></div>`
         : st === "pending"
           ? `<div class="acts"><button class="link edit">${esc(t("Edit"))}</button><button class="link drop-it">${esc(t("Delete"))}</button><span class="grow"></span><button class="small send">${esc(t("Send this one"))}</button></div>`
-          : on
-            ? composer("reply:" + x.id, t("Reply"))
+          : box
+            ? st === "taken"
+              ? composer("reply:" + x.id, t("Add a word: the agent hears it at its next step."), true)
+              : composer("reply:" + x.id, t("Reply"))
             : "") +
       `</div>`
     );
+  }
+
+  /** The frame that shows a board now: alone, or on the canvas (null: another board is shown alone). */
+  function frameOf(bid) {
+    if (state.focus) return state.focus === bid ? page.querySelector(".focus-fill iframe") : null;
+    return frames.get(bid)?.node.querySelector(".screen iframe") ?? null;
+  }
+
+  /** What the bubble shows: the place in hand ({draft}), or the opened thread ({thread}); null: no bubble. */
+  function bubbleSubject() {
+    const x = state.draft ? null : state.threads.find((th) => th.id === state.active && !th.resolved);
+    const a = state.draft?.anchor ?? x?.anchor;
+    if (!a?.board || !boardOf(a.board) || (state.focus && state.focus !== a.board)) return null;
+    return state.draft ? { draft: true, a } : { thread: x, a };
+  }
+  /** Whether the bubble holds that thread (null: the place in hand). */
+  const bubbleOn = (threadId) => {
+    const s = bubbleSubject();
+    return threadId === null ? Boolean(s?.draft) : s?.thread?.id === threadId;
+  };
+
+  function renderBubble() {
+    const s = bubbleSubject();
+    if (!s) {
+      bubble.hidden = true;
+      bubble.innerHTML = "";
+      return;
+    }
+    const d = state.draft;
+    const kept = d?.attach?.replay ? `<div class="dim with">${esc(t("what you did and the picture go with it"))}</div>` : "";
+    bubble.innerHTML = s.draft
+      ? `<div class="thread on new-place"><div class="thread-head"><span class="chip pending">${esc(t("New"))}</span><span class="right"><button class="link close" title="${esc(t("Close"))} (esc)">×</button></span></div>` +
+        `<div class="about">${aboutHtml(s.a)}</div>${kept}` +
+        composer("new", t("What about this? Ask, or say what to change.")) +
+        (state.picking ? `<div class="bubble-foot">${esc(t("Click the next place to go on: this one is kept pending."))}</div>` : "") +
+        `</div>`
+      : card(s.thread, true);
+    placeBubble();
+  }
+
+  /**
+   * Puts the bubble beside its place: the point the board said (where the person clicked, or the pin), carried
+   * from the board's px to the window through its frame; not known: beside the board's top right. The marks are
+   * the board's own, inside its frame. Out of sight: hidden.
+   */
+  function placeBubble() {
+    const s = bubbleSubject();
+    const frame = s ? frameOf(s.a.board) : null;
+    if (!frame || !bubble.firstChild) return void (bubble.hidden = true);
+    const fr = frame.getBoundingClientRect();
+    const k = frame.offsetWidth ? fr.width / frame.offsetWidth : 1;
+    const at = state.place?.board === s.a.board ? state.place.at : null;
+    const r = at ? { left: fr.left + at[0] * k, right: fr.left + at[0] * k, top: fr.top + at[1] * k, bottom: fr.top + at[1] * k } : { left: fr.left, right: fr.right, top: fr.top, bottom: fr.top };
+    const box = (state.focus ? page.querySelector(".focus-fill") : stage).getBoundingClientRect();
+    if (r.bottom < box.top || r.top > box.bottom || r.right < box.left || r.left > box.right) return void (bubble.hidden = true);
+    bubble.hidden = false;
+    if (matchMedia("(max-width: 699px)").matches) {
+      // A phone: a sheet along the bottom.
+      bubble.style.left = bubble.style.top = "";
+      return;
+    }
+    const w = bubble.offsetWidth;
+    const h = bubble.offsetHeight;
+    let left = r.right + 14;
+    if (left + w > box.right - 8) left = r.left - w - 14;
+    left = clamp(left, box.left + 8, Math.max(box.left + 8, box.right - w - 8));
+    const top = clamp(r.top - 8, box.top + 8, Math.max(box.top + 8, box.bottom - h - 8));
+    bubble.style.left = left + "px";
+    bubble.style.top = top + "px";
+  }
+
+  /** The place in hand goes: its words kept pending, if it has any (`but`: a board that marked a new place itself). */
+  async function keepDraft(but = null) {
+    const before = state.draft;
+    if (!before) return;
+    const text = (state.texts.new ?? "").trim();
+    dropDraft(but);
+    if (!text) return;
+    state.texts.new = "";
+    try {
+      await act({ op: "new", anchor: before.anchor, attach: before.attach ?? null, text, send: false });
+      if (before.anchor?.tweaks) state.moved = {};
+    } catch (e) {
+      state.draft = before;
+      state.texts.new = text;
+      console.error(e);
+    }
+  }
+
+  /** Closes the bubble: the place in hand kept pending (or dropped when empty), the opened thread put down. */
+  async function closeBubble() {
+    if (bubbleOn(null)) await keepDraft();
+    else state.active = null;
+    state.place = null;
+    renderMarks();
+    renderPanel();
   }
 
   function renderPanel() {
@@ -813,8 +987,8 @@ async function showGame(id) {
       while (batch && j < queued.length && queued[j].batch === batch) j++;
       const group = queued.slice(i, j);
       queue += batch && group.length > 1
-        ? `<div class="batch" data-batch="${esc(batch)}"><div class="batch-head"><span>${esc(t("Sent together: {n} · {time}", { n: group.length, time: clock(group[0].sent) }))}</span><span class="grow"></span><button class="link unsend-all">${esc(t("Withdraw all"))}</button></div>${group.map(card).join("")}</div>`
-        : group.map(card).join("");
+        ? `<div class="batch" data-batch="${esc(batch)}"><div class="batch-head"><span>${esc(t("Sent together: {n} · {time}", { n: group.length, time: clock(group[0].sent) }))}</span><span class="grow"></span><button class="link unsend-all">${esc(t("Withdraw all"))}</button></div>${group.map((x) => card(x)).join("")}</div>`
+        : group.map((x) => card(x)).join("");
       i = j;
     }
     const d = state.draft;
@@ -824,15 +998,17 @@ async function showGame(id) {
       `<div class="agent-line${state.listening ? " on" : ""}"><span class="dot" aria-hidden="true"></span><span>${esc(state.listening ? t("An agent is listening. What you send goes to it now.") : t("No agent is listening. What you send waits in line, and it takes them in order next time."))}</span></div>` +
       `<div class="new">` +
       (d
-        ? `<div class="about">${aboutHtml(d.anchor)}<button class="drop" title="${esc(t("Drop this place"))}">×</button></div>${shot}${kept}` + composer("new", t("What about this? Ask, or say what to change."))
+        ? `<div class="about">${aboutHtml(d.anchor)}<button class="drop" title="${esc(t("Drop this place"))}">×</button></div>${shot}${kept}` +
+          (bubbleOn(null) ? `<p class="dim writing">${esc(t("Writing next to it on the board."))}</p>` : composer("new", t("What about this? Ask, or say what to change.")))
         : composer("new", t("Ask about this game, or say what to change."))) +
       `</div>` +
       (openThreads().length === 0 ? `<p class="dim empty">${esc(t("No comments yet. Press Comment, then click on a board."))}</p>` : "") +
-      (pending.length ? `<div class="sec"><b>${esc(t("Pending"))}</b><span class="n">${pending.length}</span><span>· ${esc(t("only you can see these; {key} sends them together", { key: KEY.all }))}</span></div>` + pending.map(card).join("") : "") +
+      (pending.length ? `<div class="sec"><b>${esc(t("Pending"))}</b><span class="n">${pending.length}</span><span>· ${esc(t("only you can see these; {key} sends them together", { key: KEY.all }))}</span></div>` + pending.map((x) => card(x)).join("") : "") +
       (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
-      (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map(card).join("") : "");
+      (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map((x) => card(x)).join("") : "");
+    renderBubble();
     if (focused) {
-      const again = panel.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
+      const again = page.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
       if (again) {
         again.focus();
         again.setSelectionRange(caret[0], caret[1]);
@@ -850,7 +1026,8 @@ async function showGame(id) {
     const text = (state.texts[key] ?? "").trim();
     if (!text) return void (how === "all" && sendAll());
     state.texts[key] = "";
-    const send = how === "send";
+    const onto = key.startsWith("reply:") ? state.threads.find((x) => x.id === key.slice("reply:".length)) : null;
+    const send = how === "send" || Boolean(onto && stateOf(onto) === "taken");
     const draft = state.draft;
     try {
       if (key === "new") {
@@ -887,9 +1064,12 @@ async function showGame(id) {
     }
   }
 
-  /** Shows a thread, and its board. */
-  function show(threadId) {
+  /** Shows a thread, and its board. `place`: where its pin was clicked ({board, at}), else the board says where it is. */
+  function show(threadId, place = null) {
+    // The place in hand gives way: its words kept pending.
+    if (state.draft) void keepDraft().then(() => (renderMarks(), renderPanel()));
     state.active = threadId;
+    state.place = place;
     page.classList.add("panel-open");
     const x = state.threads.find((th) => th.id === threadId);
     const b = x?.anchor ? boardOf(x.anchor.board) : null;
@@ -899,6 +1079,7 @@ async function showGame(id) {
       reveal(b);
       renderWorld();
     }
+    if (NARROW() && bubbleSubject()) page.classList.remove("panel-open");
     renderMarks();
     renderPanel();
     renderBar();
@@ -922,13 +1103,18 @@ async function showGame(id) {
     else openFocus(b.id);
   }
 
-  panel.addEventListener("input", (e) => {
+  const onInput = (e) => {
     const k = e.target.closest(".composer")?.dataset.key;
     if (k) state.texts[k] = e.target.value;
-  });
-  panel.addEventListener("keydown", (e) => {
+  };
+  const onKeydown = (e) => {
     const key = e.target.closest(".composer")?.dataset.key;
     if (!key) return;
+    if (e.key === "Escape" && !key.startsWith("edit:") && e.currentTarget === bubble) {
+      e.preventDefault();
+      e.stopPropagation();
+      return void closeBubble();
+    }
     if (key.startsWith("edit:")) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -948,9 +1134,10 @@ async function showGame(id) {
     e.preventDefault();
     e.stopPropagation();
     submit(key, how);
-  });
-  panel.addEventListener("click", (e) => {
+  };
+  const onClick = (e) => {
     const thread = e.target.closest(".thread")?.dataset.thread;
+    if (e.target.closest(".close")) return void closeBubble();
     if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
     if (e.target.closest(".pend")) return void submit(e.target.closest(".composer").dataset.key, "pend");
     if (e.target.closest(".drop")) {
@@ -983,7 +1170,12 @@ async function showGame(id) {
     }
     if (e.target.closest(".save")) return void saveEdit(thread);
     if (thread && thread !== state.active) show(thread);
-  });
+  };
+  for (const box of [panel, bubble]) {
+    box.addEventListener("input", onInput);
+    box.addEventListener("keydown", onKeydown);
+    box.addEventListener("click", onClick);
+  }
   // Send all: the button in the bar, or the keys from anywhere on the page.
   sendAllButton.addEventListener("click", sendAll);
   document.addEventListener("keydown", (e) => {
@@ -1023,7 +1215,8 @@ async function showGame(id) {
     if (typing(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "Escape") {
-      if (state.picking) setPicking(false);
+      if (bubbleSubject()) closeBubble();
+      else if (state.picking) setPicking(false);
       else if (state.draft) {
         dropDraft();
         renderMarks();
@@ -1110,7 +1303,13 @@ async function showGame(id) {
   if (asked && boardOf(asked)?.exists) openFocus(asked);
   await loadComments();
   setInterval(() => document.visibilityState === "visible" && loadComments(), 1500);
-  addEventListener("resize", () => !state.focus && applyView());
+  addEventListener("resize", () => (!state.focus ? applyView() : placeBubble()));
+  // An agent that stops speaking of a comment for a while no longer shows as working on it.
+  setInterval(() => {
+    if (!state.threads.some((x) => stateOf(x) === "taken")) return;
+    renderMarks();
+    renderBar();
+  }, 60000);
 
   // Follows the game's files: a board whose files something rewrote is drawn again, marked;
   // numbers something else wrote into the tuning file go to the boards as they are.

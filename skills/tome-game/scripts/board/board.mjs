@@ -74,13 +74,17 @@ export async function readText(rel) {
 // ---- the page ----
 
 const handlers = {};
+/** Where the pointer last went down or up on this board, in its own px: a pick or a pin's click carries it, so the page puts its bubble there. */
+let pointer = null;
+for (const type of ["pointerdown", "pointerup"]) addEventListener(type, (e) => (pointer = [Math.round(e.clientX), Math.round(e.clientY)]), true);
 /** What the page last said: the comments of this board, the one shown, whether a comment is being taken. */
 export const host = {
   threads: [],
   active: null,
   picking: false,
   send(msg) {
-    if (window.parent !== window && FROM) window.parent.postMessage({ tome: 1, board: BOARD, ...msg }, FROM);
+    const at = (msg.type === "pick" || msg.type === "pin") && pointer && !msg.at ? { at: pointer } : {};
+    if (window.parent !== window && FROM) window.parent.postMessage({ tome: 1, board: BOARD, ...msg, ...at }, FROM);
   },
   on(type, fn) {
     (handlers[type] ??= []).push(fn);
@@ -96,6 +100,14 @@ addEventListener("message", (e) => {
   if (m.type === "hello" || m.type === "pick") host.picking = Boolean(m.picking ?? m.on);
   for (const fn of handlers[m.type] ?? []) fn(m);
   if (m.type === "hello") for (const type of ["threads", "pick"]) for (const fn of handlers[type] ?? []) fn(m);
+  // The page opened a comment of this board: where its pin is now, for the page's bubble.
+  if ((m.type === "hello" || m.type === "threads") && m.place && host.active) {
+    requestAnimationFrame(() => {
+      const pin = document.querySelector(`.pin[data-thread="${CSS.escape(host.active)}"]`);
+      const r = pin?.getBoundingClientRect();
+      if (r && r.width) host.send({ type: "place", id: host.active, at: [Math.round(r.right), Math.round(r.top)] });
+    });
+  }
 });
 
 // The page's keys work while a board has the focus (a running board keeps its own).
@@ -111,8 +123,10 @@ export const forwardKeys = (own = () => false) =>
 
 /** A pin of a thread: the numbered mark the page's comments have. */
 export function pinEl(thread) {
-  const look = { pending: " pending", answered: " replied" }[thread.state] ?? "";
-  const b = el(`<button class="pin${look}${thread.id === host.active ? " on" : ""}">${Number(thread.n)}</button>`);
+  // An agent at work on it: the pin pulses, with what the agent does now beside it.
+  const look = thread.working ? " working" : ({ pending: " pending", answered: " replied" }[thread.state] ?? "");
+  const step = thread.working && thread.step ? `<span class="pin-step">${esc(String(thread.step))}</span>` : "";
+  const b = el(`<button class="pin${look}${thread.id === host.active ? " on" : ""}" data-thread="${esc(String(thread.id))}">${Number(thread.n)}${step}</button>`);
   b.addEventListener("click", (e) => {
     e.stopPropagation();
     host.send({ type: "pin", id: thread.id });
@@ -165,10 +179,12 @@ export function pickables(root, base, { loose = () => true } = {}) {
     },
     pins() {
       for (const p of root.querySelectorAll(".pin.placed")) p.remove();
+      for (const n of root.querySelectorAll(".working-place")) n.classList.remove("working-place");
       let free = 0;
       for (const th of host.threads) {
         const node = [...anchors.entries()].find(([, a]) => a.key && a.key === th.anchor?.key)?.[0];
         if (!node && !loose(th)) continue;
+        if (node && th.working) node.classList.add("working-place");
         const pin = pinEl(th);
         pin.classList.add("placed");
         if (node) {

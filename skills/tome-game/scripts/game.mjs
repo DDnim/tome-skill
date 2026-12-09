@@ -318,6 +318,9 @@ export function threadState(t) {
   if (lastOf(t)?.from !== "user") return "answered";
   return !t.sent ? "pending" : !t.taken ? "queued" : "taken";
 }
+/** The person's words added to a thread an agent took, since the agent last read it (comment-status, comment-reply). */
+const unheard = (t) => (t.taken && Number.isInteger(t.heard) ? t.messages.slice(t.heard).filter((m) => m.from === "user") : []);
+const MAX_STEPS = 40;
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 /** The order threads go to an agent: as they were sent; those sent together, as they were written. */
 const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a)?.at ?? "", lastOf(b)?.at ?? "") || a.n - b.n;
@@ -393,19 +396,55 @@ export class Comments {
     return thread;
   }
 
-  /** One more message in a thread. The person's opens it again, sent alone or kept pending; an agent's may resolve it. */
+  /**
+   * One more message in a thread. The person's opens it again, sent alone or kept pending, and starts a new
+   * round (the agent's steps go); sent while an agent works on it (taken), it is added to that work instead: the
+   * agent hears it at its next comment-status or comment-reply. An agent's may resolve it; it is refused while
+   * the person added words the agent has not heard (they are in the error, and now heard).
+   */
   say(id, from, words, { send = false, resolve = false } = {}) {
     const { data, thread } = this.find(id);
     const at = now();
-    thread.messages.push({ from, text: commentText(words), at });
+    const body = commentText(words);
+    if (from === "user" && send && !thread.resolved && threadState(thread) === "taken") {
+      thread.messages.push({ from, text: body, at });
+      this.store(data);
+      return { data, thread };
+    }
+    if (from !== "user") {
+      const added = unheard(thread);
+      if (added.length) {
+        thread.heard = thread.messages.length;
+        this.store(data);
+        throw new Fail("Invalid", `while you worked the person added: ${added.map((m) => JSON.stringify(m.text)).join(" ")} Take it in, then reply again.`);
+      }
+    }
+    thread.messages.push({ from, text: body, at });
     if (from === "user") {
       thread.sent = send ? at : null;
       thread.taken = null;
       thread.batch = null;
       thread.resolved = false;
+      thread.steps = [];
     } else if (resolve) thread.resolved = true;
     this.store(data);
     return { data, thread };
+  }
+
+  /**
+   * What the agent does now on a thread it took, in a line: the page shows it at the thread while it works.
+   * Returns, as `added`, what the person said to the thread since the agent last read it.
+   */
+  status(id, words) {
+    const { data, thread } = this.find(id);
+    if (thread.resolved || threadState(thread) !== "taken") throw new Fail("Invalid", "the comment is not one an agent took and works on");
+    const steps = (thread.steps ??= []);
+    steps.push({ text: commentText(words).slice(0, 300), at: now() });
+    if (steps.length > MAX_STEPS) steps.splice(0, steps.length - MAX_STEPS);
+    const added = unheard(thread);
+    thread.heard = thread.messages.length;
+    this.store(data);
+    return { data, thread, added };
   }
 
   /** Sends one pending thread, alone. */
@@ -475,6 +514,8 @@ export class Comments {
       if (mine.length === 0) continue;
       for (const thread of mine) {
         thread.taken = at;
+        thread.heard = thread.messages.length;
+        thread.steps = [];
         out.push({ data, thread });
       }
       this.store(data);
@@ -500,6 +541,7 @@ function describeThread(comments, root, thread) {
     replay: kept(a?.replay, "replay.json"),
     shot: kept(a?.shot, "png"),
     messages: thread.messages,
+    steps: thread.steps ?? [],
     state: threadState(thread),
     sent: Boolean(thread.sent),
     batch: thread.batch ?? null,
@@ -838,6 +880,8 @@ game.mjs library [FOLDER]               where the library is and what it holds; 
 
 game.mjs comments [FOLDER]              the open comments (of that game; none: of every game); --all: the resolved ones too
 game.mjs comments [FOLDER] --wait       wait until the person sends comments; prints them (the first, and also: the rest, in order) and ends
+game.mjs comment-status ID TEXT         while you work on a comment you took: what you do now, in a line, shown at it on the page;
+                                        prints what the person added to it meanwhile (added)
 game.mjs comment-reply ID TEXT          reply to a comment (TEXT "-": from stdin); --resolve also closes it
 game.mjs comment-resolve ID             close a comment; --reopen opens it again
 
@@ -1013,6 +1057,11 @@ async function main(argv) {
           await new Promise((r) => setTimeout(r, 2000));
         }
       }
+    }
+    if (command === "comment-status") {
+      if (words.length < 2) fail("comment-status needs a comment's id and a line");
+      const done = comments.status(words[0], words[1]);
+      return print({ id: done.thread.id, steps: done.thread.steps.length, added: done.added });
     }
     if (command === "comment-reply" || command === "comment-resolve") {
       if (words.length === 0) fail(`${command} needs a comment's id`);
