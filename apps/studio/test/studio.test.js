@@ -266,6 +266,33 @@ test("comments: kept, sent, taken by an agent in the order sent, answered", () =
   assert.throws(() => c.add({ anchor: null, text: "  ", send: true }), /no text/);
 });
 
+test("an agent at work: what it does shows, and words the person adds meanwhile reach it", () => {
+  const dir = work();
+  const c = new Comments(dir);
+  const x = c.add({ anchor: { thing: "人物/林雪.md" }, text: "年龄写清楚", send: true });
+  assert.throws(() => c.status(x.id, "在看"), /not one an agent took/);
+  const [got] = c.take(() => ({ id: "turn-1" }));
+  assert.deepEqual(got.steps, []);
+  assert.deepEqual(c.status(x.id, "  读 人物/林雪.md  ").added, []);
+  // Words the person adds while it works stay with the work: still taken, not taken again.
+  c.say(x.id, "user", "顺便写生日", { send: true });
+  assert.equal(threadState(c.load().threads[0]), "taken");
+  assert.deepEqual(c.take(() => ({ id: "turn-2" })), []);
+  const step = c.status(x.id, "改 年龄 一栏");
+  assert.deepEqual(step.added.map((m) => m.text), ["顺便写生日"]);
+  assert.deepEqual(step.thread.steps.map((s) => s.text), ["读 人物/林雪.md", "改 年龄 一栏"]);
+  // Added after the last step: the reply is refused once, saying them; then it goes.
+  c.say(x.id, "user", "星座也要", { send: true });
+  assert.throws(() => c.say(x.id, "agent", "改好了"), /"星座也要"/);
+  c.say(x.id, "agent", "年龄、生日、星座都写上了");
+  let t = c.load().threads[0];
+  assert.deepEqual([threadState(t), t.steps.length], ["answered", 2]);
+  // The person's next words start a new round: the steps go.
+  c.say(x.id, "user", "再短一点", { send: true });
+  t = c.load().threads[0];
+  assert.deepEqual([threadState(t), t.steps.length], ["queued", 0]);
+});
+
 test("an anchor keeps only what it may say", () => {
   assert.throws(() => cleanAnchor({ file: "../etc/passwd" }), /anchor\.file/);
   assert.throws(() => cleanAnchor("x"), /anchor/);

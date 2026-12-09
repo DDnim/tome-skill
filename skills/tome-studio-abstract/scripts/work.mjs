@@ -88,6 +88,9 @@ export function threadState(t) {
   if (lastOf(t)?.from !== "user") return "answered";
   return !t.sent ? "pending" : !t.taken ? "queued" : "taken";
 }
+/** The person's words added to a thread an agent took, since the agent last read them (comment-status, comment-reply). */
+const unheard = (t) => (t.taken && Number.isInteger(t.heard) ? t.messages.slice(t.heard).filter((m) => m.from === "user") : []);
+const MAX_STEPS = 40;
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a)?.at ?? "", lastOf(b)?.at ?? "") || a.n - b.n;
 
@@ -164,15 +167,50 @@ export class Comments {
     return thread;
   }
 
-  /** One more message. The person's opens it again (sent now, or kept pending); an agent's may resolve it. */
+  /**
+   * One more message. The person's opens it again (sent now, or kept pending) and starts a new round (the agent's
+   * steps go); sent while an agent works on it (taken), it is added to that work instead: the agent hears it at its
+   * next comment-status or comment-reply. An agent's may resolve it; it is refused while the person added words the
+   * agent has not heard (they are in the error, and now heard).
+   */
   say(id, from, text, { send = false, resolve = false } = {}) {
     const { data, thread } = this.find(id);
     const at = now();
-    thread.messages.push({ from, text: commentText(text), at });
-    if (from === "user") Object.assign(thread, { sent: send ? at : null, taken: null, batch: null, resolved: false });
+    const body = commentText(text);
+    if (from === "user" && send && !thread.resolved && !thread.run && threadState(thread) === "taken") {
+      thread.messages.push({ from, text: body, at });
+      this.store(data);
+      return thread;
+    }
+    if (from === "agent") {
+      const added = unheard(thread);
+      if (added.length) {
+        thread.heard = thread.messages.length;
+        this.store(data);
+        throw new Fail("Invalid", `while you worked the person added: ${added.map((m) => JSON.stringify(m.text)).join(" ")} Take it in, then reply again.`);
+      }
+    }
+    thread.messages.push({ from, text: body, at });
+    if (from === "user") Object.assign(thread, { sent: send ? at : null, taken: null, batch: null, resolved: false, steps: [] });
     else if (resolve) thread.resolved = true;
     this.store(data);
     return thread;
+  }
+
+  /**
+   * What the agent does now on a thread it took, in a line: the page shows it at the thread while it works.
+   * Returns {thread, added}: `added`, what the person said to it since the agent last read it.
+   */
+  status(id, text) {
+    const { data, thread } = this.find(id);
+    if (thread.resolved || thread.run || threadState(thread) !== "taken") throw new Fail("Invalid", "the comment is not one an agent took and works on");
+    const steps = (thread.steps ??= []);
+    steps.push({ text: commentText(text).slice(0, 300), at: now() });
+    if (steps.length > MAX_STEPS) steps.splice(0, steps.length - MAX_STEPS);
+    const added = unheard(thread);
+    thread.heard = thread.messages.length;
+    this.store(data);
+    return { thread, added };
   }
 
   /** Changes a thread as `fn` says, and keeps it. */
@@ -243,7 +281,7 @@ export class Comments {
     if (mine.length === 0) return [];
     const at = now();
     const turn = turnOf(mine);
-    for (const t of mine) Object.assign(t, { taken: at, turn: turn?.id ?? null });
+    for (const t of mine) Object.assign(t, { taken: at, turn: turn?.id ?? null, heard: t.messages.length, steps: [] });
     this.store(data);
     return mine;
   }

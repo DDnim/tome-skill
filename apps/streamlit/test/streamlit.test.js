@@ -189,7 +189,7 @@ test("review: pending ones change, go together, queue in order, and come back", 
   assert.deepEqual(list.map(said), ["alone, first in line", "first, changed", "third"]);
   assert.deepEqual(list.map((x) => x.batch), [null, all.batch, null]);
   assert.deepEqual(list.map((x) => x.state), ["taken", "taken", "taken"]);
-  assert.deepEqual(Object.keys(got.thread), ["id", "n", "app", "cwd", "file", "line", "element", "elements", "rect", "width", "messages", "state", "sent", "batch", "resolved"]);
+  assert.deepEqual(Object.keys(got.thread), ["id", "n", "app", "cwd", "file", "line", "element", "elements", "rect", "width", "messages", "steps", "state", "sent", "batch", "resolved"]);
   assert.equal((await take(1)).thread, null);
   assert.equal((await post({ op: "unsend", id: p1.id })).status, 400);
 
@@ -206,6 +206,41 @@ test("review: pending ones change, go together, queue in order, and come back", 
   comments.say(queued.id, "agent", "answered from the list");
   assert.equal((await take(1)).thread, null);
   assert.deepEqual(json(await post({ op: "send-all" })).threads, []);
+});
+
+test("an agent at work: what it does shows, and words the person adds meanwhile reach it", async () => {
+  const dir = appDir();
+  const file = path.join(dir, "app.py");
+  const app = new Apps().put({ id: Apps.idOf(file), file, cwd: dir, title: "t", python: "python3", streamlit: "1", args: [], at: "" });
+  const ctx = { build: "t", proxy: 4811 };
+  const post = (body) => handle(ctx, req("POST", `/api/comments?id=${app.id}`, body));
+  const take = () => handle(ctx, req("POST", `/api/comments/take?id=${app.id}&ms=0`));
+  const first = async () => json(await handle(ctx, req("GET", `/api/comments?id=${app.id}`))).threads[0];
+  const x = json(await post({ op: "new", anchor: null, text: "bigger", send: true })).thread;
+  const comments = new Comments();
+  // Only a comment an agent took.
+  assert.throws(() => comments.status(x.id, "looking"), /not one an agent took/);
+  const got = json(await take()).thread;
+  assert.deepEqual(got.steps, []);
+  assert.deepEqual(comments.status(x.id, "  reading app.py  ").added, []);
+  // Words the person adds while it works stay with the work: still taken, not queued again.
+  await post({ op: "say", id: x.id, text: "and bolder", send: true });
+  assert.equal(threadState(await first()), "taken");
+  assert.equal(json(await take()).thread, null);
+  const step = comments.status(x.id, "changing the title");
+  assert.deepEqual(step.added.map((m) => m.text), ["and bolder"]);
+  assert.deepEqual(step.thread.steps.map((s) => s.text), ["reading app.py", "changing the title"]);
+  // Added after the last step: the reply is refused once, saying them; then it goes.
+  await post({ op: "say", id: x.id, text: "blue, too", send: true });
+  assert.throws(() => comments.say(x.id, "agent", "done"), /"blue, too"/);
+  comments.say(x.id, "agent", "bigger, bolder and blue");
+  let t = await first();
+  assert.equal(threadState(t), "answered");
+  assert.equal(t.steps.length, 2);
+  // The person's next words start a new round: the steps go.
+  await post({ op: "say", id: x.id, text: "smaller again", send: true });
+  t = await first();
+  assert.deepEqual([threadState(t), t.steps.length], ["queued", 0]);
 });
 
 test("every word the page says has its 中文 and 日本語", () => {

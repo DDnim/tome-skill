@@ -144,16 +144,25 @@ component, not at module level. A working set is in the chinese-explainer-video 
   - `line`: `line: {from, to}`: the user changed the segment's line. Write the new line where `howto` says,
     keeping the project's rules for lines; make its voice again; check what the check says; reply.
   - `picture`: `rect` [x, y, w, h] in video px on the still of `frame`, `element` (the movable element clicked:
-    `{id, box}`) or null for an area. Look at `still` (the PNG) to see the place.
+    `{id, box}`) or null for an area. Look at `still` (the PNG) to see the place. On the page, pointing at the
+    picture stays on until Esc: the user picks one place after another, writing in a bubble beside each (the
+    words of one left for the next are kept pending).
   - `recording`: `recording: {file, seconds, path}`: the user recorded the segment's voice (a mono 16-bit WAV
     at the microphone's rate, quiet trimmed) and wants it used instead of the made one. Make it the segment's voice
     the way `howto` says (the timing follows its length), keep the line as it is (what was said may differ from
     it; do not rewrite the line or check the words unless asked), draw the stills again, reply with its length
     against the old one.
   - `segment`: about the segment as a whole; with no segment, about the whole video.
-  Also `still`, `layout` (the file), `howto`, `messages`, `state` and `batch`. `state`: `pending` (kept by the
+  Also `still`, `layout` (the file), `howto`, `messages`, `steps` (what you said you did on it this round, by
+  `comment-status`), `state` and `batch`. `state`: `pending` (kept by the
   user, not sent: leave it), `queued` (sent, no agent has taken it yet), `taken` (an agent got it), `answered`
   (you spoke last). `batch`: the same id on the threads sent together; null for one sent alone.
+- `comment-status <id> "<line>"`: while you work on a thread you took, what you do now, in a short line ("making
+  S03's voice again", "moving title 40px up"). The page shows it at the thread's pin, in its bubble and in the
+  panel as you go, so the user watches the work. Say one when you start on a thread and one at each step that
+  takes a while. It prints `added`: words the user wrote to that thread while you worked; take them in. A reply
+  is refused once while there are such words you have not seen (they are in the error): take them in, then
+  reply again.
 - `comment-reply <id> "<text>"` (or `-` for stdin): your answer, shown on the page at once. Reply after the change
   is made and looked at, in a sentence or two: what changed, the check's numbers when there are any. `--resolve`
   closes it too; otherwise the user resolves it.

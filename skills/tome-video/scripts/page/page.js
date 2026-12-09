@@ -6,6 +6,7 @@ const ZH = /^zh/i.test(navigator.language);
 const T = ZH
   ? {
       projects: "视频工程", none: "还没有打开的工程。让 Agent 运行 video.mjs open <工程目录>。", back: "工程列表",
+      working: "Agent 在改", add: "补充", addHint: "补一句：Agent 下一步就会看到。", close: "关闭", newOne: "新的", nextHint: "接着点下一处：这一条会先攒着。",
       comment: "交互", rendering: "渲染中…", old: "画面已过期（代码或位置改了）", noStill: "还没有静帧", rerender: "重画这一帧",
       rerenderAll: "重画全部", frame: "帧", play: "听这句", inVideo: "在成片里看", line: "台词", lineChanged: "台词改了，还没发给 Agent",
       sendLine: "发给 Agent：改台词、重新生成语音", lineNote: "补充说明（可不填）", revert: "还原",
@@ -33,6 +34,7 @@ const T = ZH
     }
   : {
       projects: "Video projects", none: "No project is open. Ask the agent to run video.mjs open <folder>.", back: "Projects",
+      working: "Agent working", add: "Add", addHint: "Add a word: the agent hears it at its next step.", close: "Close", newOne: "New", nextHint: "Click the next place to go on: this one is kept pending.",
       comment: "Interact", rendering: "Rendering…", old: "Out of date (code or a move changed)", noStill: "No still yet", rerender: "Draw again",
       rerenderAll: "Draw all again", frame: "frame", play: "Play line", inVideo: "Watch in the video", line: "Line", lineChanged: "The line changed and is not sent yet",
       sendLine: "Send to Agent: change the line, make the voice again", lineNote: "Anything to add (optional)", revert: "Revert",
@@ -88,6 +90,11 @@ const stateOf = (x) => (lastOf(x)?.from !== "user" ? "answered" : !x.sent ? "pen
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 /** The order comments go to an agent: as they were sent; those sent together, as they were written. */
 const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a)?.at ?? "", lastOf(b)?.at ?? "") || a.n - b.n;
+/** How long an agent that took a comment and said nothing since counts as working on it. */
+const WORKING_MS = 15 * 60 * 1000;
+/** An agent took it and spoke of it lately (comment-status), or took it lately: it works on it now. */
+const working = (x) => !x.resolved && stateOf(x) === "taken" && Date.now() - Date.parse(x.steps?.length ? x.steps[x.steps.length - 1].at : x.taken) < WORKING_MS;
+const DOTS = '<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>';
 const hhmm = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /** The keys: send one, keep it pending, send everything pending. */
@@ -126,6 +133,8 @@ const S = {
   id: null, p: null, rev: null, cur: null, frame: null, commenting: false, sel: null, threads: [], listening: false,
   texts: {}, // a comment box's words, by its key, while they are written
   editing: null, // the pending comment being rewritten
+  draft: null, // the place picked on the picture whose words are being written: {rect, element, segment, frame, version}
+  active: null, // the thread opened from its pin, shown in the bubble
   drafts: {}, // segment → edited line
   asked: new Set(), // frames already asked to render while the still is missing / old
 };
@@ -153,6 +162,12 @@ async function showProject(id) {
   loadComments();
   watch();
   setInterval(loadComments, 2500);
+  // An agent that stops speaking of a comment for a while no longer shows as working on it.
+  setInterval(() => {
+    if (!S.threads.some((t) => stateOf(t) === "taken")) return;
+    renderPins();
+    renderReview();
+  }, 60000);
   // Every segment's still, so the list has pictures: the missing ones first.
   ask(S.p.segments.map((s) => s.frame).filter((f) => !stillOf(f)));
 }
@@ -188,9 +203,11 @@ async function loadComments() {
     S.threads = v.threads;
     S.listening = v.listening;
     if (S.editing && !S.threads.some((t) => t.id === S.editing && !t.resolved && stateOf(t) === "pending")) S.editing = null;
+    if (S.active && !S.threads.some((t) => t.id === S.active && !t.resolved)) S.active = null;
     renderReview();
     renderSide();
     renderPins();
+    renderBubble();
     renderSegs();
   } catch {
     // try again later
@@ -276,6 +293,9 @@ function renderSegs() {
 
 function pick(id, scroll = false) {
   if (S.play) return seekPlay(segById(id).start);
+  // Another segment: the place in hand gives way (its words kept pending), the opened thread is put down.
+  if (S.draft) void keepDraft();
+  S.active = null;
   stopAround();
   S.view = null;
   S.cur = id;
@@ -296,6 +316,7 @@ function layoutStage() {
   R.stage.style.height = `${(w * S.p.height) / S.p.width}px`;
   placeBoxes();
   renderPins();
+  placeBubble();
 }
 
 function renderStage() {
@@ -329,6 +350,7 @@ function renderStage() {
   R.stage.classList.toggle("commenting", S.commenting);
   R.stage.onpointerdown = stageDown;
   R.stage.ondblclick = stageDbl;
+  renderBubble();
   layoutStage();
 }
 
@@ -489,7 +511,7 @@ function stageDbl(e) {
 }
 
 function stageDown(e) {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || e.target.closest(".bubble")) return;
   if (!S.commenting) {
     if (e.target === R.stage || e.target.classList.contains("still")) {
       S.sel = null;
@@ -498,7 +520,7 @@ function stageDown(e) {
     }
     return;
   }
-  if (e.target.closest(".popover") || e.target.closest(".pin")) return;
+  if (e.target.closest(".pin")) return;
   e.preventDefault();
   const [x0, y0] = stagePoint(e);
   const area = el("div", { class: "area" });
@@ -520,54 +542,154 @@ function stageDown(e) {
       rect = element ? element.box : [x0 - 20, y0 - 20, 40, 40];
       Object.assign(area.style, { left: `${rect[0] * scale}px`, top: `${rect[1] * scale}px`, width: `${rect[2] * scale}px`, height: `${rect[3] * scale}px` });
     }
-    popover(rect, element, area);
+    pickPlace(rect, element, area);
   };
   window.addEventListener("pointermove", mv);
   window.addEventListener("pointerup", up);
 }
 
-function popover(rect, element, area) {
-  const ta = el("textarea", { rows: 3, placeholder: T.write });
-  const close = () => {
-    pop.remove();
-    area.remove();
-  };
-  // `how`: "send" (alone, now), "pend" (kept pending), "all" (kept, then everything pending sent together).
-  const go = async (how) => {
-    if (!ta.value.trim()) return ta.focus();
-    await api(`/api/comments?id=${S.id}`, { op: "new", send: how === "send", text: ta.value, anchor: { segment: S.cur, frame: S.frame, kind: "picture", rect: rect.map(Math.round), element, version: viewing() } });
-    close();
-    if (how === "all") await sendAll();
-    loadComments();
-  };
-  const pop = el("div", { class: "popover", onpointerdown: (e) => e.stopPropagation() },
-    element ? el("div", { class: "small dim" }, `${T.element}: ${element.id}`) : null, ta,
-    el("div", { class: "row", style: "margin-top:6px" }, el("button", { onclick: close }, T.cancel), el("span", { class: "grow" }), el("button", { onclick: () => go("pend") }, T.addPending, el("kbd", {}, KEY.pend)), el("button", { class: "primary", onclick: () => go("send") }, T.send, el("kbd", {}, KEY.send))));
-  const left = Math.min((rect[0] + rect[2]) * scale + 8, R.stage.clientWidth - 310);
-  const top = Math.min(rect[1] * scale, R.stage.clientHeight - 150);
-  Object.assign(pop.style, { left: `${Math.max(4, left)}px`, top: `${Math.max(4, top)}px` });
-  R.stage.append(pop);
-  ta.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") close();
-    const how = keyAction(e);
-    if (!how) return;
+/** A place picked on the picture: the one in hand gives way (its words kept pending), this one opens in the bubble. Pointing stays on. */
+async function pickPlace(rect, element, area) {
+  area.remove();
+  await keepDraft();
+  S.draft = { rect: rect.map(Math.round), element, segment: S.cur, frame: S.frame, version: viewing() };
+  S.active = null;
+  renderPins();
+  renderBubble();
+  R.bubble?.querySelector("textarea")?.focus();
+}
+
+const draftAnchor = (d) => ({ segment: d.segment, frame: d.frame, kind: "picture", rect: d.rect, element: d.element, version: d.version });
+
+/** The place in hand goes: its words kept pending, if it has any. */
+async function keepDraft() {
+  const d = S.draft;
+  if (!d) return;
+  S.draft = null;
+  const text = (S.texts.new ?? "").trim();
+  if (!text) return;
+  S.texts.new = "";
+  try {
+    await post({ op: "new", send: false, text, anchor: draftAnchor(d) });
+  } catch (e) {
+    S.draft = d;
+    S.texts.new = text;
+    alertLine(e.message);
+  }
+  loadComments();
+}
+
+/** Closes the bubble: the place in hand kept pending (or dropped when empty), the opened thread put down. */
+async function closeBubble() {
+  if (S.draft) await keepDraft();
+  else S.active = null;
+  renderPins();
+  renderBubble();
+  renderSide();
+}
+
+/** A pin opens its thread in the bubble beside it (and shows it in the panel). */
+function openThread(id) {
+  if (S.draft) void keepDraft();
+  S.active = id;
+  renderPins();
+  renderBubble();
+  renderSide();
+  document.getElementById(`t-${id}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+/** What the bubble shows: the place in hand ({draft}), or the opened thread ({thread}) when it is on this segment's picture. */
+function bubbleSubject() {
+  if (S.play) return null;
+  if (S.draft) return S.draft.segment === S.cur ? { draft: S.draft } : null;
+  const t = S.threads.find((x) => x.id === S.active && !x.resolved);
+  return t && t.anchor?.kind === "picture" && t.anchor.segment === S.cur && t.anchor.rect ? { thread: t } : null;
+}
+const bubbleOn = (id) => bubbleSubject()?.thread?.id === id;
+
+function renderBubble() {
+  const had = R.bubble?.contains(document.activeElement) ? document.activeElement : null;
+  const focused = had ? [had.dataset.key, had.selectionStart, had.selectionEnd] : null;
+  R.bubble?.remove();
+  R.bubble = null;
+  const s = bubbleSubject();
+  if (!s || !R.stage) return;
+  let kids;
+  if (s.draft) {
+    const go = (how) =>
+      submitBox("new", how, async (text, send) => {
+        const d = S.draft;
+        S.draft = null;
+        try {
+          await post({ op: "new", send, text, anchor: draftAnchor(d) });
+        } catch (e) {
+          S.draft = d;
+          throw e;
+        }
+      });
+    kids = [
+      el("div", { class: "head" }, chip("pending", T.newOne), s.draft.element ? el("span", { class: "small dim" }, `${T.element}: ${s.draft.element.id}`) : null, el("span", { class: "grow" }), el("button", { class: "link close", title: `${T.close} (esc)`, onclick: closeBubble }, "×")),
+      el("div", { style: "margin-top:6px" }, box("new", T.write, 3, go)),
+      el("div", { class: "row", style: "margin-top:6px" }, el("span", { class: "grow" }), ...boxButtons(go)),
+      S.commenting ? el("div", { class: "small dim", style: "margin-top:6px" }, T.nextHint) : null,
+    ];
+  } else kids = [threadView(s.thread, true)];
+  const b = el("div", { class: "bubble", onpointerdown: (e) => e.stopPropagation(), ondblclick: (e) => e.stopPropagation() }, ...kids);
+  b.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || S.editing) return;
     e.preventDefault();
     e.stopPropagation();
-    go(how);
+    closeBubble();
   });
-  ta.focus();
+  R.bubble = b;
+  R.stage.append(b);
+  placeBubble();
+  if (focused) {
+    const again = b.querySelector(`textarea[data-key="${CSS.escape(focused[0] ?? "")}"]`);
+    if (again) {
+      again.focus();
+      again.setSelectionRange(focused[1], focused[2]);
+    }
+  }
+}
+
+/** Puts the bubble beside its place on the picture (a sheet along the bottom on a phone). */
+function placeBubble() {
+  const b = R.bubble;
+  const s = bubbleSubject();
+  if (!b || !s) return;
+  if (matchMedia("(max-width: 699px)").matches) {
+    b.style.left = b.style.top = b.style.maxHeight = "";
+    return;
+  }
+  const [x, y, w] = s.draft ? s.draft.rect : s.thread.anchor.rect;
+  const W = R.stage.clientWidth;
+  const H = R.stage.clientHeight;
+  b.style.maxHeight = `${Math.max(120, H - 8)}px`;
+  const bw = b.offsetWidth;
+  const bh = b.offsetHeight;
+  let left = (x + w) * scale + 14;
+  if (left + bw > W - 4) left = x * scale - bw - 14;
+  left = Math.max(4, Math.min(left, W - bw - 4));
+  const top = Math.max(4, Math.min(y * scale, H - bh - 4));
+  Object.assign(b.style, { left: `${left}px`, top: `${top}px` });
 }
 
 function renderPins() {
   if (!R.pins) return;
+  const spot = ([x, y, w, h], cls) => el("div", { class: cls, style: `left:${x * scale}px;top:${y * scale}px;width:${w * scale}px;height:${h * scale}px` });
+  const here = S.threads.filter((t) => t.anchor?.kind === "picture" && t.anchor.segment === S.cur && t.anchor.rect);
   R.pins.replaceChildren(
-    ...S.threads
-      .filter((t) => t.anchor?.kind === "picture" && t.anchor.segment === S.cur && t.anchor.rect)
-      .map((t) => {
-        const [x, y, w] = t.anchor.rect;
-        const look = t.resolved ? " done" : { pending: " pending", answered: " replied" }[stateOf(t)] ?? "";
-        return el("div", { class: "pin" + look, style: `left:${(x + w) * scale}px;top:${y * scale}px`, title: t.messages[0]?.text ?? "", onclick: () => document.getElementById(`t-${t.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" }) }, t.n);
-      }),
+    // The place in hand, and where the agent works now.
+    ...(S.draft && S.draft.segment === S.cur ? [spot(S.draft.rect, "area")] : []),
+    ...here.filter(working).map((t) => spot(t.anchor.rect, "area working")),
+    ...here.map((t) => {
+      const [x, y, w] = t.anchor.rect;
+      const busy = working(t);
+      const look = t.resolved ? " done" : busy ? " working" : ({ pending: " pending", answered: " replied" }[stateOf(t)] ?? "");
+      const step = busy && t.steps?.length && !bubbleOn(t.id) ? el("span", { class: "pin-step" }, t.steps[t.steps.length - 1].text) : null;
+      return el("div", { class: "pin" + look + (t.id === S.active ? " on" : ""), style: `left:${(x + w) * scale}px;top:${y * scale}px`, title: t.messages[0]?.text ?? "", onclick: () => openThread(t.id) }, t.n, step);
+    }),
   );
 }
 
@@ -1283,8 +1405,18 @@ function renderReview() {
   const open = S.threads.filter((t) => !t.resolved);
   const queued = open.filter((t) => stateOf(t) === "queued").length;
   const pending = open.filter((t) => stateOf(t) === "pending").length;
-  R.pill.className = "agent-pill" + (S.listening ? " on" : queued ? " queued" : "");
-  R.pill.replaceChildren(el("span", { class: "dot", "aria-hidden": "true" }), ...(S.listening ? [T.pillOn] : queued ? [el("b", {}, T.pillQueued(queued)), ` · ${T.pillOff}`] : [T.pillOff]));
+  const busy = open.filter(working);
+  if (busy.length) {
+    // Those the agent took together, and how many of them it answered.
+    const last = busy.map((t) => t.taken).sort().pop();
+    const group = S.threads.filter((t) => t.taken === last);
+    const done = group.filter((t) => t.resolved || stateOf(t) === "answered").length;
+    R.pill.className = "agent-pill working";
+    R.pill.replaceChildren(el("span", { class: "dot", "aria-hidden": "true" }), T.working, group.length > 1 ? ` · ${done}/${group.length}` : "");
+  } else {
+    R.pill.className = "agent-pill" + (S.listening ? " on" : queued ? " queued" : "");
+    R.pill.replaceChildren(el("span", { class: "dot", "aria-hidden": "true" }), ...(S.listening ? [T.pillOn] : queued ? [el("b", {}, T.pillQueued(queued)), ` · ${T.pillOff}`] : [T.pillOff]));
+  }
   R.sendAll.disabled = pending === 0;
   R.sendAll.replaceChildren(T.sendAll, " ", el("span", { class: "n" }, pending), ...(pending ? [el("kbd", {}, KEY.all)] : []));
 }
@@ -1349,15 +1481,26 @@ async function saveEdit(t) {
   loadComments();
 }
 
-function threadView(t) {
+/** What the agent did on a thread this round (comment-status), the last one going on while it works. */
+function stepsView(t, all) {
+  const steps = t.steps ?? [];
+  if (!steps.length) return null;
+  const busy = working(t);
+  const shown = all ? steps : steps.slice(-4);
+  return el("ul", { class: "steps" }, shown.map((x, i) => el("li", { class: busy && i === shown.length - 1 ? "now" : null }, el("span", {}, x.text), el("span", { class: "meta" }, hhmm(x.at)))));
+}
+
+/** One comment, as its state shows it: in the panel, or in the bubble (`inBubble`) beside its place. */
+function threadView(t, inBubble = false) {
   const a = t.anchor;
+  const busy = working(t);
   const kind = a?.kind === "recording" ? T.kindRecording : a?.kind === "version" ? T.kindVersion : a?.kind === "line" ? T.kindLine : a?.kind === "text" ? T.kindText : a?.kind === "picture" ? T.kindPicture : a ? T.kindSegment : "";
   const st = t.resolved ? null : stateOf(t);
   const editing = st === "pending" && S.editing === t.id;
   const done = (p) => p.then(loadComments).catch((e) => alertLine(e.message));
   const head = st === "pending" ? [chip("pending", T.stPending)]
     : st === "queued" ? [chip("queued", T.stQueued, CLOCK_ICON)]
-    : st === "taken" ? [chip("got", T.stGot, CHECK_ICON), el("span", { class: "meta" }, hhmm(t.taken))]
+    : st === "taken" ? [busy ? chip("working", T.working, DOTS) : chip("got", T.stGot, CHECK_ICON), el("span", { class: "meta" }, hhmm(t.taken))]
     : st === "answered" ? [chip("replied", T.stReplied)] : [];
   let foot;
   if (editing) {
@@ -1375,6 +1518,13 @@ function threadView(t) {
     foot = [el("div", { style: "margin-top:6px" }, ta), el("div", { class: "row", style: "margin-top:4px" }, el("span", { class: "grow" }), el("button", { onclick: () => stopEdit(t) }, T.cancel, el("kbd", {}, "esc")), el("button", { class: "primary", onclick: () => saveEdit(t) }, T.save, el("kbd", {}, KEY.send)))];
   } else if (st === "pending") {
     foot = [el("div", { class: "row acts" }, el("button", { class: "link", onclick: () => startEdit(t) }, T.edit), el("button", { class: "link", onclick: () => done(post({ op: "drop", id: t.id })) }, T.del), el("span", { class: "grow" }), el("button", { onclick: () => done(post({ op: "send", id: t.id })) }, T.sendOne))];
+  } else if (!inBubble && bubbleOn(t.id)) {
+    foot = []; // written to in the bubble beside its place
+  } else if (st === "taken") {
+    // Words for the agent working on it: they go at once, and it hears them at its next step.
+    const key = `reply:${t.id}`;
+    const go = () => submitBox(key, "send", (text) => post({ op: "say", id: t.id, text, send: true }));
+    foot = [el("div", { style: "margin-top:6px" }, box(key, T.addHint, 1, go)), el("div", { class: "row", style: "margin-top:4px" }, el("span", { class: "grow" }), el("button", { class: "primary", onclick: go }, T.add, el("kbd", {}, KEY.send)))];
   } else {
     const key = `reply:${t.id}`;
     const go = (how) => submitBox(key, how, (text, send) => post({ op: "say", id: t.id, text, send }));
@@ -1384,13 +1534,18 @@ function threadView(t) {
         st === "queued" ? el("button", { class: "link", onclick: () => done(post({ op: "unsend", id: t.id })) }, T.withdraw) : null,
         el("span", { class: "grow" }), ...boxButtons(go))];
   }
-  const look = st === "pending" ? " pending" : st === "answered" ? " replied" : "";
-  return el("div", { class: "thread" + (st ? " " + st : "") + (a?.segment === S.cur ? " here" : "") + (t.resolved ? " resolved" : ""), id: `t-${t.id}` },
-    el("div", { class: "head" }, el("span", { class: "n" + look }, t.n), a ? el("a", { href: "#", onclick: (e) => (e.preventDefault(), pick(a.segment, true)) }, a.segment) : null, el("span", {}, kind), a?.version ? el("span", {}, `v ${a.version}`) : null, a?.element ? el("span", {}, a.element.id) : null, editing ? el("span", {}, T.editing) : null, el("span", { class: "grow" }), ...head),
+  const look = busy ? " working" : st === "pending" ? " pending" : st === "answered" ? " replied" : "";
+  const said = (m) => el("div", { class: "msg " + m.from }, el("div", { class: "who" }, m.from === "agent" ? "Agent" : "You"), m.text);
+  const messages = editing ? t.messages.slice(0, -1) : t.messages;
+  // The agent's steps this round come before its answer.
+  const words = st === "answered" && t.steps?.length ? [...messages.slice(0, -1).map(said), stepsView(t, inBubble), said(lastOf(t))] : [...messages.map(said), stepsView(t, inBubble)];
+  const close = inBubble ? el("button", { class: "link close", title: `${T.close} (esc)`, onclick: closeBubble }, "×") : null;
+  return el("div", { class: "thread" + (st ? " " + st : "") + (busy ? " working" : "") + (a?.segment === S.cur ? " here" : "") + (t.resolved ? " resolved" : ""), id: inBubble ? null : `t-${t.id}` },
+    el("div", { class: "head" }, el("span", { class: "n" + look }, t.n), a ? el("a", { href: "#", onclick: (e) => (e.preventDefault(), pick(a.segment, true)) }, a.segment) : null, el("span", {}, kind), a?.version ? el("span", {}, `v ${a.version}`) : null, a?.element ? el("span", {}, a.element.id) : null, editing ? el("span", {}, T.editing) : null, el("span", { class: "grow" }), ...head, close),
     a?.kind === "line" ? el("div", { class: "diff" }, el("del", {}, a.line.from), el("br"), el("ins", {}, a.line.to)) : null,
     a?.kind === "text" ? el("div", { class: "diff" }, el("del", {}, a.text.from), el("br"), el("ins", {}, a.text.to)) : null,
     a?.kind === "recording" ? el("div", { class: "diff" }, "🎙 ", a.recording.file, a.recording.seconds ? ` · ${a.recording.seconds} s` : "") : null,
-    (editing ? t.messages.slice(0, -1) : t.messages).map((m) => el("div", { class: "msg " + m.from }, el("div", { class: "who" }, m.from === "agent" ? "Agent" : "You"), m.text)),
+    words,
     ...foot);
 }
 
@@ -1470,6 +1625,7 @@ function onKey(e) {
     const at = list.findIndex((v) => v.id === (viewing() ?? versionsOf(S.cur).chosen));
     showVersion(list[(at + (e.shiftKey ? list.length - 1 : 1)) % list.length].id);
   } else if (e.key === "Enter" && viewing()) R.under.querySelector(".versions button.primary")?.click();
+  else if (e.key === "Escape" && (S.draft || bubbleSubject())) closeBubble();
   else if (e.key === "Escape" && S.trim) {
     S.trim = null;
     renderRec();

@@ -4,12 +4,13 @@
   --stage: #e9e8e4; --sel: #2f6fd6; --sel-wash: rgba(47, 111, 214, 0.12);
   --accent: #2f7d5b; --accent-text: #ffffff; --pin: #e0892b; --pin-wash: rgba(224, 137, 43, 0.14); --new: #3fb57a; --bad: #c8473b;
   --pin-text: #98520e; --queue: #2f6db0; --queue-text: #245a94; --queue-wash: rgba(47, 109, 176, 0.09); --replied-text: #22694a; --pending-line: #e6b07a; --new-wash: rgba(63, 181, 122, 0.1);
+  --work: #6b4fd6; --work-text: #5a3fc0; --work-wash: rgba(107, 79, 214, 0.1);
   --mono: "SF Mono", ui-monospace, Menlo, monospace;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #171716; --panel: #212120; --line: #333230; --text: #ecebe7; --dim: #9a9892; --wash: #2a2a28; --stage: #0f0f0e; --sel: #5d93ea; --sel-wash: rgba(93, 147, 234, 0.16); --accent: #4fb98a; --accent-text: #10130f; --pin-wash: rgba(224, 137, 43, 0.2); --bad: #e5675a;
-    --pin-text: #f0a65a; --queue: #6fa3e0; --queue-text: #8db8ea; --queue-wash: rgba(111, 163, 224, 0.14); --replied-text: #6fd0a2; --pending-line: #9a6a3a; --new-wash: rgba(63, 181, 122, 0.14); }
+    --pin-text: #f0a65a; --queue: #6fa3e0; --queue-text: #8db8ea; --queue-wash: rgba(111, 163, 224, 0.14); --replied-text: #6fd0a2; --pending-line: #9a6a3a; --new-wash: rgba(63, 181, 122, 0.14); --work: #9a84f0; --work-text: #b8a8f5; --work-wash: rgba(154, 132, 240, 0.16); }
 }
 html, body { margin: 0; height: 100%; }
 [hidden] { display: none !important; }
@@ -73,7 +74,14 @@ kbd { font-size: 11px; opacity: 0.6; margin-left: 4px; }
 /* a pending comment's number is drawn hollow; one the agent answered is green */
 .pin.pending { box-sizing: border-box; background: var(--panel); color: var(--pin-text); border: 1.5px dashed var(--pin); line-height: 19px; }
 .pin.replied { background: var(--accent); }
-.popover { position: absolute; z-index: 6; width: 300px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25); }
+/* The thread in hand, beside its place on the picture (a sheet along the bottom on a phone). */
+.bubble { position: absolute; z-index: 6; width: 320px; box-sizing: border-box; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: 0 10px 32px rgba(0, 0, 0, 0.25); font-size: 13px; cursor: auto; user-select: text; }
+.bubble .head { font-size: 12px; color: var(--dim); display: flex; gap: 6px; align-items: center; }
+.bubble .thread { border: 0; padding: 0; margin: 0; background: transparent; }
+.bubble .close { font-size: 16px; line-height: 1; }
+@media (max-width: 699px) {
+  .bubble { position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto; max-height: 60vh; border-radius: 14px 14px 0 0; padding-bottom: 16px; }
+}
 .under { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
 .scrub input[type=range] { flex: 1; min-width: 160px; }
 .inspector { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel); }
@@ -152,3 +160,32 @@ button.link:hover { color: var(--text); }
 .rec .err { color: var(--bad); }
 .recrow.trimming { background: var(--sel-wash); border-radius: 6px; padding: 6px; margin: 0 -6px; }
 .recrow canvas.trim { cursor: ew-resize; height: 72px; touch-action: none; }
+
+/* -- an agent at work -- */
+.agent-pill.working { color: var(--work-text); background: var(--work-wash); }
+.agent-pill.working .dot { background: var(--work); border-color: var(--work); animation: tome-pulse 1.2s infinite; }
+.area.working { border-style: dashed; border-color: var(--work); background: var(--work-wash); animation: tome-march 1.2s infinite; }
+.pin.working { background: var(--work); animation: tome-ring 1.6s infinite; }
+.pin.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--pin); }
+.pin-step { position: absolute; left: calc(100% + 6px); top: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 8px; border-radius: 11px; background: var(--panel); color: var(--work-text); font-size: 12px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2); pointer-events: none; }
+.chip.working { background: var(--work-wash); color: var(--work-text); }
+.thread.working { border-color: var(--work); }
+.thread .n.working { background: var(--work); }
+.dots { display: inline-flex; gap: 2px; }
+.dots i { width: 4px; height: 4px; border-radius: 2px; background: currentColor; animation: tome-dot 1.2s infinite; }
+.dots i:nth-child(2) { animation-delay: 0.2s; }
+.dots i:nth-child(3) { animation-delay: 0.4s; }
+.steps { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; }
+.steps li { display: flex; gap: 6px; align-items: baseline; padding: 1px 0; color: var(--dim); }
+.steps li::before { content: "✓"; flex: none; width: 12px; color: var(--new); font-weight: 700; }
+.steps li span:first-child { flex: 1; overflow-wrap: anywhere; }
+.steps li.now { color: var(--text); }
+.steps li.now::before { content: "●"; color: var(--work); animation: tome-pulse 1.2s infinite; }
+.bubble .steps { max-height: 12em; overflow-y: auto; }
+@keyframes tome-pulse { 50% { opacity: 0.35; } }
+@keyframes tome-dot { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
+@keyframes tome-ring { 0% { box-shadow: 0 0 0 0 rgba(107, 79, 214, 0.5); } 100% { box-shadow: 0 0 0 10px rgba(107, 79, 214, 0); } }
+@keyframes tome-march { 50% { border-color: var(--work-wash); } }
+@media (prefers-reduced-motion: reduce) {
+  .pin.working, .area.working, .dots i, .steps li.now::before, .agent-pill.working .dot { animation: none; }
+}
