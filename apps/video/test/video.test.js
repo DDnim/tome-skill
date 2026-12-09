@@ -457,6 +457,32 @@ test("comments: saved, sent, taken once, answered, resolved", async () => {
   assert.equal((await comment({ op: "send", id: "nothing" })).status, 404);
 });
 
+test("comments: an agent at work shows what it does, and words the person adds meanwhile reach it", async () => {
+  const p = await opened();
+  const comment = (b) => p.post("/api/comments", b);
+  const made = json(await comment({ op: "new", anchor: { segment: "S01", frame: 30, kind: "picture", rect: [1, 2, 3, 4] }, text: "bigger", send: true })).thread;
+  // Only a comment an agent took.
+  await assert.rejects(cli("comment-status", made.id, "looking"), /not one an agent took/);
+  assert.deepEqual((await p.take()).thread.steps, []);
+  assert.deepEqual((await cli("comment-status", made.id, "  reading Title.tsx  ")).added, []);
+  // Words added while it works stay with the work: still taken, not queued again.
+  await comment({ op: "say", id: made.id, text: "and bolder", send: true });
+  assert.equal(threadState((await p.threads())[0]), "taken");
+  assert.deepEqual(await p.take(1), { thread: null });
+  const step = await cli("comment-status", made.id, "changing the title's size");
+  assert.deepEqual([step.steps, step.added.map((m) => m.text)], [2, ["and bolder"]]);
+  // Added after the last step: the reply is refused once, saying them; then it goes.
+  await comment({ op: "say", id: made.id, text: "blue, too", send: true });
+  await assert.rejects(cli("comment-reply", made.id, "done"), /"blue, too"/);
+  await cli("comment-reply", made.id, "bigger, bolder and blue");
+  let [t] = await p.threads();
+  assert.deepEqual([threadState(t), t.steps.map((x) => x.text)], ["answered", ["reading Title.tsx", "changing the title's size"]]);
+  // The person's next words start a new round: the steps go.
+  await comment({ op: "say", id: made.id, text: "smaller again", send: true });
+  [t] = await p.threads();
+  assert.deepEqual([threadState(t), t.steps.length], ["queued", 0]);
+});
+
 test("comments: some kinds need no words", async () => {
   const p = await opened();
   const words = async (anchor) => json(await p.post("/api/comments", { op: "new", anchor: { segment: "S01", ...anchor }, text: "" })).thread.messages[0].text;
@@ -544,7 +570,7 @@ test("review: pending ones change, go together, queue in order, and come back", 
   assert.deepEqual(list.map(said), ["alone, first in line", "first, changed", "third"]);
   assert.deepEqual(list.map((x) => x.batch), [null, all.batch, null]);
   assert.deepEqual(list.map((x) => x.state), ["taken", "taken", "taken"]);
-  assert.deepEqual(Object.keys(got.thread), ["id", "n", "project", "kind", "segment", "frame", "rect", "element", "line", "text", "recording", "still", "layout", "version", "versions", "howto", "messages", "state", "sent", "batch", "resolved"]);
+  assert.deepEqual(Object.keys(got.thread), ["id", "n", "project", "kind", "segment", "frame", "rect", "element", "line", "text", "recording", "still", "layout", "version", "versions", "howto", "messages", "steps", "state", "sent", "batch", "resolved"]);
   assert.deepEqual(await p.take(1), { thread: null });
   assert.equal((await post({ op: "unsend", id: p1.id })).status, 400);
 
