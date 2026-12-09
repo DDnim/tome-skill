@@ -22,7 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { PageServer, refuse } from "./page-server.mjs";
+import { PageServer, queueOf, refuse } from "./page-server.mjs";
 
 export const DEFAULT_PORT = 4780;
 export const INDEX = "pipeline.json";
@@ -2133,6 +2133,7 @@ export async function handle(ctx, req) {
   try {
     const route = `${req.method} ${req.path}`;
     if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, home: homeDir() });
+    if (route === "GET /api/queue") return json(200, queueOf(pipelines.list().map((d) => ({ ...d, threads: comments.load(d).threads, listening: listening(d.id) }))));
     if (route === "GET /api/pipelines") return json(200, { pipelines: pipelines.list().map((d) => ({ ...d, open: comments.load(d).threads.filter((t) => !t.resolved).length })) });
     if (route === "GET /api/pipeline") {
       const id = req.query.get("id");

@@ -125,6 +125,25 @@ export function refuse(req, { write, paths = ["/api/"], page = "the page" }) {
   return null;
 }
 
+/**
+ * What `GET /api/queue` answers, the same in every tome skill: for each
+ * document it has open ({id, root, title, threads, listening}: `root` the
+ * folder or file on disk), how many of its threads the person sent that no
+ * agent has taken (`queued`), since when (`since`, the oldest one's sending),
+ * and whether an agent waits for it now (`listening`). It only reads: nothing
+ * is taken. Agent Tome asks it to wake the card a document belongs to when
+ * comments wait and no agent does.
+ */
+export function queueOf(docs) {
+  const waiting = (t) => !t.resolved && t.messages?.[t.messages.length - 1]?.from === "user" && Boolean(t.sent) && !t.taken;
+  return {
+    docs: docs.map(({ id, root, title, threads, listening }) => {
+      const sent = (threads ?? []).filter(waiting).map((t) => String(t.sent)).sort();
+      return { id: String(id), root: String(root), title: String(title ?? ""), queued: sent.length, since: sent[0] ?? null, listening: Boolean(listening) };
+    }),
+  };
+}
+
 const same = (a, b) => typeof a === "string" && typeof b === "string" && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 function cookieOf(header, name) {

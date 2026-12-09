@@ -156,6 +156,20 @@ test("serves the page", async () => {
   assert.equal((await handle({ ...ctx, web: null }, req("GET", "/"))).status, 404);
 });
 
+test("the queue Agent Tome reads: drawings with comments, by their file in the vault", async () => {
+  const { ctx } = vault();
+  await handle(ctx, req("POST", "/api/boards", { title: "a", text: "v1" }));
+  const a = "Excalidraw/a.excalidraw.md";
+  const queue = async () => json(await handle(ctx, req("GET", "/api/queue"))).docs;
+  assert.deepEqual(await queue(), []);
+  const at = "/api/comments?path=" + encodeURIComponent(a);
+  const made = json(await handle(ctx, req("POST", at, { op: "new", rect: { x: 1, y: 2, width: 3, height: 4 }, elements: [], text: "blue", send: true })));
+  const [q] = await queue();
+  assert.deepEqual([q.id, q.root, q.queued, q.since, q.listening], [a, path.join(ctx.boards.root, a), 1, made.thread.sent, false]);
+  assert.equal(json(await handle(ctx, req("POST", "/api/comments/take?ms=0&path=" + encodeURIComponent(a)))).thread.id, made.thread.id);
+  assert.deepEqual([(await queue())[0].queued, (await queue())[0].listening], [0, true]);
+});
+
 test("comments: saved, sent, taken by a waiting agent, answered", async () => {
   const { ctx } = vault();
   await handle(ctx, req("POST", "/api/boards", { title: "a", text: "v1" }));

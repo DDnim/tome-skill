@@ -13,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PageServer, refuse } from "./page-server.mjs";
+import { PageServer, queueOf, refuse } from "./page-server.mjs";
 
 export const DEFAULT_PORT = 4740;
 const DEFAULT_BOARD_DIR = "Excalidraw";
@@ -542,6 +542,7 @@ export async function handle(ctx, req) {
   try {
     const route = `${req.method} ${req.path}`;
     if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, vault: boards.root });
+    if (route === "GET /api/queue") return json(200, queueOf(comments.all().map((c) => ({ id: c.path, root: path.join(boards.root, c.path), title: c.path, threads: c.threads, listening: listening(c.path) }))));
     if (route === "GET /api/boards") return json(200, { dir: boards.dirName(), boards: boards.list() });
     if (route === "POST /api/boards") {
       const b = body();

@@ -24,7 +24,7 @@ import { atomicWrite, INDEX, inside, isDir, isFile, playSignature, readGame, rea
 import * as library from "./lib/library.mjs";
 import { pngSize } from "./lib/png.mjs";
 import { boardsOf } from "./lib/run.mjs";
-import { listen, PageServer, refuse } from "./page-server.mjs";
+import { listen, PageServer, queueOf, refuse } from "./page-server.mjs";
 
 export const DEFAULT_PORT = 4830;
 const MAX_BODY = 4 * 1024 * 1024;
@@ -581,6 +581,7 @@ export async function handle(ctx, req) {
   try {
     const route = `${req.method} ${req.path}`;
     if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, home: homeDir(), play: ctx.play ?? null });
+    if (route === "GET /api/queue") return json(200, queueOf(games.list().map((d) => ({ ...d, threads: comments.load(d).threads, listening: listening(d.id) }))));
     if (route === "GET /api/games") return json(200, { games: games.list().map((d) => ({ ...d, open: comments.load(d).threads.filter((t) => !t.resolved).length })) });
     if (route === "GET /api/game") {
       const id = req.query.get("id");

@@ -21,7 +21,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { a1, BookError, cellAt, colName, DATE_TEXT, editText, GROUPED, isSheetFile, KINDS as FILE_KINDS, NUM, parseAddress, PERCENT, rangeText, readBook } from "./book.mjs";
 import { parseFormula } from "./calc.mjs";
-import { PageServer, refuse } from "./page-server.mjs";
+import { PageServer, queueOf, refuse } from "./page-server.mjs";
 import { recalc } from "./recalc.mjs";
 import { check, diff, locate, profile, snapshot, tableOf } from "./review.mjs";
 import { applyCsv, applyXlsx, csvBytes, dateSerial, newXlsx, opsOf, WriteError } from "./write.mjs";
@@ -562,6 +562,7 @@ export async function handle(ctx, req) {
   try {
     const route = `${req.method} ${req.path}`;
     if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, home: homeDir() });
+    if (route === "GET /api/queue") return json(200, queueOf(files.list().map((d) => ({ id: d.id, root: d.file, title: d.name, threads: comments.load(d).threads, listening: listening(d.id) }))));
     if (route === "GET /api/files") return json(200, { files: files.list().map((d) => ({ ...d, open: comments.load(d).threads.filter((t) => !t.resolved).length })) });
     if (route === "GET /api/book") {
       const doc = opened();

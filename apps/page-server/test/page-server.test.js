@@ -31,7 +31,7 @@ const SCRIPTS = {
 
 process.env.TOME_ECHO_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-echo-home-")));
 const { shell, handle } = await import("./fixture/echo.mjs");
-const { PageServer, refuse, admit, isTailnet, tailnetAddress, SHARE_PARAM } = await import(SOURCE);
+const { PageServer, refuse, admit, isTailnet, tailnetAddress, SHARE_PARAM, queueOf } = await import(SOURCE);
 after(() => shell.stop());
 
 test("every skill's page-server.mjs is the shared one (run scripts/sync-shared.mjs after changing it)", () => {
@@ -59,7 +59,28 @@ test("no skill keeps a server of its own", () => {
     assert.match(src, /if \(command === "share"\) return print\(await shell(Of\(vault\))?\.share\(!flags\.has\("off"\), port\)\);/, `${skill}: share`);
     assert.match(src, /\["--all", ("--resume", )?"--off",/, `${skill}: --off`);
     assert.match(src, /print\(shell\.phone\(state, /, `${skill}: open prints the tailnet's link`);
+    assert.match(src, /if \(route === "GET \/api\/queue"\) return json\(200, queueOf\(/, `${skill}: answers GET /api/queue`);
   }
+});
+
+test("the queue: sent and not taken, the oldest first, read only", () => {
+  const say = (from, extra = {}) => ({ messages: [{ from: "user", text: "a" }, ...(from === "agent" ? [{ from: "agent", text: "b" }] : [])], sent: null, taken: null, ...extra });
+  const threads = [
+    say("user"), // pending: kept, not sent
+    say("user", { sent: "2026-12-09T05:00:02Z" }), // queued
+    say("user", { sent: "2026-12-09T05:00:01Z", batch: "b" }), // queued, sent earlier
+    say("user", { sent: "2026-12-09T04:00:00Z", taken: "2026-12-09T04:00:01Z" }), // taken
+    say("agent", { sent: "2026-12-09T03:00:00Z" }), // answered
+    say("user", { sent: "2026-12-09T02:00:00Z", resolved: true }), // closed
+  ];
+  const before = JSON.stringify(threads);
+  assert.deepEqual(queueOf([{ id: "a1", root: "/x/Flow", title: "Flow", threads, listening: false }, { id: "b2", root: "/x/Empty", threads: [], listening: 1 }]), {
+    docs: [
+      { id: "a1", root: "/x/Flow", title: "Flow", queued: 2, since: "2026-12-09T05:00:01Z", listening: false },
+      { id: "b2", root: "/x/Empty", title: "", queued: 0, since: null, listening: true },
+    ],
+  });
+  assert.equal(JSON.stringify(threads), before);
 });
 
 const req = (headers, method = "GET", p = "/api/x") => ({ method, path: p, headers, query: new URLSearchParams(), body: Buffer.alloc(0) });

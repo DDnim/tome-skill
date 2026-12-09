@@ -30,7 +30,7 @@ import { assignable, dropMark, marksForAgent, marksView, moveThese, sendMarks, s
 import { leave, newIssues, noteMade, ownFacts, ownProposal, Proposals, proposalsList, proposalsView, startSend } from "./proposals.mjs";
 import { DOTCOM, GhError, logins, ownAccount, repoOf } from "./gh.mjs";
 import { accountWord, checkLogin, defaultAccount, hostsKnown, withAccount } from "./host.mjs";
-import { PageServer, refuse } from "./page-server.mjs";
+import { PageServer, queueOf, refuse } from "./page-server.mjs";
 import { batchOf, findView, ordered, orderOf, viewItems, withViewKeys } from "./saved.mjs";
 import { detail } from "./show.mjs";
 import { Fail, findItem, homeDir, loadSnapshot, parseSpec, Projects, revOf, sameLogin, STATUS, syncing, titleOf } from "./store.mjs";
@@ -263,6 +263,7 @@ export async function handle(ctx, req) {
   try {
     const route = `${req.method} ${req.path}`;
     if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, home: homeDir() });
+    if (route === "GET /api/queue") return json(200, queueOf(projects.entries().map((e) => ({ id: e.id, root: e.key, title: titleOf(e), threads: comments.load(e).threads, listening: listening(e.id) }))));
     if (route === "GET /api/projects") {
       return json(200, {
         projects: projects.entries().map((e) => {

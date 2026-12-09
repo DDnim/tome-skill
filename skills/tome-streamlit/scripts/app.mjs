@@ -25,7 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { PageServer, listen, refuse, until } from "./page-server.mjs";
+import { listen, PageServer, queueOf, refuse, until } from "./page-server.mjs";
 
 export const DEFAULT_PORT = 4810;
 const MAX_BODY = 1024 * 1024;
@@ -615,6 +615,7 @@ export async function handle(ctx, req) {
   try {
     const route = `${req.method} ${req.path}`;
     if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, home: homeDir(), proxy: ctx.proxy });
+    if (route === "GET /api/queue") return json(200, queueOf(apps.list().map((a) => ({ id: a.id, root: a.file, title: path.basename(a.file), threads: comments.load(a).threads, listening: listening(a.id) }))));
     if (route === "GET /api/apps") return json(200, { apps: apps.list().map(brief) });
     if (route === "GET /api/app") {
       const id = req.query.get("id");

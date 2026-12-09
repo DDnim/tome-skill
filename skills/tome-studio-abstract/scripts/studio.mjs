@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkGrammar, fieldType, hashOf, loadGrammar, readWork, safeRel } from "./model.mjs";
-import { PageServer, refuse } from "./page-server.mjs";
+import { PageServer, queueOf, refuse } from "./page-server.mjs";
 import { Comments, Fail, Turns, atomicWrite, cleanAnchor, now, readJson, threadState, workFiles } from "./work.mjs";
 
 export const DEFAULT_PORT = 4850;
@@ -304,6 +304,7 @@ export async function handle(ctx, req) {
   try {
     const route = `${req.method} ${req.path}`;
     if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, home: homeDir(g.name) });
+    if (route === "GET /api/queue") return json(200, queueOf(works.list().map((w) => ({ id: w.id, root: w.dir, title: w.title, threads: new Comments(w.dir).load().threads, listening: listening(w.id) }))));
     if (route === "GET /api/works") {
       return json(200, { studio: { name: g.name, title: g.title ?? g.name }, works: works.list().map((w) => ({ ...w, open: new Comments(w.dir).load().threads.filter((t) => !t.resolved).length })) });
     }

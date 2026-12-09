@@ -14,7 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PageServer, refuse } from "./page-server.mjs";
+import { PageServer, queueOf, refuse } from "./page-server.mjs";
 
 export const DEFAULT_PORT = 4750;
 const MAX_BODY = 1024 * 1024;
@@ -444,6 +444,7 @@ export async function handle(ctx, req) {
   try {
     const route = `${req.method} ${req.path}`;
     if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, home: homeDir() });
+    if (route === "GET /api/queue") return json(200, queueOf(docs.list().map((d) => ({ id: d.id, root: d.file, title: d.name, threads: comments.load(d).threads, listening: listening(d.id) }))));
     if (route === "GET /api/docs") return json(200, { docs: docs.list().map((d) => ({ ...d, open: comments.load(d).threads.filter((t) => !t.resolved).length })) });
     if (route === "GET /api/doc") {
       const id = req.query.get("id");

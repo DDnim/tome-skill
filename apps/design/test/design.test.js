@@ -158,6 +158,21 @@ test("comments: saved, sent, taken by a waiting agent, answered", async () => {
   assert.deepEqual(cleanAnchor({ board: "Main.html", rect: [0, 0, 1, 1], elements: [{ path: "p", tag: "p", text: "t", html: "<p>t</p>" }] }).elements, [{ path: "p", tag: "p", text: "t" }]);
 });
 
+test("the queue Agent Tome reads: what waits for an agent, nothing taken", async () => {
+  const dir = folder();
+  const ctx = {};
+  const d = new Designs().add(dir);
+  const queue = async () => json(await handle(ctx, req("GET", "/api/queue"))).docs.find((x) => x.id === d.id);
+  assert.deepEqual(await queue(), { id: d.id, root: dir, title: "Flow", queued: 0, since: null, listening: false });
+  const sent = json(await handle(ctx, req("POST", `/api/comments?id=${d.id}`, { op: "new", anchor: null, text: "darker", send: true }))).thread;
+  const q = await queue();
+  assert.deepEqual([q.queued, q.since, q.listening], [1, sent.sent, false]);
+  assert.equal((await queue()).queued, 1); // asking takes nothing
+  assert.equal(json(await handle(ctx, req("POST", `/api/comments/take?id=${d.id}&ms=0`))).thread.id, sent.id);
+  assert.deepEqual([(await queue()).queued, (await queue()).listening], [0, true]);
+  assert.equal((await handle(ctx, req("GET", "/api/queue", undefined, { "sec-fetch-site": "cross-site" }))).status, 403);
+});
+
 test("review: pending ones change, go together, queue in order, and come back", async () => {
   const ctx = {};
   const a = new Designs().add(folder());

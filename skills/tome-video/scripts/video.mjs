@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { PageServer, refuse } from "./page-server.mjs";
+import { PageServer, queueOf, refuse } from "./page-server.mjs";
 
 export const DEFAULT_PORT = 4800;
 export const CONFIG = "tome-video.json";
@@ -1035,6 +1035,7 @@ export async function handle(ctx, req) {
   try {
     const route = `${req.method} ${req.path}`;
     if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, home: homeDir() });
+    if (route === "GET /api/queue") return json(200, queueOf(projects.list().map((p) => ({ id: p.id, root: p.root, title: p.title, threads: comments.load(p.root).threads, listening: listening(p.root) }))));
     if (route === "GET /api/projects") return json(200, { projects: projects.list().map((p) => ({ ...p, open: comments.load(p.root).threads.filter((t) => !t.resolved).length })) });
     if (route === "GET /api/project") {
       // Answers when the project is no longer at `rev`, or after a while.
