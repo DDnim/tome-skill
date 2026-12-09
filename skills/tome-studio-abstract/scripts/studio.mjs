@@ -188,6 +188,7 @@ function describeThread(g, w, t, model = null) {
     ...(t.move ? { move: { id: t.move.id, ...(t.move.on ? { on: thingOf(t.move.on) } : {}), how: move ? `SKILL.md, the section on 动作：${move.id}` : "this move is no longer in studio.json" } } : {}),
     ...(t.check ? { check: { id: t.check, ask: check?.ask ?? null } } : {}),
     messages: t.messages,
+    steps: t.steps ?? [],
     state: threadState(t),
     batch: t.batch ?? null,
     resolved: t.resolved,
@@ -535,6 +536,8 @@ studio.mjs check [FOLDER]    what is wrong with studio.json; with a work: also i
                              among the options) and what each rule check finds. FOLDER with a studio.json: that studio's grammar
 studio.mjs comments [FOLDER]           the open comments (of that work; none: of every work); --all: resolved ones too
 studio.mjs comments [FOLDER] --wait    wait until the person sends comments or presses a move; prints them and ends
+studio.mjs comment-status ID TEXT      while you work on a comment you took: what you do now, in a line, shown at it on the
+                                       page; prints what the person added to it meanwhile (added)
 studio.mjs comment-reply ID TEXT       reply (TEXT "-": from stdin); ends the turn: what you changed is marked and can be
                                        undone, a new thing you wrote waits for the person to take it; --resolve closes it
 studio.mjs comment-resolve ID          close a comment; --reopen opens it again
@@ -559,7 +562,7 @@ async function main(argv) {
     } else if (a.startsWith("--")) fail(`unknown option ${a}`);
     else words.push(a);
   }
-  if (words.length > (command === "comment-reply" ? 2 : 1)) fail("one folder at most (quote a path that has spaces)");
+  if (words.length > (command === "comment-reply" || command === "comment-status" ? 2 : 1)) fail("one folder at most (quote a path that has spaces)");
   const print = (v) => console.log(JSON.stringify(v, null, 2));
   try {
     if (command === "sync") {
@@ -646,6 +649,13 @@ async function main(argv) {
           await new Promise((r) => setTimeout(r, 2000));
         }
       }
+    }
+    if (command === "comment-status") {
+      if (words.length < 2) fail("comment-status needs a comment's id and a line");
+      const w = works.list().find((x) => new Comments(x.dir).load().threads.some((t) => t.id === words[0]));
+      if (!w) fail(`no comment ${words[0]} in the opened works`);
+      const done = new Comments(w.dir).status(words[0], words[1]);
+      return print({ id: done.thread.id, steps: done.thread.steps.length, added: done.added });
     }
     if (command === "comment-reply" || command === "comment-resolve") {
       if (!words.length) fail(`${command} needs a comment's id`);

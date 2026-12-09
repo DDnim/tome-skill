@@ -40,6 +40,13 @@ const zh = {
   "Pending": "待发",
   "Queued": "排队中",
   "Agent got it": "Agent 已收到",
+  "Agent working": "Agent 在改",
+  "Add": "补充",
+  "Add a word: the agent hears it at its next step.": "补一句：Agent 下一步就会看到。",
+  "Writing next to it.": "在它旁边写。",
+  "Point at the next one to go on: this one is kept pending.": "接着指下一处：这一条会先攒着。",
+  "Close": "关闭",
+  "New": "新的",
   "Replied": "已回",
   "Running": "在跑",
   "Withdraw": "撤回",
@@ -107,6 +114,13 @@ const ja = {
   "Pending": "保留中",
   "Queued": "送信待ち",
   "Agent got it": "Agent 受信済み",
+  "Agent working": "Agent 作業中",
+  "Add": "付け足す",
+  "Add a word: the agent hears it at its next step.": "ひとこと付け足す：Agent は次の手順で読みます。",
+  "Writing next to it.": "その横で書いています。",
+  "Point at the next one to go on: this one is kept pending.": "次の場所を指して続ける：これは保留にしておきます。",
+  "Close": "閉じる",
+  "New": "新規",
   "Replied": "返信済み",
   "Running": "実行中",
   "Withdraw": "保留に戻す",
@@ -193,6 +207,12 @@ const stateOf = (x) => (x.run?.state === "running" ? "running" : lastOf(x)?.from
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a)?.at ?? "", lastOf(b)?.at ?? "") || a.n - b.n;
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** How long an agent that took a comment and said nothing since counts as working on it. */
+const WORKING_MS = 15 * 60 * 1000;
+/** An agent took it and spoke of it lately (comment-status), or took it lately: it works on it now. */
+const working = (x) => !x.resolved && stateOf(x) === "taken" && Date.now() - Date.parse(x.steps?.length ? x.steps[x.steps.length - 1].at : x.taken) < WORKING_MS;
+/** A window too narrow for a bubble beside a place: it is a sheet along the bottom. */
+const NARROW = () => matchMedia("(max-width: 699px)").matches;
 function keyAction(e) {
   if (e.key !== "Enter" || e.isComposing) return null;
   if ((e.metaKey || e.ctrlKey) && e.shiftKey) return "all";
@@ -200,6 +220,7 @@ function keyAction(e) {
   if (e.altKey) return "pend";
   return null;
 }
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? "") || e.target?.isContentEditable;
 const isText = (p) => /\.(md|markdown|txt|log|csv|yaml|yml|json)$/i.test(p);
 const isImage = (p) => /\.(png|jpe?g|gif|webp|svg)$/i.test(p);
@@ -253,6 +274,7 @@ async function showWork(id) {
     seenTurn: saved("seenTurn"),
     toast: null,
     old: new Map(),
+    writing: false,
   };
   root.innerHTML = `
     <div class="studio">
@@ -261,6 +283,7 @@ async function showWork(id) {
       <main class="middle"><div class="stage"></div><section class="docpane" hidden></section></main>
       <aside class="panel"></aside>
       <div class="toast" hidden></div>
+      <div class="bubble" hidden></div>
     </div>`;
   const page = root.firstElementChild;
   const top = page.querySelector(".top");
@@ -269,6 +292,8 @@ async function showWork(id) {
   const docpane = page.querySelector(".docpane");
   const panel = page.querySelector(".panel");
   const toastEl = page.querySelector(".toast");
+  // The words in hand (C at what is pointed at), or the opened thread, next to its place.
+  const bubble = page.querySelector(".bubble");
 
   try {
     state.data = await api.work(id);
@@ -335,7 +360,19 @@ async function showWork(id) {
           `<button class="link dismiss" title="×">×</button></span>`
         : "") +
       `<button class="btn checks-btn">${esc(t("Checks"))} <span class="n${n ? " bad" : ""}">${n}</span></button>` +
-      `<span class="agent-pill${d.listening ? " on" : queued ? " queued" : ""}"><i></i>${esc(d.listening ? t("Agent listening") : queued ? `${t("{n} queued", { n: queued })} · ${t("Agent offline")}` : t("Agent offline"))}</span>`;
+      pillHtml(d, queued);
+  }
+
+  /** Where the agent is: working on what it took (and how many of those it answered), listening, or away. */
+  function pillHtml(d, queued) {
+    const busy = threads().filter(working);
+    if (busy.length) {
+      const last = busy.map((x) => x.taken).sort().pop();
+      const group = d.threads.filter((x) => x.taken === last && !x.run);
+      const done = group.filter((x) => x.resolved || stateOf(x) === "answered").length;
+      return `<span class="agent-pill working"><i></i>${esc(t("Agent working"))}${group.length > 1 ? ` · ${done}/${group.length}` : ""}</span>`;
+    }
+    return `<span class="agent-pill${d.listening ? " on" : queued ? " queued" : ""}"><i></i>${esc(d.listening ? t("Agent listening") : queued ? `${t("{n} queued", { n: queued })} · ${t("Agent offline")}` : t("Agent offline"))}</span>`;
   }
 
   function renderRail() {
@@ -419,6 +456,9 @@ async function showWork(id) {
   /** Marks what is selected and pointed at, without drawing again. */
   function mark() {
     for (const el of page.querySelectorAll(".sel, .pointed")) el.classList.remove("sel", "pointed");
+    for (const el of [...stage.querySelectorAll(".working"), ...docpane.querySelectorAll(".working")]) el.classList.remove("working");
+    // What the agent works on now.
+    for (const x of threads().filter(working)) for (const el of placesOf(x.anchor)) el.classList.add("working");
     if (state.selected) for (const el of stage.querySelectorAll(`[data-thing="${CSS.escape(state.selected)}"]`)) el.classList.add("sel");
     const p = state.pointer;
     if (p?.link && state.drawn?.edges) {
@@ -437,6 +477,120 @@ async function showWork(id) {
       b.querySelector(".on").textContent = ok ? `· ${state.w.name(x)}` : "";
       b.title = ok ? b.dataset.say : t("Point at one first: {kind}", { kind });
     }
+    renderBubble();
+  }
+
+  /** The elements that show a place on the page now (a thing in the view, a link, a field of the thing in hand). */
+  function placesOf(a) {
+    if (!a) return [];
+    if (a.link && state.drawn?.edges) {
+      const i = state.drawn.edges.findIndex((e) => e.from === a.link.from && e.to === a.link.to && e.field === a.link.field);
+      const edge = i >= 0 ? stage.querySelector(`[data-edge="${i}"]`) : null;
+      return edge ? [edge] : [];
+    }
+    const out = [];
+    if (a.field && a.thing === state.selected) {
+      const f = docpane.querySelector(`.field[data-field="${CSS.escape(a.field)}"]`);
+      if (f && !docpane.hidden) out.push(f);
+    }
+    if (a.thing) {
+      const el = stage.querySelector(`[data-thing="${CSS.escape(a.thing)}"]`);
+      if (el) out.push(el);
+    }
+    return out;
+  }
+
+  /** What the bubble shows: the words in hand at what is pointed at ({draft}), or the opened thread ({thread}); null: none. */
+  function bubbleSubject() {
+    if (state.writing && state.pointer && placesOf(state.pointer).length) return { draft: true, a: state.pointer };
+    const x = state.active ? state.data.threads.find((u) => u.id === state.active && !u.resolved) : null;
+    if (x?.anchor && placesOf(x.anchor).length) return { thread: x, a: x.anchor };
+    return null;
+  }
+  const bubbleOn = (tid) => {
+    const s = bubbleSubject();
+    return tid === null ? Boolean(s?.draft) : s?.thread?.id === tid;
+  };
+
+  function renderBubble() {
+    const s = bubbleSubject();
+    const key = s ? (s.draft ? "new" : `t:${s.thread.id}`) : "";
+    const sig = s ? JSON.stringify([key, s.draft ? label(s.a) : s.thread, state.texts]) : "";
+    if (!s) {
+      bubble.hidden = true;
+      bubble.innerHTML = "";
+      bubble.dataset.sig = "";
+      return;
+    }
+    if (bubble.dataset.sig !== sig) {
+      const focused = document.activeElement?.closest?.(".bubble .composer")?.dataset.key;
+      const caret = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+      bubble.innerHTML = s.draft
+        ? `<div class="thread on"><div class="thread-head"><span class="chip pending">${esc(t("New"))}</span><span class="right"><button class="link close" title="${esc(t("Close"))} (esc)">×</button></span></div>` +
+          `<div class="target">${esc(label(s.a))}</div>` +
+          `<div class="composer" data-key="new"><textarea rows="3" placeholder="${esc(t("Ask about it, or say what to change…"))}">${esc(state.texts.new ?? "")}</textarea>` +
+          `<div class="actions"><button class="pend">${esc(t("Keep"))} <kbd>${KEY.pend}</kbd></button><button class="primary submit">${esc(t("Send"))} <kbd>${KEY.send}</kbd></button></div></div>` +
+          `<div class="bubble-foot">${esc(t("Point at the next one to go on: this one is kept pending."))}</div></div>`
+        : card(s.thread, true);
+      bubble.dataset.sig = sig;
+      if (focused) {
+        const box = bubble.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
+        if (box) {
+          box.focus();
+          if (caret) box.setSelectionRange(caret[0], caret[1]);
+        }
+      }
+    }
+    placeBubble();
+  }
+
+  /** Puts the bubble beside its place, inside the middle of the page; out of sight: hidden. */
+  function placeBubble() {
+    const s = bubble.firstChild ? bubbleSubject() : null;
+    const el = s ? placesOf(s.a)[0] : null;
+    if (!el) return void (bubble.hidden = true);
+    const r = el.getBoundingClientRect();
+    const box = page.querySelector(".middle").getBoundingClientRect();
+    if (r.bottom < box.top || r.top > box.bottom || r.right < box.left || r.left > box.right) return void (bubble.hidden = true);
+    bubble.hidden = false;
+    if (NARROW()) {
+      bubble.style.left = bubble.style.top = "";
+      return;
+    }
+    const w = bubble.offsetWidth;
+    const h = bubble.offsetHeight;
+    let left = r.right + 10;
+    if (left + w > box.right - 8) left = r.left - w - 10;
+    left = clamp(left, box.left + 8, Math.max(box.left + 8, box.right - w - 8));
+    const top = clamp(r.top - 8, box.top + 8, Math.max(box.top + 8, box.bottom - h - 8));
+    bubble.style.left = left + "px";
+    bubble.style.top = top + "px";
+  }
+  // The graph pans and zooms, the views scroll: the bubble follows its place.
+  (function follow() {
+    if (bubble.firstChild) placeBubble();
+    requestAnimationFrame(follow);
+  })();
+
+  /** Writing at what is pointed at moves on: the words in hand are kept pending at the place they were for. */
+  async function keepWords(before) {
+    const text = (state.texts.new ?? "").trim();
+    if (!before || !text) return;
+    state.texts.new = "";
+    await act(() => api.comment(id, { op: "new", anchor: { ...before, label: label(before) }, text, send: false }));
+  }
+  /** Called with the pointer before a change of it: while writing beside a place, the next place takes over. */
+  function repointed(before) {
+    if (!state.writing || !before || JSON.stringify(before) === JSON.stringify(state.pointer)) return;
+    void keepWords(before);
+    if (!state.pointer || !placesOf(state.pointer).length) state.writing = false;
+  }
+
+  /** Closes the bubble: words in hand stay in the panel's box; the opened thread is put down. */
+  function closeBubble() {
+    if (bubbleOn(null)) state.writing = false;
+    else state.active = null;
+    renderPanel();
   }
 
   // -- the graph: drag a thing, pan, zoom --
@@ -671,11 +825,13 @@ async function showWork(id) {
       `<section class="checks"><h4>${esc(t("Checks"))} <span class="n">${checkRows.length + grammar.length}</span></h4>${checkRows.join("")}${okRules.length ? `<div class="check ok"><span class="tag">✓</span><span class="say dim">${okRules.map(esc).join("、")}</span></div>` : ""}${grammar.map((g) => `<div class="check bad"><span class="tag">studio.json</span><span class="say">${esc(g)}</span></div>`).join("")}</section>` +
       `<section class="comments"><h4>${esc(t("Comments"))} <span class="n">${threads().length}</span>${pending.length ? `<button class="small primary sendall">${esc(t("Send all"))} ${pending.length} <kbd>${KEY.all}</kbd></button>` : ""}</h4>` +
       (threads().length === 0 ? `<p class="dim small">${esc(t("No comments yet. Point at something and say what you think."))}</p>` : "") +
-      [...pending, ...queued, ...rest].map(card).join("") +
+      [...pending, ...queued, ...rest].map((x) => card(x)).join("") +
       `</section>` +
       `<div class="composer main" data-key="new"><div class="pointing">${esc(t("Pointing at:"))} <b>${esc(label(state.pointer))}</b><button class="link unpoint"${state.pointer ? "" : " hidden"}>×</button></div>` +
-      `<textarea rows="3" placeholder="${esc(t("Ask about it, or say what to change…"))}">${esc(state.texts.new ?? "")}</textarea>` +
-      `<div class="actions"><button class="pend">${esc(t("Keep"))} <kbd>${KEY.pend}</kbd></button><button class="primary submit">${esc(t("Send"))} <kbd>${KEY.send}</kbd></button></div></div>`;
+      (state.writing && state.pointer && placesOf(state.pointer).length
+        ? `<p class="dim small writing">${esc(t("Writing next to it."))}</p></div>`
+        : `<textarea rows="3" placeholder="${esc(t("Ask about it, or say what to change…"))}">${esc(state.texts.new ?? "")}</textarea>` +
+          `<div class="actions"><button class="pend">${esc(t("Keep"))} <kbd>${KEY.pend}</kbd></button><button class="primary submit">${esc(t("Send"))} <kbd>${KEY.send}</kbd></button></div></div>`);
     if (focused) {
       const box = panel.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
       if (box) {
@@ -686,18 +842,31 @@ async function showWork(id) {
     mark();
   }
 
-  function card(x) {
+  /** What the agent did on a thread this round (comment-status), the last one going on while it works. */
+  function stepsHtml(x, all) {
+    const steps = x.steps ?? [];
+    if (!steps.length) return "";
+    const busy = working(x);
+    const shown = all ? steps : steps.slice(-4);
+    return `<ul class="steps">` + shown.map((s, i) => `<li class="${busy && i === shown.length - 1 ? "now" : ""}"><span>${esc(s.text)}</span><span class="meta">${esc(clock(s.at))}</span></li>`).join("") + `</ul>`;
+  }
+
+  /** One comment, as its state shows it: in the panel, or in the bubble (`inBubble`) by its place. */
+  function card(x, inBubble = false) {
     const st = stateOf(x);
     const on = x.id === state.active;
+    const busy = working(x);
     const chip = {
       pending: `<span class="chip pending">${esc(t("Pending"))}</span>`,
       queued: `<span class="chip queued">${esc(t("Queued"))}</span>`,
-      taken: `<span class="chip got">${esc(t("Agent got it"))}</span>`,
+      taken: busy ? `<span class="chip working"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>${esc(t("Agent working"))}</span>` : `<span class="chip got">${esc(t("Agent got it"))}</span>`,
       running: `<span class="chip got"><span class="spin"></span>${esc(t("Running"))}</span>`,
       answered: `<span class="chip replied">${esc(t("Replied"))}</span>`,
     }[st];
     const what = x.move ? `<span class="badge">${esc(t("Move"))} · ${esc(x.move.id)}</span>` : x.check ? `<span class="badge">${esc(t("Check"))} · ${esc(x.check)}</span>` : "";
-    const right = st === "queued" ? `<button class="link unsend">${esc(t("Withdraw"))}</button>` : st === "pending" ? "" : st === "running" ? "" : `<button class="link resolve">${esc(t("Resolve"))}</button>`;
+    const right =
+      (st === "queued" ? `<button class="link unsend">${esc(t("Withdraw"))}</button>` : st === "pending" ? "" : st === "running" ? "" : `<button class="link resolve">${esc(t("Resolve"))}</button>`) +
+      (inBubble ? ` <button class="link close" title="${esc(t("Close"))} (esc)">×</button>` : "");
     const turn = x.turn ? state.data.turns.find((u) => u.id === x.turn) : null;
     const who = (m) => (m.from === "agent" ? t("Agent") : m.from === "script" ? t("Script") : t("You"));
     const turnHtml = turn && turn.ended && (turn.changes.length || turn.proposals.length || turn.taken?.length || turn.dropped?.length)
@@ -708,16 +877,24 @@ async function showWork(id) {
         (turn.dropped ?? []).map((p) => `<div class="tp done">✗ ${esc(p)} · ${esc(t("Dropped"))}</div>`).join("") +
         `</div>`
       : "";
+    const said = (m) => `<div class="message ${esc(m.from)}"><i>${esc(who(m))} · ${esc(clock(m.at))}</i><div class="${m.from === "script" ? "mono pre" : ""}">${esc(m.text)}</div></div>`;
+    const shown = x.messages.filter((m) => m.text);
+    // The agent's steps this round come before its answer.
+    const words = st === "answered" && x.steps?.length && lastOf(x)?.from === "agent" ? shown.slice(0, -1).map(said).join("") + stepsHtml(x, inBubble) + said(lastOf(x)) : shown.map(said).join("") + stepsHtml(x, inBubble);
+    const box = inBubble || (on && !bubbleOn(x.id));
+    const reply = `<div class="composer" data-key="reply:${esc(x.id)}"><textarea rows="2" placeholder="${esc(st === "taken" ? t("Add a word: the agent hears it at its next step.") : t("Reply"))}">${esc(state.texts["reply:" + x.id] ?? "")}</textarea><div class="actions">` +
+      (st === "taken" ? `<button class="primary submit">${esc(t("Add"))} <kbd>${KEY.send}</kbd></button>` : `<button class="pend">${esc(t("Keep"))} <kbd>${KEY.pend}</kbd></button><button class="primary submit">${esc(t("Send"))} <kbd>${KEY.send}</kbd></button>`) +
+      `</div></div>`;
     return (
-      `<div class="thread ${st}${on ? " on" : ""}" data-thread="${esc(x.id)}">` +
-      `<div class="thread-head"><span class="pin">${x.n}</span>${chip}${what}<span class="right">${right}</span></div>` +
+      `<div class="thread ${st}${busy ? " working" : ""}${on ? " on" : ""}" data-thread="${esc(x.id)}">` +
+      `<div class="thread-head"><span class="pin${busy ? " working" : ""}">${x.n}</span>${chip}${what}<span class="right">${right}</span></div>` +
       `<div class="target">${esc(label(x.anchor))}</div>` +
-      x.messages.filter((m) => m.text).map((m) => `<div class="message ${esc(m.from)}"><i>${esc(who(m))} · ${esc(clock(m.at))}</i><div class="${m.from === "script" ? "mono pre" : ""}">${esc(m.text)}</div></div>`).join("") +
+      words +
       turnHtml +
       (st === "pending"
         ? `<div class="acts"><button class="link drop-it">${esc(t("Delete"))}</button><span class="grow"></span><button class="small send">${esc(t("Send this one"))}</button></div>`
-        : on && st !== "running"
-          ? `<div class="composer" data-key="reply:${esc(x.id)}"><textarea rows="2" placeholder="${esc(t("Reply"))}">${esc(state.texts["reply:" + x.id] ?? "")}</textarea><div class="actions"><button class="pend">${esc(t("Keep"))} <kbd>${KEY.pend}</kbd></button><button class="primary submit">${esc(t("Send"))} <kbd>${KEY.send}</kbd></button></div></div>`
+        : box && st !== "running"
+          ? reply
           : "") +
       `</div>`
     );
@@ -746,7 +923,9 @@ async function showWork(id) {
     state.file = null;
     if (point) {
       const x = thing(tid);
+      const before = state.pointer;
       state.pointer = x ? { thing: tid } : null;
+      repointed(before);
     }
     renderDoc();
     docpane.hidden = currentView().type === "doc" ? true : false;
@@ -754,14 +933,18 @@ async function showWork(id) {
   }
 
   function pointAt(anchor) {
+    const before = state.pointer;
     state.pointer = anchor;
+    repointed(before);
     mark();
   }
 
   function openFile(file) {
     state.file = file;
     state.selected = null;
+    const before = state.pointer;
     state.pointer = { file };
+    repointed(before);
     docpane.hidden = false;
     renderDoc();
     mark();
@@ -780,7 +963,7 @@ async function showWork(id) {
 
   /** What a box says now (read from the box itself: a tool may fill it without an input event). */
   function boxText(key) {
-    const box = panel.querySelector(`.composer[data-key="${CSS.escape(key)}"] textarea`);
+    const box = page.querySelector(`.composer[data-key="${CSS.escape(key)}"] textarea`);
     if (box) state.texts[key] = box.value;
     return (state.texts[key] ?? "").trim();
   }
@@ -788,7 +971,8 @@ async function showWork(id) {
   async function submit(key, how) {
     const text = boxText(key);
     if (!text) return;
-    const send = how === "send";
+    const onto = key.startsWith("reply:") ? state.data.threads.find((x) => x.id === key.slice(6)) : null;
+    const send = how === "send" || (onto && stateOf(onto) === "taken");
     state.texts[key] = "";
     if (key === "new") {
       const anchor = state.pointer ? { ...state.pointer, label: label(state.pointer) } : null;
@@ -990,7 +1174,42 @@ async function showWork(id) {
       renderDoc();
     } else if (state.active && x?.anchor?.file) openFile(x.anchor.file);
     renderPanel();
-    panel.querySelector(`.thread[data-thread="${CSS.escape(tid)}"] textarea`)?.focus();
+    page.querySelector(`.thread[data-thread="${CSS.escape(tid)}"] textarea`)?.focus();
+  });
+
+  bubble.addEventListener("input", (e) => {
+    const c = e.target.closest(".composer");
+    if (c && e.target.tagName === "TEXTAREA") state.texts[c.dataset.key] = e.target.value;
+  });
+  bubble.addEventListener("keydown", (e) => {
+    const c = e.target.closest(".composer");
+    if (!c) return;
+    const a = keyAction(e);
+    if (a === "all") {
+      e.preventDefault();
+      return void sendAll();
+    }
+    if (a) {
+      e.preventDefault();
+      return void submit(c.dataset.key, a);
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeBubble();
+    }
+  });
+  bubble.addEventListener("click", (e) => {
+    const c = e.target.closest(".composer");
+    if (c && e.target.closest(".submit")) return void submit(c.dataset.key, "send");
+    if (c && e.target.closest(".pend")) return void submit(c.dataset.key, "pend");
+    if (e.target.closest(".close")) return closeBubble();
+    const tid = e.target.closest(".thread")?.dataset.thread;
+    if (!tid) return;
+    if (e.target.closest(".resolve")) return act(() => api.comment(id, { op: "resolve", id: tid, resolved: true }));
+    if (e.target.closest(".unsend")) return act(() => api.comment(id, { op: "unsend", id: tid }));
+    if (e.target.closest(".send")) return act(() => api.comment(id, { op: "send", id: tid }));
+    if (e.target.closest(".drop-it")) return act(() => api.comment(id, { op: "drop", id: tid }));
   });
 
   document.addEventListener("keydown", (e) => {
@@ -1002,14 +1221,21 @@ async function showWork(id) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (/^[1-9]$/.test(e.key) && views()[Number(e.key) - 1]) return setView(views()[Number(e.key) - 1].id);
     if (e.key === "c" || e.key === "C") {
+      // Writing beside what is pointed at, when the view shows it; else in the panel.
       e.preventDefault();
-      return panel.querySelector('.composer[data-key="new"] textarea')?.focus();
+      if (state.pointer && placesOf(state.pointer).length) {
+        state.writing = true;
+        state.active = null;
+        renderPanel();
+      }
+      return page.querySelector('.composer[data-key="new"] textarea')?.focus();
     }
     if (e.key === "/") {
       e.preventDefault();
       return rail.querySelector(".find")?.focus();
     }
     if (e.key === "Escape") {
+      if (bubbleSubject()) return closeBubble();
       if (state.pointer) return pointAt(null);
       state.selected = null;
       state.file = null;

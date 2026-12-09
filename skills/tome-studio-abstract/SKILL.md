@@ -37,6 +37,7 @@ node scripts/studio.mjs new <folder>                # a new work (a folder per k
 node scripts/studio.mjs open [<work>]               # starts the page if needed; prints {url, …}; no work: the list of works
 node scripts/studio.mjs list | close <work> | status | stop | share [--off]
 node scripts/studio.mjs comments <work> --wait      # waits for the person's comment or move; prints one ({also}: the rest sent with it)
+node scripts/studio.mjs comment-status <id> "…"     # while you work on one you took: what you do now, in a line; prints what the person added meanwhile (added)
 node scripts/studio.mjs comment-reply <id> "…"      # answers it; prints what the turn changed and the new things that wait (--resolve also closes it)
 node scripts/studio.mjs comment-resolve <id> [--reopen]
 ```
@@ -109,9 +110,11 @@ A turn starts when the agent takes comments (`comments --wait`) or a script star
 
 So the agent writes new things as new files and changes old ones in place, and never needs to ask first: the person sees what it did and takes or undoes it.
 
+While it works on a comment it took, the agent says what it does now with `comment-status <id> "<line>"` ("reading 人物/林雪.md", "rewriting 年龄"): one when it starts on a comment and one at each step that takes a while. The page shows the lines in the comment, the thing it is about outlined in purple, and "Agent working · done/total" at the top, so the person watches the work. It prints `added`: words the person wrote to that comment meanwhile (they stay with the work, not queued again); take them in. A `comment-reply` is refused once while there are such words not yet seen (they are in the error): take them in, then reply again. Each thread an agent reads carries `steps`, the lines said this round.
+
 ## The page
 
-The rail: views (keys 1–9), kinds (a table of each), outputs, other works. The stage: the view. Below it, the thing in hand: its fields (a field's name points at that field), what links to it, its body (select a passage to point at it), what the rules found on it. The panel: moves (those with `on` are enabled when a thing of that kind is in hand), checks, comments, and the box: what it points at (a thing, a field, a link between two things, a passage, or the whole work). ⌥↵ keeps a comment, ⌘↵ sends it; kept ones go together with 全部发送.
+The rail: views (keys 1–9), kinds (a table of each), outputs, other works. The stage: the view. Below it, the thing in hand: its fields (a field's name points at that field), what links to it, its body (select a passage to point at it), what the rules found on it. The panel: moves (those with `on` are enabled when a thing of that kind is in hand), checks, comments, and the box: what it points at (a thing, a field, a link between two things, a passage, or the whole work). ⌥↵ keeps a comment, ⌘↵ sends it; kept ones go together with 全部发送. C writes next to what is pointed at, in a bubble beside it (when the view shows it; else in the box); pointing at the next place then keeps the words in hand pending and moves the bubble there; Esc closes it. A comment opened from the panel shows in a bubble beside its place too, with the agent's steps and a box to reply, or to add a word while the agent works.
 
 ## What is not here
 
