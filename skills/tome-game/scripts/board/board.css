@@ -1,13 +1,13 @@
 /* tome-game: one board of a game (a scene that runs, a level, a sheet of art, the numbers, a table, a note). */
 :root {
   --bg: #fbfbfa; --panel: #ffffff; --line: #e3e2de; --text: #1f1f1d; --dim: #77756f; --wash: #f1f0ed; --stage: #16181d;
-  --accent: #2f7d5b; --accent-text: #ffffff; --pin: #e0892b; --pin-wash: rgba(224, 137, 43, 0.14); --pin-text: #98520e;
+  --accent: #2f7d5b; --accent-text: #ffffff; --pin: #e0892b; --pin-wash: rgba(224, 137, 43, 0.14); --pin-text: #98520e; --work: #6b4fd6; --work-text: #5a3fc0; --work-wash: rgba(107, 79, 214, 0.1);
   --new: #3fb57a; --trail: #ffd75e;
   --mono: "SF Mono", ui-monospace, Menlo, monospace;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #171716; --panel: #212120; --line: #333230; --text: #ecebe7; --dim: #9a9892; --wash: #2a2a28; --stage: #0c0d10; --accent: #4fb98a; --accent-text: #10130f; --pin-wash: rgba(224, 137, 43, 0.2); --pin-text: #f0a65a; }
+  :root { --bg: #171716; --panel: #212120; --line: #333230; --text: #ecebe7; --dim: #9a9892; --wash: #2a2a28; --stage: #0c0d10; --accent: #4fb98a; --accent-text: #10130f; --pin-wash: rgba(224, 137, 43, 0.2); --pin-text: #f0a65a; --work: #9a84f0; --work-text: #b8a8f5; --work-wash: rgba(154, 132, 240, 0.16); }
 }
 html, body { margin: 0; height: 100%; }
 body { background: var(--bg); color: var(--text); font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans", sans-serif; overflow: hidden; }
@@ -191,3 +191,10 @@ pre.json { font: 12px/1.6 var(--mono); white-space: pre-wrap; margin: 0; }
 .face.pickable.hot { outline: 2px solid var(--pin); outline-offset: 3px; border-radius: 4px; }
 .faces-note { color: var(--dim); font-size: 11.5px; margin: 0 0 16px; }
 .faces-note .old { color: var(--pin-text); }
+
+/* An agent at work on a comment: its pin pulses, with what it does now beside it; the thing is outlined. */
+.pin.working { background: var(--work); animation: tome-ring 1.6s infinite; }
+.pin-step { position: absolute; left: calc(100% + 6px); top: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 8px; border-radius: 11px; background: var(--panel); color: var(--work-text); font-weight: 500; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2); pointer-events: none; }
+.working-place { outline: 2px dashed var(--work); outline-offset: 2px; background-color: var(--work-wash); }
+@keyframes tome-ring { 0% { box-shadow: 0 0 0 0 rgba(107, 79, 214, 0.5); } 100% { box-shadow: 0 0 0 10px rgba(107, 79, 214, 0); } }
+@media (prefers-reduced-motion: reduce) { .pin.working { animation: none; } }

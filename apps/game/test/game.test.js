@@ -813,6 +813,39 @@ test("a comment keeps what was pointed at and the moment: taken by a waiting age
   assert.equal(cleanShot("data:text/html;base64,AAAA"), null);
 });
 
+test("an agent at work: what it does shows, and words the person adds meanwhile reach it", async () => {
+  const root = game();
+  const ctx = { port: 4830, play: 4831 };
+  const d = new Games().add(root);
+  const post = async (body) => json(await handle(ctx, req("POST", `/api/comments?id=${d.id}`, body)));
+  const threads = async () => json(await handle(ctx, req("GET", `/api/comments?id=${d.id}`))).threads;
+  const x = (await post({ op: "new", send: true, anchor: { board: "tuning", kind: "tuning", tweak: "gravity", key: "tweak:gravity" }, text: "too floaty" })).thread;
+  const comments = new Comments();
+  // Only a comment an agent took.
+  assert.throws(() => comments.status(x.id, "looking"), /not one an agent took/);
+  const got = json(await handle(ctx, req("POST", `/api/comments/take?id=${d.id}&ms=0`))).thread;
+  assert.deepEqual(got.steps, []);
+  assert.deepEqual(comments.status(x.id, "  playing the replay  ").added, []);
+  // Words the person adds while it works stay with the work: still taken, not queued again.
+  await post({ op: "say", id: x.id, text: "and the jump too", send: true });
+  assert.equal((await threads())[0].taken !== null && (await threads())[0].messages.length, 2);
+  assert.equal(json(await handle(ctx, req("POST", `/api/comments/take?id=${d.id}&ms=0`))).thread, null);
+  const step = comments.status(x.id, "gravity 900 → 1100");
+  assert.deepEqual(step.added.map((m) => m.text), ["and the jump too"]);
+  assert.deepEqual(step.thread.steps.map((s) => s.text), ["playing the replay", "gravity 900 → 1100"]);
+  // Added after the last step: the reply is refused once, saying them; then it goes.
+  await post({ op: "say", id: x.id, text: "not too heavy", send: true });
+  assert.throws(() => comments.say(x.id, "agent", "done"), /"not too heavy"/);
+  comments.say(x.id, "agent", "gravity 1100, jump 340");
+  let t = (await threads())[0];
+  assert.equal(t.messages[t.messages.length - 1].from, "agent");
+  assert.equal(t.steps.length, 2);
+  // The person's next words start a new round: the steps go.
+  await post({ op: "say", id: x.id, text: "a bit less", send: true });
+  t = (await threads())[0];
+  assert.deepEqual([Boolean(t.sent), t.taken, t.steps.length], [true, null, 0]);
+});
+
 test("the page loads a game the same way the commands do", async () => {
   const root = game();
   const g = await sim.load(root);
