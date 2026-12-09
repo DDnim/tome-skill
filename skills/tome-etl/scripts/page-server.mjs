@@ -127,8 +127,9 @@ export function refuse(req, { write, paths = ["/api/"], page = "the page" }) {
 
 /**
  * What `GET /api/queue` answers, the same in every tome skill: for each
- * document it has open ({id, root, title, threads, listening}: `root` the
- * folder or file on disk), how many of its threads the person sent that no
+ * document it has open ({id, root, title, threads, listening, arg}: `root`
+ * the folder or file on disk, `arg` what the skill's `comments <arg> --wait`
+ * takes to wait for it alone, the root unless said), how many of its threads the person sent that no
  * agent has taken (`queued`), since when (`since`, the oldest one's sending),
  * and whether an agent waits for it now (`listening`). It only reads: nothing
  * is taken. Agent Tome asks it to wake the card a document belongs to when
@@ -137,9 +138,9 @@ export function refuse(req, { write, paths = ["/api/"], page = "the page" }) {
 export function queueOf(docs) {
   const waiting = (t) => !t.resolved && t.messages?.[t.messages.length - 1]?.from === "user" && Boolean(t.sent) && !t.taken;
   return {
-    docs: docs.map(({ id, root, title, threads, listening }) => {
+    docs: docs.map(({ id, root, title, threads, listening, arg }) => {
       const sent = (threads ?? []).filter(waiting).map((t) => String(t.sent)).sort();
-      return { id: String(id), root: String(root), title: String(title ?? ""), queued: sent.length, since: sent[0] ?? null, listening: Boolean(listening) };
+      return { id: String(id), root: String(root), title: String(title ?? ""), arg: String(arg ?? root), queued: sent.length, since: sent[0] ?? null, listening: Boolean(listening) };
     }),
   };
 }

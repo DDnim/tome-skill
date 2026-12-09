@@ -74,10 +74,10 @@ test("the queue: sent and not taken, the oldest first, read only", () => {
     say("user", { sent: "2026-12-09T02:00:00Z", resolved: true }), // closed
   ];
   const before = JSON.stringify(threads);
-  assert.deepEqual(queueOf([{ id: "a1", root: "/x/Flow", title: "Flow", threads, listening: false }, { id: "b2", root: "/x/Empty", threads: [], listening: 1 }]), {
+  assert.deepEqual(queueOf([{ id: "a1", root: "/x/Flow", title: "Flow", threads, listening: false }, { id: "b2", root: "/x/Empty", threads: [], listening: 1, arg: "Empty" }]), {
     docs: [
-      { id: "a1", root: "/x/Flow", title: "Flow", queued: 2, since: "2026-12-09T05:00:01Z", listening: false },
-      { id: "b2", root: "/x/Empty", title: "", queued: 0, since: null, listening: true },
+      { id: "a1", root: "/x/Flow", title: "Flow", arg: "/x/Flow", queued: 2, since: "2026-12-09T05:00:01Z", listening: false },
+      { id: "b2", root: "/x/Empty", title: "", arg: "Empty", queued: 0, since: null, listening: true },
     ],
   });
   assert.equal(JSON.stringify(threads), before);

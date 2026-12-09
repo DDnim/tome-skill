@@ -163,7 +163,7 @@ test("the queue Agent Tome reads: what waits for an agent, nothing taken", async
   const ctx = {};
   const d = new Designs().add(dir);
   const queue = async () => json(await handle(ctx, req("GET", "/api/queue"))).docs.find((x) => x.id === d.id);
-  assert.deepEqual(await queue(), { id: d.id, root: dir, title: "Flow", queued: 0, since: null, listening: false });
+  assert.deepEqual(await queue(), { id: d.id, root: dir, title: "Flow", arg: dir, queued: 0, since: null, listening: false });
   const sent = json(await handle(ctx, req("POST", `/api/comments?id=${d.id}`, { op: "new", anchor: null, text: "darker", send: true }))).thread;
   const q = await queue();
   assert.deepEqual([q.queued, q.since, q.listening], [1, sent.sent, false]);

@@ -263,7 +263,7 @@ export async function handle(ctx, req) {
   try {
     const route = `${req.method} ${req.path}`;
     if (route === "GET /api/ping") return json(200, { ok: true, pid: process.pid, build: ctx.build, home: homeDir() });
-    if (route === "GET /api/queue") return json(200, queueOf(projects.entries().map((e) => ({ id: e.id, root: e.key, title: titleOf(e), threads: comments.load(e).threads, listening: listening(e.id) }))));
+    if (route === "GET /api/queue") return json(200, queueOf(projects.entries().map((e) => ({ id: e.id, root: e.key, title: titleOf(e), arg: e.id, threads: comments.load(e).threads, listening: listening(e.id) }))));
     if (route === "GET /api/projects") {
       return json(200, {
         projects: projects.entries().map((e) => {
