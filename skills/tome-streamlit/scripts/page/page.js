@@ -25,7 +25,7 @@ const zh = {
   "Not running": "没在运行",
   "The app is not running. Ask the agent to open it again.": "应用没在运行。让 agent 再打开一次。",
   "Its last output:": "它最后的输出：",
-  "Click a part of the app, or drag over an area. Alt: the block around it. Esc to stop.": "点应用的一部分，或者拖出一块区域。按住 Alt：外面那一块。Esc 退出。",
+  "Click a part of the app or drag over an area, then the next one. Alt: the block around it. Esc to stop.": "点应用的一部分或拖出一块区域，接着点下一处。按住 Alt：外面那一块。Esc 退出。",
   "An agent is listening. What you send goes to it now.": "Agent 在等。发出的评论马上交给它。",
   "No agent is listening. What you send waits in line, and it takes them in order next time.": "Agent 没在等。发出的评论先排队，它下次来取时按顺序一起拿走。",
   "Agent Online": "Agent 在线",
@@ -46,6 +46,13 @@ const zh = {
   "Pending": "待发",
   "Queued": "排队中",
   "Agent got it": "Agent 已收到",
+  "Agent working": "Agent 在改",
+  "Add": "补充",
+  "Add a word: the agent hears it at its next step.": "补一句：Agent 下一步就会看到。",
+  "Click the next place to go on: this one is kept pending.": "接着点下一处：这一条会先攒着。",
+  "Writing next to it in the app.": "在应用里它旁边写。",
+  "Close": "关闭",
+  "New": "新的",
   "Agent replied": "Agent 已回",
   "Editing": "编辑中",
   "Sent": "已发",
@@ -84,7 +91,7 @@ const ja = {
   "Not running": "停止中",
   "The app is not running. Ask the agent to open it again.": "アプリは動いていません。agent にもう一度開いてもらってください。",
   "Its last output:": "最後の出力：",
-  "Click a part of the app, or drag over an area. Alt: the block around it. Esc to stop.": "アプリの一部をクリックするか、範囲をドラッグ。Alt：その外側のブロック。Esc でやめる。",
+  "Click a part of the app or drag over an area, then the next one. Alt: the block around it. Esc to stop.": "アプリの一部をクリックするか範囲をドラッグ、続けて次の場所へ。Alt：その外側のブロック。Esc でやめる。",
   "An agent is listening. What you send goes to it now.": "Agent が待っています。送ったコメントはすぐに届きます。",
   "No agent is listening. What you send waits in line, and it takes them in order next time.": "待っている Agent はいません。送ったコメントは送信待ちになり、次に来たとき順番にまとめて届きます。",
   "Agent Online": "Agent オンライン",
@@ -105,6 +112,13 @@ const ja = {
   "Pending": "保留中",
   "Queued": "送信待ち",
   "Agent got it": "Agent 受信済み",
+  "Agent working": "Agent 作業中",
+  "Add": "付け足す",
+  "Add a word: the agent hears it at its next step.": "ひとこと付け足す：Agent は次の手順で読みます。",
+  "Click the next place to go on: this one is kept pending.": "次の場所をクリックして続ける：これは保留にしておきます。",
+  "Writing next to it in the app.": "アプリの中、その横で書いています。",
+  "Close": "閉じる",
+  "New": "新規",
   "Agent replied": "Agent 返信済み",
   "Editing": "編集中",
   "Sent": "送信済み",
@@ -167,6 +181,12 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 const root = document.getElementById("root");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const typing = (e) => e.target.closest?.("input, textarea, select, [contenteditable]");
+const el = (html) => {
+  const d = document.createElement("template");
+  d.innerHTML = html.trim();
+  return d.content.firstElementChild;
+};
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const base = (file) => String(file ?? "").split("/").pop();
 
 // ---- what a comment waits for (the same rules as the server's, the same in every tome skill) ----
@@ -178,6 +198,12 @@ const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 /** The order comments go to an agent: as they were sent; those sent together, as they were written. */
 const byQueue = (a, b) => cmp(a.sent ?? "", b.sent ?? "") || cmp(lastOf(a)?.at ?? "", lastOf(b)?.at ?? "") || a.n - b.n;
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** How long an agent that took a comment and said nothing since counts as working on it. */
+const WORKING_MS = 15 * 60 * 1000;
+/** An agent took it and spoke of it lately (comment-status), or took it lately: it works on it now. */
+const working = (x) => !x.resolved && stateOf(x) === "taken" && Date.now() - Date.parse(x.steps?.length ? x.steps[x.steps.length - 1].at : x.taken) < WORKING_MS;
+/** A window too narrow for the panel beside the app (it covers it then). */
+const NARROW = () => matchMedia("(max-width: 899px)").matches;
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /** The keys: send one, keep it pending, send everything pending. */
 const KEY = MAC ? { send: "⌘↵", pend: "⌥↵", all: "⇧⌘↵" } : { send: "Ctrl+↵", pend: "Alt+↵", all: "Ctrl+Shift+↵" };
@@ -271,9 +297,12 @@ async function showApp(id) {
   const pickButton = page.querySelector(".pick");
   const pill = page.querySelector(".agent-pill");
   const sendAllButton = page.querySelector(".sendall");
+  // The thread in hand (being written, or opened from its pin), next to its place in the app.
+  const bubble = el(`<div class="bubble" hidden></div>`);
+  page.append(bubble);
 
   /** `draft`: the place of the comment being written (null: the whole app); `editing`: the pending comment being rewritten; `sources`: a part's line of code, by its path. */
-  const state = { app, width: "full", picking: false, threads: [], listening: false, active: null, draft: null, editing: null, texts: {}, seen: "", sources: {} };
+  const state = { app, width: "full", picking: false, threads: [], listening: false, active: null, draft: null, editing: null, texts: {}, seen: "", sources: {}, where: null };
   const openThreads = () => state.threads.filter((x) => !x.resolved);
   const inState = (st) => openThreads().filter((x) => stateOf(x) === st);
   const toApp = (msg) => frame.contentWindow?.postMessage({ tome: 1, ...msg }, appOrigin);
@@ -296,8 +325,18 @@ async function showApp(id) {
     const n = openThreads().length;
     toggle.textContent = `${t("Comments")} ${n}`;
     const queued = inState("queued").length;
-    pill.className = "agent-pill" + (state.listening ? " on" : queued ? " queued" : "");
-    pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent Online")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent Offline"))}` : esc(t("Agent Offline")));
+    const busy = openThreads().filter(working);
+    if (busy.length) {
+      // Those the agent took together, and how many of them it answered.
+      const last = busy.map((x) => x.taken).sort().pop();
+      const group = state.threads.filter((x) => x.taken === last);
+      const done = group.filter((x) => x.resolved || stateOf(x) === "answered").length;
+      pill.className = "agent-pill working";
+      pill.innerHTML = `<span class="dot" aria-hidden="true"></span>${esc(t("Agent working"))}` + (group.length > 1 ? ` · ${done}/${group.length}` : "");
+    } else {
+      pill.className = "agent-pill" + (state.listening ? " on" : queued ? " queued" : "");
+      pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent Online")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent Offline"))}` : esc(t("Agent Offline")));
+    }
     const pending = inState("pending").length;
     sendAllButton.disabled = pending === 0;
     sendAllButton.innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span>` + (pending ? `<kbd>${esc(KEY.all)}</kbd>` : "");
@@ -318,15 +357,28 @@ async function showApp(id) {
   // -- the pins, in the app --
 
   const placeOf = (a) => a?.element ?? a?.elements?.[0] ?? null;
+  /** The part the bubble stands by: the place in hand, else the opened thread's. */
+  function bubblePart() {
+    const x = state.draft ? null : state.threads.find((th) => th.id === state.active && !th.resolved);
+    const e = placeOf(state.draft ?? x?.anchor);
+    return e?.path ? { kind: e.kind, path: e.path, key: `${e.kind}:${e.path.join(",")}` } : null;
+  }
   function sendMarks() {
     const marks = [];
+    const works = [];
     for (const x of openThreads()) {
       const e = placeOf(x.anchor);
-      if (e?.path) marks.push({ n: x.n, kind: e.kind, path: e.path, on: x.id === state.active, look: { pending: "pending", answered: "replied" }[stateOf(x)] ?? null });
+      if (!e?.path) continue;
+      const busy = working(x);
+      // What the agent does now shows beside its pin, unless the bubble shows it.
+      const step = busy && x.steps?.length && !bubbleOn(x.id) ? x.steps[x.steps.length - 1].text : null;
+      marks.push({ n: x.n, kind: e.kind, path: e.path, on: x.id === state.active, look: busy ? "working" : ({ pending: "pending", answered: "replied" }[stateOf(x)] ?? null), step });
+      if (busy) works.push({ kind: e.kind, path: e.path });
     }
     const active = state.threads.find((x) => x.id === state.active);
     const spot = placeOf(state.draft) ?? placeOf(active?.anchor);
-    toApp({ type: "marks", marks, spot: spot?.path ? { kind: spot.kind, path: spot.path } : null });
+    const part = bubblePart();
+    toApp({ type: "marks", marks, works, spot: spot?.path ? { kind: spot.kind, path: spot.path } : null, anchor: part ? { kind: part.kind, path: part.path } : null });
   }
 
   // -- taking a comment --
@@ -336,7 +388,7 @@ async function showApp(id) {
     stage.classList.toggle("picking", on);
     toApp({ type: "pick", on });
     hint.hidden = !on;
-    hint.textContent = t("Click a part of the app, or drag over an area. Alt: the block around it. Esc to stop.");
+    hint.textContent = t("Click a part of the app or drag over an area, then the next one. Alt: the block around it. Esc to stop.");
     renderBar();
   }
 
@@ -360,15 +412,28 @@ async function showApp(id) {
       if (state.picking) toApp({ type: "pick", on: true });
       sendMarks();
     } else if ((m.type === "pick" || m.type === "area") && state.picking) {
-      state.draft = { element: m.type === "pick" ? m.element : null, elements: m.type === "area" ? (m.elements ?? []) : [], rect: m.rect, width: m.width };
-      if (state.draft.element === null && state.draft.elements.length === 0) state.draft.element = null;
-      state.active = null;
-      setPicking(false);
-      page.classList.add("panel-open");
-      sendMarks();
-      renderPanel();
-      lookUp(placeOf(state.draft));
-      panel.querySelector('.composer[data-key="new"] textarea')?.focus();
+      // Pointing stays on: the next place takes the one in hand, whose words are kept pending (none: it goes).
+      const next = { element: m.type === "pick" ? m.element : null, elements: m.type === "area" ? (m.elements ?? []) : [], rect: m.rect, width: m.width };
+      void (async () => {
+        await keepDraft();
+        state.draft = next;
+        state.active = null;
+        state.where = null;
+        // Narrow: the panel would cover the app; the bubble is a sheet below it.
+        page.classList.toggle("panel-open", !NARROW());
+        sendMarks();
+        renderPanel();
+        lookUp(placeOf(state.draft));
+        page.querySelector('.composer[data-key="new"] textarea')?.focus();
+      })();
+    } else if (m.type === "where") {
+      // Where the bubble's part is in the app (null: out of sight).
+      const part = bubblePart();
+      const rect = part && m.key === part.key && Array.isArray(m.rect) ? m.rect : null;
+      const had = Boolean(state.where);
+      state.where = rect;
+      if (had !== Boolean(rect)) renderPanel();
+      else placeBubble();
     } else if (m.type === "show") {
       const x = openThreads().find((th) => th.n === m.n);
       if (x) show(x.id);
@@ -392,44 +457,142 @@ async function showApp(id) {
     return `<b>${esc(t("Area"))}</b>${a.elements?.length ? " · " + esc(t("{n} elements", { n: a.elements.length })) : ""}` + (a.elements?.[0] ? `<div>${partHtml(a.elements[0])}</div>` : "");
   }
 
-  /** A box to write in; what was typed outlives the panel being drawn again. */
-  const composer = (key, placeholder) => `
+  /** A box to write in; what was typed outlives the panel being drawn again. `add`: words for the agent working on it, sent at once. */
+  const composer = (key, placeholder, add = false) => `
     <div class="composer" data-key="${esc(key)}">
-      <textarea rows="3" placeholder="${esc(placeholder)}">${esc(state.texts[key] ?? "")}</textarea>
-      <div class="actions"><button class="pend">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button><button class="primary submit">${esc(t("Send"))} <kbd>${esc(KEY.send)}</kbd></button></div>
+      <textarea rows="${add ? 2 : 3}" placeholder="${esc(placeholder)}">${esc(state.texts[key] ?? "")}</textarea>
+      <div class="actions">${add ? "" : `<button class="pend">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>`}<button class="primary submit">${esc(add ? t("Add") : t("Send"))} <kbd>${esc(KEY.send)}</kbd></button></div>
     </div>`;
 
-  /** One comment in the panel, as its state shows it. */
-  function card(x) {
+  /** What the agent did on a thread this round (comment-status), the last one going on while it works. */
+  function stepsHtml(x, all) {
+    const steps = x.steps ?? [];
+    if (!steps.length) return "";
+    const busy = working(x);
+    const shown = all ? steps : steps.slice(-4);
+    return `<ul class="steps">` + shown.map((s, i) => `<li class="${busy && i === shown.length - 1 ? "now" : ""}"><span>${esc(s.text)}</span><span class="meta">${esc(clock(s.at))}</span></li>`).join("") + `</ul>`;
+  }
+
+  /** One comment, as its state shows it: in the panel, or in the bubble (`inBubble`) by its place. */
+  function card(x, inBubble = false) {
     const st = stateOf(x);
     const on = x.id === state.active;
+    const busy = working(x);
     const editing = st === "pending" && state.editing === x.id;
     const chip = {
       pending: `<span class="chip pending">${esc(t("Pending"))}</span>`,
       queued: `<span class="chip queued">${CLOCK_ICON}${esc(t("Queued"))}</span>`,
-      taken: `<span class="chip got">${CHECK_ICON}${esc(t("Agent got it"))}</span><span class="meta">${esc(clock(x.taken))}</span>`,
+      taken: busy
+        ? `<span class="chip working"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>${esc(t("Agent working"))}</span><span class="meta">${esc(clock(x.taken))}</span>`
+        : `<span class="chip got">${CHECK_ICON}${esc(t("Agent got it"))}</span><span class="meta">${esc(clock(x.taken))}</span>`,
       answered: `<span class="chip replied">${esc(t("Agent replied"))}</span>`,
     }[st];
-    const right = st === "queued" ? `<button class="link unsend">${esc(t("Withdraw"))}</button>` : st === "pending" ? "" : `<button class="link resolve">${esc(t("Resolve"))}</button>`;
+    const right =
+      (st === "queued" ? `<button class="link unsend">${esc(t("Withdraw"))}</button>` : st === "pending" ? "" : `<button class="link resolve">${esc(t("Resolve"))}</button>`) +
+      (inBubble ? `<button class="link close" title="${esc(t("Close"))} (esc)">×</button>` : "");
     const messages = editing ? x.messages.slice(0, -1) : x.messages;
+    const said = (m) => `<div class="message ${esc(m.from)}"><i>${esc(m.from === "agent" ? t("Agent") : t("You"))}</i><div>${esc(m.text)}</div></div>`;
+    // The agent's steps this round come before its answer.
+    const words = st === "answered" && x.steps?.length ? messages.slice(0, -1).map(said).join("") + stepsHtml(x, inBubble) + said(lastOf(x)) : messages.map(said).join("") + stepsHtml(x, inBubble);
+    const box = inBubble || (on && !bubbleOn(x.id));
     return (
-      `<div class="thread ${st}${on ? " on" : ""}" data-thread="${esc(x.id)}">` +
-      `<div class="thread-head"><span class="pin static${{ pending: " pending", answered: " replied" }[st] ?? ""}">${x.n}</span>${chip}` +
+      `<div class="thread ${st}${busy ? " working" : ""}${on ? " on" : ""}" data-thread="${esc(x.id)}">` +
+      `<div class="thread-head"><span class="pin static${busy ? " working" : ({ pending: " pending", answered: " replied" }[st] ?? "")}">${x.n}</span>${chip}` +
       (x.anchor ? "" : `<span class="dim">${esc(t("Whole app"))}</span>`) +
       (editing ? `<span class="dim">${esc(t("Editing"))}</span>` : "") +
       `<span class="right">${right}</span></div>` +
       (x.anchor ? `<div class="about">${aboutHtml(x.anchor)}</div>` : "") +
-      messages.map((m) => `<div class="message ${esc(m.from)}"><i>${esc(m.from === "agent" ? t("Agent") : t("You"))}</i><div>${esc(m.text)}</div></div>`).join("") +
+      words +
       (editing
         ? `<div class="composer" data-key="edit:${esc(x.id)}"><textarea rows="3">${esc(state.texts["edit:" + x.id] ?? lastOf(x).text)}</textarea>` +
           `<div class="actions"><button class="cancel">${esc(t("Cancel"))} <kbd>esc</kbd></button><button class="primary save">${esc(t("Save"))} <kbd>${esc(KEY.send)}</kbd></button></div></div>`
         : st === "pending"
           ? `<div class="acts"><button class="link edit">${esc(t("Edit"))}</button><button class="link drop-it">${esc(t("Delete"))}</button><span class="grow"></span><button class="small send">${esc(t("Send this one"))}</button></div>`
-          : on
-            ? composer("reply:" + x.id, t("Reply"))
+          : box
+            ? st === "taken"
+              ? composer("reply:" + x.id, t("Add a word: the agent hears it at its next step."), true)
+              : composer("reply:" + x.id, t("Reply"))
             : "") +
       `</div>`
     );
+  }
+
+  /** What the bubble shows: the place in hand ({draft}), or the opened thread ({thread}); null: no bubble (no part to stand by, or it is out of sight). */
+  function bubbleSubject() {
+    if (!bubblePart() || !state.where) return null;
+    return state.draft ? { draft: true, a: state.draft } : { thread: state.threads.find((th) => th.id === state.active) };
+  }
+  /** Whether the bubble holds that thread (null: the place in hand). */
+  const bubbleOn = (threadId) => {
+    const s = bubbleSubject();
+    return threadId === null ? Boolean(s?.draft) : s?.thread?.id === threadId;
+  };
+
+  function renderBubble() {
+    const s = bubbleSubject();
+    if (!s) {
+      bubble.hidden = true;
+      bubble.innerHTML = "";
+      return;
+    }
+    bubble.innerHTML = s.draft
+      ? `<div class="thread on new-place"><div class="thread-head"><span class="chip pending">${esc(t("New"))}</span><span class="right"><button class="link close" title="${esc(t("Close"))} (esc)">×</button></span></div>` +
+        `<div class="about">${aboutHtml(s.a)}</div>` +
+        composer("new", t("What about this part? Ask, or say what to change.")) +
+        (state.picking ? `<div class="bubble-foot">${esc(t("Click the next place to go on: this one is kept pending."))}</div>` : "") +
+        `</div>`
+      : card(s.thread, true);
+    placeBubble();
+  }
+
+  /** Puts the bubble beside its part (where the app says it is), inside the stage. */
+  function placeBubble() {
+    if (!bubbleSubject() || !bubble.firstChild) return void (bubble.hidden = true);
+    const f = frame.getBoundingClientRect();
+    const [x, y, w0, h0] = state.where;
+    const r = { left: f.left + x, top: f.top + y, right: f.left + x + w0, bottom: f.top + y + h0 };
+    const s = stage.getBoundingClientRect();
+    const box = { left: Math.max(s.left, f.left), top: Math.max(s.top, f.top), right: Math.min(s.right, f.right), bottom: Math.min(s.bottom, f.bottom) };
+    bubble.hidden = false;
+    if (matchMedia("(max-width: 699px)").matches) {
+      // A phone: a sheet along the bottom.
+      bubble.style.left = bubble.style.top = "";
+      return;
+    }
+    const w = bubble.offsetWidth;
+    const h = bubble.offsetHeight;
+    let left = r.right + 10;
+    if (left + w > box.right - 8) left = r.left - w - 10;
+    left = clamp(left, box.left + 8, Math.max(box.left + 8, box.right - w - 8));
+    const top = clamp(r.top - 8, box.top + 8, Math.max(box.top + 8, box.bottom - h - 8));
+    bubble.style.left = left + "px";
+    bubble.style.top = top + "px";
+  }
+
+  /** The place in hand goes: its words kept pending, if it has any. */
+  async function keepDraft() {
+    const before = state.draft;
+    if (!before) return;
+    const text = (state.texts.new ?? "").trim();
+    state.draft = null;
+    if (!text) return;
+    state.texts.new = "";
+    try {
+      await act({ op: "new", anchor: before, text, send: false });
+    } catch (e) {
+      state.draft = before;
+      state.texts.new = text;
+      console.error(e);
+    }
+  }
+
+  /** Closes the bubble: the place in hand kept pending (or dropped when empty), the opened thread put down. */
+  async function closeBubble() {
+    if (bubbleOn(null)) await keepDraft();
+    else state.active = null;
+    state.where = null;
+    sendMarks();
+    renderPanel();
   }
 
   function renderPanel() {
@@ -448,23 +611,25 @@ async function showApp(id) {
       while (batch && j < queued.length && queued[j].batch === batch) j++;
       const group = queued.slice(i, j);
       queue += batch && group.length > 1
-        ? `<div class="batch" data-batch="${esc(batch)}"><div class="batch-head"><span>${esc(t("Sent together: {n} · {time}", { n: group.length, time: clock(group[0].sent) }))}</span><span class="grow"></span><button class="link unsend-all">${esc(t("Withdraw all"))}</button></div>${group.map(card).join("")}</div>`
-        : group.map(card).join("");
+        ? `<div class="batch" data-batch="${esc(batch)}"><div class="batch-head"><span>${esc(t("Sent together: {n} · {time}", { n: group.length, time: clock(group[0].sent) }))}</span><span class="grow"></span><button class="link unsend-all">${esc(t("Withdraw all"))}</button></div>${group.map((x) => card(x)).join("")}</div>`
+        : group.map((x) => card(x)).join("");
       i = j;
     }
     panel.innerHTML =
       `<div class="agent-line${state.listening ? " on" : ""}"><span class="dot" aria-hidden="true"></span><span>${esc(state.listening ? t("An agent is listening. What you send goes to it now.") : t("No agent is listening. What you send waits in line, and it takes them in order next time."))}</span></div>` +
       `<div class="new">` +
       (state.draft
-        ? `<div class="about">${aboutHtml(state.draft)}<button class="drop" title="${esc(t("Drop this place"))}">×</button></div>` + composer("new", t("What about this part? Ask, or say what to change."))
+        ? `<div class="about">${aboutHtml(state.draft)}<button class="drop" title="${esc(t("Drop this place"))}">×</button></div>` +
+          (bubbleOn(null) ? `<p class="dim writing">${esc(t("Writing next to it in the app."))}</p>` : composer("new", t("What about this part? Ask, or say what to change.")))
         : composer("new", t("Ask about this app, or say what to change."))) +
       `</div>` +
       (openThreads().length === 0 ? `<p class="dim empty">${esc(t("No comments yet. Press Comment, then click a part of the app."))}</p>` : "") +
-      (pending.length ? `<div class="sec"><b>${esc(t("Pending"))}</b><span class="n">${pending.length}</span><span>· ${esc(t("only you can see these; {key} sends them together", { key: KEY.all }))}</span></div>` + pending.map(card).join("") : "") +
+      (pending.length ? `<div class="sec"><b>${esc(t("Pending"))}</b><span class="n">${pending.length}</span><span>· ${esc(t("only you can see these; {key} sends them together", { key: KEY.all }))}</span></div>` + pending.map((x) => card(x)).join("") : "") +
       (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
-      (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map(card).join("") : "");
+      (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map((x) => card(x)).join("") : "");
+    renderBubble();
     if (focused) {
-      const again = panel.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
+      const again = page.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
       if (again) {
         again.focus();
         again.setSelectionRange(caret[0], caret[1]);
@@ -482,7 +647,8 @@ async function showApp(id) {
     const text = (state.texts[key] ?? "").trim();
     if (!text) return void (how === "all" && sendAll());
     state.texts[key] = "";
-    const send = how === "send";
+    const onto = key.startsWith("reply:") ? state.threads.find((x) => x.id === key.slice("reply:".length)) : null;
+    const send = how === "send" || (onto && stateOf(onto) === "taken");
     try {
       if (key === "new") {
         const anchor = state.draft;
@@ -517,8 +683,11 @@ async function showApp(id) {
   }
 
   function show(threadId) {
+    // The place in hand gives way: its words kept pending.
+    if (state.draft) void keepDraft().then(() => (sendMarks(), renderPanel()));
+    if (threadId !== state.active) state.where = null;
     state.active = threadId;
-    page.classList.add("panel-open");
+    page.classList.toggle("panel-open", !NARROW() || !bubblePart());
     const e = placeOf(state.threads.find((th) => th.id === threadId)?.anchor);
     if (e?.path) toApp({ type: "reveal", kind: e.kind, path: e.path });
     sendMarks();
@@ -527,13 +696,18 @@ async function showApp(id) {
     panel.querySelector(".thread.on")?.scrollIntoView({ block: "nearest" });
   }
 
-  panel.addEventListener("input", (e) => {
+  const onInput = (e) => {
     const key = e.target.closest(".composer")?.dataset.key;
     if (key) state.texts[key] = e.target.value;
-  });
-  panel.addEventListener("keydown", (e) => {
+  };
+  const onKeydown = (e) => {
     const key = e.target.closest(".composer")?.dataset.key;
     if (!key) return;
+    if (e.key === "Escape" && !key.startsWith("edit:") && e.currentTarget === bubble) {
+      e.preventDefault();
+      e.stopPropagation();
+      return void closeBubble();
+    }
     if (key.startsWith("edit:")) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -552,9 +726,10 @@ async function showApp(id) {
     e.preventDefault();
     e.stopPropagation();
     submit(key, how);
-  });
-  panel.addEventListener("click", (e) => {
+  };
+  const onClick = (e) => {
     const thread = e.target.closest(".thread")?.dataset.thread;
+    if (e.target.closest(".close")) return void closeBubble();
     if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
     if (e.target.closest(".pend")) return void submit(e.target.closest(".composer").dataset.key, "pend");
     if (e.target.closest(".drop")) {
@@ -586,7 +761,12 @@ async function showApp(id) {
     }
     if (e.target.closest(".save")) return void saveEdit(thread);
     if (thread && thread !== state.active) show(thread);
-  });
+  };
+  for (const box of [panel, bubble]) {
+    box.addEventListener("input", onInput);
+    box.addEventListener("keydown", onKeydown);
+    box.addEventListener("click", onClick);
+  }
   sendAllButton.addEventListener("click", () => sendAll());
 
   // -- the bar's buttons and the keys --
@@ -625,7 +805,8 @@ async function showApp(id) {
     if (typing(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "Escape") {
-      if (state.picking) setPicking(false);
+      if (bubbleSubject()) closeBubble();
+      else if (state.picking) setPicking(false);
       else if (state.draft) {
         state.draft = null;
         sendMarks();
@@ -682,6 +863,14 @@ async function showApp(id) {
   await loadComments();
   setInterval(() => document.visibilityState === "visible" && loadComments(), 1500);
   setInterval(() => document.visibilityState === "visible" && loadApp(), 3000);
+  addEventListener("resize", placeBubble);
+  stage.addEventListener("scroll", placeBubble, { passive: true });
+  // An agent that stops speaking of a comment for a while no longer shows as working on it.
+  setInterval(() => {
+    if (!state.threads.some((x) => stateOf(x) === "taken")) return;
+    sendMarks();
+    renderBar();
+  }, 60000);
 }
 
 const m = location.pathname.match(/^\/d\/([0-9a-f]{16})\/?$/);

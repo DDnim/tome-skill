@@ -115,7 +115,10 @@
   box.style.cssText = "position:absolute;pointer-events:none;border:2px solid #e0892b;background:rgba(224,137,43,.12);border-radius:4px;display:none;box-sizing:border-box";
   const spot = box.cloneNode();
   spot.style.background = "rgba(224,137,43,.08)";
-  layer.append(spot, box);
+  // An agent at work: its pin rings, its part has a dashed outline.
+  const motion = document.createElement("style");
+  motion.textContent = "@keyframes tome-probe-ring{0%{box-shadow:0 0 0 0 rgba(107,79,214,.5)}100%{box-shadow:0 0 0 10px rgba(107,79,214,0)}}@media (prefers-reduced-motion:reduce){[data-tome-probe] *{animation:none!important}}";
+  layer.append(motion, spot, box);
   const mount = () => !layer.isConnected && document.body && document.body.append(layer);
   const place = (el, r) => {
     mount();
@@ -125,6 +128,10 @@
 
   let marks = [];
   let spotOn = null;
+  let works = [];
+  let anchorOn = null;
+  let told = "";
+  const workBoxes = [];
   let found = new Map();
   let dirty = true;
   new MutationObserver(() => (dirty = true)).observe(document.documentElement, { childList: true, subtree: true });
@@ -175,8 +182,16 @@
       }
       pin.dataset.n = String(m.n);
       pin.textContent = String(m.n);
-      // A pending comment's pin is hollow and dashed; one the agent answered is green.
-      pin.style.background = m.look === "pending" ? "#ffffff" : m.look === "replied" ? (m.on ? "#1f5c41" : "#2f7d5b") : m.on ? "#b7600f" : "#e0892b";
+      if (typeof m.step === "string" && m.step) {
+        // What the agent does now, beside its pin.
+        const label = document.createElement("span");
+        label.textContent = m.step.slice(0, 120);
+        label.style.cssText = "position:absolute;left:calc(100% + 6px);top:0;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 8px;border-radius:11px;background:#fff;color:#5a3fc0;font-weight:500;box-shadow:0 1px 4px rgba(0,0,0,.2);pointer-events:none";
+        pin.append(label);
+      }
+      pin.style.animation = m.look === "working" ? "tome-probe-ring 1.6s infinite" : "";
+      // A pending comment's pin is hollow and dashed; one the agent answered is green; one an agent works on, violet.
+      pin.style.background = m.look === "working" ? "#6b4fd6" : m.look === "pending" ? "#ffffff" : m.look === "replied" ? (m.on ? "#1f5c41" : "#2f7d5b") : m.on ? "#b7600f" : "#e0892b";
       pin.style.color = m.look === "pending" ? "#98520e" : "#fff";
       pin.style.border = m.look === "pending" ? "1.5px dashed #e0892b" : "0";
       pin.style.lineHeight = m.look === "pending" ? "19px" : "22px";
@@ -193,9 +208,32 @@
       }
     }
     const s = spotOn && domOf(spotOn.kind, spotOn.path);
-    if (s && !picking) place(spot, rectOf(s));
+    if (s) place(spot, rectOf(s));
     else hide(spot);
-    if (marks.length || spotOn) requestAnimationFrame(frame);
+    for (let i = 0; i < Math.max(works.length, workBoxes.length); i++) {
+      const w = works[i] && domOf(works[i].kind, works[i].path);
+      if (w && !workBoxes[i]) {
+        workBoxes[i] = box.cloneNode();
+        Object.assign(workBoxes[i].style, { border: "2px dashed #6b4fd6", background: "rgba(107,79,214,.08)" });
+        layer.append(workBoxes[i]);
+      }
+      if (w) place(workBoxes[i], rectOf(w));
+      else if (workBoxes[i]) hide(workBoxes[i]);
+    }
+    // Where the part the page's bubble stands by is now, when that changes (null: out of sight).
+    const a = anchorOn && domOf(anchorOn.kind, anchorOn.path);
+    let where = null;
+    if (a) {
+      const r = rectOf(a);
+      if (r[3] > 0 && r[1] + r[3] > 0 && r[1] < innerHeight) where = r.map(Math.round);
+    }
+    const key = anchorOn ? `${anchorOn.kind}:${anchorOn.path.join(",")}` : null;
+    const now = JSON.stringify([key, where]);
+    if (now !== told) {
+      told = now;
+      if (key) send({ type: "where", key, rect: where });
+    }
+    if (marks.length || spotOn || works.length || anchorOn) requestAnimationFrame(frame);
   }
   const redraw = () => requestAnimationFrame(frame);
 
@@ -292,6 +330,9 @@
     } else if (m.type === "marks") {
       marks = Array.isArray(m.marks) ? m.marks.filter((x) => Number.isInteger(x?.n) && Array.isArray(x.path)) : [];
       spotOn = m.spot && Array.isArray(m.spot.path) ? m.spot : null;
+      works = Array.isArray(m.works) ? m.works.filter((x) => Array.isArray(x?.path)) : [];
+      anchorOn = m.anchor && Array.isArray(m.anchor.path) ? m.anchor : null;
+      told = "";
       redraw();
     } else if (m.type === "reveal") {
       domOf(m.kind, m.path)?.scrollIntoView({ block: "center", behavior: "smooth" });
