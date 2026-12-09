@@ -91,7 +91,7 @@ const ja = {
   "This deck was removed.": "このスライドは削除されました。",
   "The deck could not be opened.": "スライドを開けません。",
   "{n} changed": "{n} 枚変更",
-  "Interact": "やりとり",
+  "Interact": "インタラクション",
   "Comments": "コメント",
   "{n} problems in the files": "ファイルに問題が {n} 件",
   "No slides yet.": "スライドはまだありません。",

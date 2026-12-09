@@ -80,7 +80,7 @@ const ja = {
   "This design was removed.": "このデザインは削除されました。",
   "The design could not be opened.": "デザインを開けません。",
   "{n} changed": "{n} 枚変更",
-  "Interact": "やりとり",
+  "Interact": "インタラクション",
   "Comments": "コメント",
   "Fit": "全体",
   "Zoom out": "縮小",

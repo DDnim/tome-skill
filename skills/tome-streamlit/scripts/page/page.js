@@ -72,7 +72,7 @@ const ja = {
   "{n} open comments": "未解決のコメント {n} 件",
   "All apps": "すべてのアプリ",
   "The app could not be opened.": "アプリを開けません。",
-  "Interact": "やりとり",
+  "Interact": "インタラクション",
   "Comments": "コメント欄",
   "Reload": "再読み込み",
   "Full width": "全幅",

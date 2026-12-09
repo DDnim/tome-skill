@@ -526,7 +526,7 @@ async function showProject(id) {
       // Each button's word, and an icon that stands for it on a phone's width.
       `<button class="btn${shown("review") ? " on" : ""}" data-side="review"><i class="ic warn" aria-hidden="true"></i><span class="w">${esc(t("Review"))}</span> <span class="n${findings ? " bad" : ""}">${findings}</span></button>` +
       `<button class="btn${shown("changes") ? " on" : ""}" data-side="changes"><i class="ic undo" aria-hidden="true"></i><span class="w">${esc(t("Changes"))}</span>${waiting ? ` <span class="n pend">${waiting}</span>` : ""}</button>` +
-      `<button class="btn${shown("comments") ? " on" : ""}" data-side="comments"><i class="ic chat" aria-hidden="true"></i><span class="w">${esc(t("Comment"))}</span>${pending ? ` <span class="n pend">${pending}</span>` : ""} <kbd>C</kbd></button>`;
+      `<button class="btn${shown("comments") ? " on" : ""}" data-side="comments"><i class="ic chat" aria-hidden="true"></i><span class="w">${esc(t("Interact"))}</span>${pending ? ` <span class="n pend">${pending}</span>` : ""} <kbd>C</kbd></button>`;
   }
   top.addEventListener("click", (e) => {
     if (e.target.closest(".sync")) return void syncNow();
@@ -2060,7 +2060,7 @@ async function showProject(id) {
       (entries.length ? `<div class="cap">${esc(t("Not sent yet"))} <small>${esc(t("only you see these; {key} sends them together", { key: KEY.all }))}</small></div>` + entries.map((en) => (en.thread ? card(en.thread) : markEntry(en))).join("") : "") +
       (queued.length ? `<div class="cap">${esc(t("Queued"))} <small>${esc(t("the agent takes them in order next time it checks"))}</small></div>` + queue : "") +
       (sent.length ? `<div class="cap">${esc(t("Sent"))}</div>` + sent.map(card).join("") : "") +
-      `</div><div class="keys"><span><kbd>J</kbd> <kbd>K</kbd> ${esc(t("Next"))}</span><span><kbd>←</kbd> <kbd>→</kbd> ${esc(t("Next column"))}</span><span><kbd>X</kbd> ${esc(t("Select"))}</span><span><kbd>C</kbd> ${esc(t("Comment"))}</span><span><kbd>L</kbd> <kbd>M</kbd> <kbd>A</kbd> <kbd>E</kbd>${statusField() ? " <kbd>S</kbd>" : ""} ${esc(t("Mark"))}</span><span><kbd>O</kbd> ${esc(t("Open on GitHub"))}</span><span><kbd>R</kbd> ${esc(t("Sync"))}</span><span><kbd>/</kbd> ${esc(t("Filter"))}</span></div>`;
+      `</div><div class="keys"><span><kbd>J</kbd> <kbd>K</kbd> ${esc(t("Next"))}</span><span><kbd>←</kbd> <kbd>→</kbd> ${esc(t("Next column"))}</span><span><kbd>X</kbd> ${esc(t("Select"))}</span><span><kbd>C</kbd> ${esc(t("Interact"))}</span><span><kbd>L</kbd> <kbd>M</kbd> <kbd>A</kbd> <kbd>E</kbd>${statusField() ? " <kbd>S</kbd>" : ""} ${esc(t("Mark"))}</span><span><kbd>O</kbd> ${esc(t("Open on GitHub"))}</span><span><kbd>R</kbd> ${esc(t("Sync"))}</span><span><kbd>/</kbd> ${esc(t("Filter"))}</span></div>`;
     if (focused) {
       const again = side.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
       if (again) {

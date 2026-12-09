@@ -63,7 +63,7 @@ const zh = {
 };
 
 const ja = {
-  "Interact": "やりとり",
+  "Interact": "インタラクション",
   "Comments": "コメント",
   "Close": "閉じる",
   "Drag over an area, or click something. Esc cancels.": "範囲をドラッグするか、図形をクリック。Esc で取り消し。",

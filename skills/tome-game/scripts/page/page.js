@@ -91,7 +91,7 @@ const ja = {
   "This game was removed.": "このゲームは削除されました。",
   "The game could not be opened.": "ゲームを開けません。",
   "{n} changed": "{n} 枚変更",
-  "Interact": "やりとり",
+  "Interact": "インタラクション",
   "Comments": "コメント",
   "Fit": "全体",
   "Zoom out": "縮小",
