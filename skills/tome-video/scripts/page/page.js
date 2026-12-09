@@ -6,7 +6,7 @@ const ZH = /^zh/i.test(navigator.language);
 const T = ZH
   ? {
       projects: "视频工程", none: "还没有打开的工程。让 Agent 运行 video.mjs open <工程目录>。", back: "工程列表",
-      comment: "评论", rendering: "渲染中…", old: "画面已过期（代码或位置改了）", noStill: "还没有静帧", rerender: "重画这一帧",
+      comment: "交互", rendering: "渲染中…", old: "画面已过期（代码或位置改了）", noStill: "还没有静帧", rerender: "重画这一帧",
       rerenderAll: "重画全部", frame: "帧", play: "听这句", inVideo: "在成片里看", line: "台词", lineChanged: "台词改了，还没发给 Agent",
       sendLine: "发给 Agent：改台词、重新生成语音", lineNote: "补充说明（可不填）", revert: "还原",
       element: "元素", reset: "复位", shared: (n) => `这个元素在 ${n} 段里出现，会一起动`, drag: "拖框移动元素；Alt + 滚轮缩放；方向键微调（Shift ×10）；双击画面上的字直接改",
@@ -33,7 +33,7 @@ const T = ZH
     }
   : {
       projects: "Video projects", none: "No project is open. Ask the agent to run video.mjs open <folder>.", back: "Projects",
-      comment: "Comment", rendering: "Rendering…", old: "Out of date (code or a move changed)", noStill: "No still yet", rerender: "Draw again",
+      comment: "Interact", rendering: "Rendering…", old: "Out of date (code or a move changed)", noStill: "No still yet", rerender: "Draw again",
       rerenderAll: "Draw all again", frame: "frame", play: "Play line", inVideo: "Watch in the video", line: "Line", lineChanged: "The line changed and is not sent yet",
       sendLine: "Send to Agent: change the line, make the voice again", lineNote: "Anything to add (optional)", revert: "Revert",
       element: "Element", reset: "Reset", shared: (n) => `This element is in ${n} segments; they move together`, drag: "Drag a box to move it; Alt + wheel to scale; arrow keys nudge (Shift ×10); double-click a text to change it",

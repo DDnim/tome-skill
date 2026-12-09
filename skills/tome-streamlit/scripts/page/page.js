@@ -13,7 +13,7 @@ const zh = {
   "{n} open comments": "{n} 条未解决的评论",
   "All apps": "全部应用",
   "The app could not be opened.": "应用打不开。",
-  "Comment": "评论",
+  "Interact": "交互",
   "Comments": "评论栏",
   "Reload": "重新载入",
   "Full width": "全宽",
@@ -72,7 +72,7 @@ const ja = {
   "{n} open comments": "未解決のコメント {n} 件",
   "All apps": "すべてのアプリ",
   "The app could not be opened.": "アプリを開けません。",
-  "Comment": "コメント",
+  "Interact": "やりとり",
   "Comments": "コメント欄",
   "Reload": "再読み込み",
   "Full width": "全幅",
@@ -250,7 +250,7 @@ async function showApp(id) {
         <span class="grow"></span>
         <span class="widths">${WIDTHS.map((w) => `<button data-w="${w.key}" title="${esc(t(w.label))}${w.w ? " · " + w.w : ""}">${esc(t(w.label))}</button>`).join("")}</span>
         <button class="reload">${esc(t("Reload"))}</button>
-        <button class="pick">${esc(t("Comment"))}<kbd>C</kbd></button>
+        <button class="pick">${esc(t("Interact"))}<kbd>C</kbd></button>
         <span class="agent-pill"></span>
         <button class="primary sendall" disabled></button>
         <button class="toggle"></button>

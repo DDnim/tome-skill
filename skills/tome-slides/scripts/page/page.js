@@ -18,7 +18,7 @@ const zh = {
   "This deck was removed.": "这套幻灯片被删掉了。",
   "The deck could not be opened.": "幻灯片打不开。",
   "{n} changed": "改了 {n} 页",
-  "Comment": "评论",
+  "Interact": "交互",
   "Comments": "评论",
   "{n} problems in the files": "文件里有 {n} 个问题",
   "No slides yet.": "还没有幻灯片。",
@@ -91,7 +91,7 @@ const ja = {
   "This deck was removed.": "このスライドは削除されました。",
   "The deck could not be opened.": "スライドを開けません。",
   "{n} changed": "{n} 枚変更",
-  "Comment": "コメント",
+  "Interact": "やりとり",
   "Comments": "コメント",
   "{n} problems in the files": "ファイルに問題が {n} 件",
   "No slides yet.": "スライドはまだありません。",
@@ -306,7 +306,7 @@ async function showDeck(id) {
         <button class="export">${esc(t("Export PDF"))}</button>
         <button class="export-pptx" title="${esc(t("Export PowerPoint"))}">${esc(t("Export PowerPoint"))}</button>
         <button class="present-button">${esc(t("Present"))}<kbd>P</kbd></button>
-        <button class="pick">${esc(t("Comment"))}<kbd>C</kbd></button>
+        <button class="pick">${esc(t("Interact"))}<kbd>C</kbd></button>
         <span class="agent-pill"></span>
         <button class="primary sendall" disabled></button>
         <button class="toggle"></button>
@@ -568,7 +568,7 @@ async function showDeck(id) {
           <span class="count"></span>
           <span class="grow"></span>
           <button class="speaker-button">${esc(t("Speaker view"))}<kbd>S</kbd></button>
-          <button class="p-pick">${esc(t("Comment"))}<kbd>C</kbd></button>
+          <button class="p-pick">${esc(t("Interact"))}<kbd>C</kbd></button>
           <button class="primary sendall p-sendall" disabled></button>
           <button class="p-toggle"></button>
         </div>

@@ -303,7 +303,7 @@ function Board({ name, file }) {
             <button className="sendall" disabled={pendingCount === 0} onClick={() => comments.sendAll()}>
               {t("Send all")} <i className="n">{pendingCount}</i>{pendingCount > 0 && <kbd>{KEY.all}</kbd>}
             </button>
-            <button className={"plain" + (commentUi.picking ? " on" : "")} onClick={startComment}>{t("Comment")}</button>
+            <button className={"plain" + (commentUi.picking ? " on" : "")} onClick={startComment}>{t("Interact")}</button>
             <button className={"plain" + (commentUi.open ? " on" : "")} onClick={() => setCommentUi((u) => ({ ...u, open: !u.open, draft: null, active: null }))} title={t("Comments")}>
               {openComments}
             </button>

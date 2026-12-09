@@ -19,7 +19,7 @@ const zh = {
   "This game was removed.": "这个游戏被删掉了。",
   "The game could not be opened.": "游戏打不开。",
   "{n} changed": "改了 {n} 块",
-  "Comment": "评论",
+  "Interact": "交互",
   "Comments": "评论",
   "Fit": "适应",
   "Zoom out": "缩小",
@@ -91,7 +91,7 @@ const ja = {
   "This game was removed.": "このゲームは削除されました。",
   "The game could not be opened.": "ゲームを開けません。",
   "{n} changed": "{n} 枚変更",
-  "Comment": "コメント",
+  "Interact": "やりとり",
   "Comments": "コメント",
   "Fit": "全体",
   "Zoom out": "縮小",
@@ -281,7 +281,7 @@ async function showGame(id) {
         <button class="out" title="${esc(t("Zoom out"))}">−</button>
         <button class="zoom" title="${esc(t("Fit"))}"></button>
         <button class="in" title="${esc(t("Zoom in"))}">+</button>
-        <button class="pick">${esc(t("Comment"))}<kbd>C</kbd></button>
+        <button class="pick">${esc(t("Interact"))}<kbd>C</kbd></button>
         <span class="agent-pill"></span>
         <button class="primary sendall" disabled></button>
         <button class="toggle"></button>

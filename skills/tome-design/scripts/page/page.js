@@ -16,7 +16,7 @@ const zh = {
   "This design was removed.": "这个设计稿被删掉了。",
   "The design could not be opened.": "设计稿打不开。",
   "{n} changed": "改了 {n} 张",
-  "Comment": "评论",
+  "Interact": "交互",
   "Comments": "评论",
   "Fit": "适应",
   "Zoom out": "缩小",
@@ -80,7 +80,7 @@ const ja = {
   "This design was removed.": "このデザインは削除されました。",
   "The design could not be opened.": "デザインを開けません。",
   "{n} changed": "{n} 枚変更",
-  "Comment": "コメント",
+  "Interact": "やりとり",
   "Comments": "コメント",
   "Fit": "全体",
   "Zoom out": "縮小",
@@ -260,7 +260,7 @@ async function showDesign(id) {
         <button class="zoom" title="${esc(t("Fit"))}"></button>
         <button class="in" title="${esc(t("Zoom in"))}">+</button>
         <button class="present-button">${esc(t("Present"))}<kbd>P</kbd></button>
-        <button class="pick">${esc(t("Comment"))}<kbd>C</kbd></button>
+        <button class="pick">${esc(t("Interact"))}<kbd>C</kbd></button>
         <span class="agent-pill"></span>
         <button class="primary sendall" disabled></button>
         <button class="toggle"></button>
@@ -665,7 +665,7 @@ async function showDesign(id) {
           <b class="name"></b><span class="count"></span>
           <span class="grow"></span>
           <button class="restart">${esc(t("Restart"))}<kbd>R</kbd></button>
-          <button class="p-pick">${esc(t("Comment"))}<kbd>C</kbd></button>
+          <button class="p-pick">${esc(t("Interact"))}<kbd>C</kbd></button>
           <button class="primary sendall p-sendall" disabled></button>
           <button class="p-toggle"></button>
         </div>

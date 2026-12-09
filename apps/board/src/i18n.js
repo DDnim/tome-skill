@@ -2,7 +2,7 @@
 // Excalidraw brings its own translations (`langCode`).
 
 const zh = {
-  "Comment": "评论",
+  "Interact": "交互",
   "Comments": "评论",
   "Close": "关闭",
   "Drag over an area, or click something. Esc cancels.": "拖出一块区域，或点一个图形。Esc 取消。",
@@ -63,7 +63,7 @@ const zh = {
 };
 
 const ja = {
-  "Comment": "コメント",
+  "Interact": "やりとり",
   "Comments": "コメント",
   "Close": "閉じる",
   "Drag over an area, or click something. Esc cancels.": "範囲をドラッグするか、図形をクリック。Esc で取り消し。",
