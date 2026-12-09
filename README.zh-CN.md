@@ -226,6 +226,10 @@ node skills/tome-etl/scripts/etl.mjs comment-reply <id> "…"  # 回复（--reso
 
 ## tome-streamlit：指着 Streamlit 应用改
 
+![点应用里的图表写评论，连同画它的那行代码发给 agent；agent 改代码并回复，应用重跑后图表变成按周](docs/tome-streamlit.gif)
+
+*点一下应用的某个部分写评论，评论带着画它的那行代码；agent 改这行代码并回复，应用随之重跑。（演示画面是英文界面，页面会跟随浏览器的语言。）*
+
 `scripts/app.mjs` 是命令、本机页面，也是通往应用的入口（Node 20+，无依赖）；`scripts/tome_run.py` 用应用自己的 Python 像 `streamlit run` 一样跑应用，并记下每个元素是代码哪一行画的。`scripts/page/` 是页面：纯 JavaScript，不用构建。
 
 ```sh
@@ -247,6 +251,10 @@ node skills/tome-streamlit/scripts/app.mjs comment-reply <id> "…"   # 回复�
 
 ## tome-video：按段落改视频
 
+![把一段静帧里的通知拖到新位置，静帧随之重画；再指着另一段里的图表写评论发给 agent，agent 改好画面、重画静帧并回复](docs/tome-video.gif)
+
+*拖动静帧里的元素，页面自己记下新位置；对另一段的画面写评论，agent 改好这一段并回复。（演示画面是英文界面，页面会跟随浏览器的语言。）*
+
 ```sh
 node skills/tome-video/scripts/video.mjs open path/to/project     # 需要时启动；打印 {"url": "http://127.0.0.1:4800/v/<id>", …}
 node skills/tome-video/scripts/video.mjs stills path/to/project S03-02   # 重画这几段的静帧并打印 PNG 路径
@@ -257,6 +265,10 @@ node skills/tome-video/scripts/video.mjs comments --wait          # 等你发来
 - 页面自己做两件事：拖动元素，把 `{dx, dy, s}` 写进工程的位置文件，并重画出现这个元素的静帧；双击画面上的字直接改，代码里只写了一处的字直接改进代码（否则交给 agent）。同一段可以有几个**版本**：静帧下面并排显示，点一张看大图，「用这个版本」后视频就画这一版（工程的代码从版本文件读选了哪个）；「再做一个版本」交给 agent 做。「从头播放」（P）把整片连着放、左边的段落跟着走：成片比改动新时放成片，否则放每段的静帧配语音。改台词和评论都交给 agent，附上工程自己的 `howto`（台词写在哪、怎么重新生成配音并检查）。
 
 ## tome-sheet：看表格、改表格
+
+![Check 列出文件的问题，点一下就跳到那些格子；对 Qty 列写评论发给 agent，agent 用 set 把文本数字改成数字、删掉重复行并回复；改过的格子描上绿框，Changes 列出旧值 → 新值](docs/tome-sheet.gif)
+
+*Check 找出存成文本的数字和重复行；对这一列写评论，agent 用 set 改好文件并回复，页面标出改了哪些。（演示画面是英文界面，页面会跟随浏览器的语言。）*
 
 `scripts/sheet.mjs` 是命令和本机服务（Node 20+，没有依赖：读写 .xlsx 的部分连 zip 都是自己写的，公式计算器也是），`scripts/page/` 是页面（原生 JS，不用构建）。
 
@@ -283,6 +295,10 @@ node skills/tome-sheet/scripts/sheet.mjs comment-reply <id> "…"
 - 测试：`cd apps/sheet && npm test`（样例文件和生成它们的脚本在 `apps/sheet/test/fixture/`）。
 
 ## tome-game：边跑边改的游戏设计
+
+![单独打开一个场景用键盘玩，跳跃不够远掉进坑里；拖动跳跃的滑块，同样的按键重新播放，旧路线留在新路线旁边；指着一块地面写评论发给 agent，agent 把尖刺写进关卡文本并回复，画布上改过的板被框出来](docs/tome-game.gif)
+
+*玩一个场景，拖动一个数值，同样的按键在新数值下重新播放；对一块地面写评论，agent 改关卡的文本并回复。（演示画面是英文界面，页面会跟随浏览器的语言。）*
 
 `scripts/game.mjs` 既是命令也是本地服务（Node 20+，没有依赖，PNG 也是自己写出的）。`scripts/page/` 是页面，`scripts/board/` 是在页面里跑游戏的部分：原生 JavaScript，不用构建。一个游戏是一个文件夹：`game.json` 写它由什么组成，`src/rules.js` 和 `src/draw.js` 是规则和画面，`levels/*.txt` 和 `art/*.sprite` 是文字，`data/tuning.json` 是正在用的数值。
 
@@ -325,6 +341,10 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 
 ## tome-project：把 GitHub 的 issue 和 PR 放在一页里
 
+![在页面上勾选两个没分类的 issue，按 L 打上标签再一起发出；对一个停滞的 issue 问谁能接手并发给 agent，agent 用 apply 改了负责人并回复，Changes 里每项改动都能 Undo](docs/tome-project.gif)
+
+*自己在页面上给两个 issue 打标签；对一个停滞的 issue 提问，agent 换了负责人并回复，每项改动都在 Changes 里，能 Undo。（演示画面是英文界面，页面会跟随浏览器的语言。）*
+
 `scripts/project.mjs` 既是命令也是本地服务器（Node 20+，没有依赖；用 `gh` 读 GitHub，登录的是你自己）。`scripts/page/` 是页面：纯 JavaScript，不用构建。
 
 ```sh
@@ -358,6 +378,10 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 - 测试：`cd apps/project && npm test`（对着一个从编造的 GitHub 回答的假 `gh`，在 `apps/project/test/`）。
 
 ## tome-studio-abstract：studio
+
+![在小说 studio 的关系图上指着一个人物写评论发给 agent；agent 改了人物并回复，改过的描绿，它提议的新章节在章节板上画成虚线，收下后才算数](docs/tome-studio-abstract.gif)
+
+*用它做的 studio（tome-novel）：对一个人物写评论，agent 改文件并回复；改过的描绿，新章节画成虚线，收下才算数。（演示画面是英文界面，页面会跟随浏览器的语言。）*
 
 studio 是为一类工作手写的 skill：`studio.json` 写作品由什么组成（一个东西一个 Markdown 文件、CSV 的一行、旁边带说明的文件）、怎么连、怎么看（关系图、时间线、看板、表、稿子）、用什么规则检查、用什么动作改；studio 自己的 `SKILL.md` 写 agent 怎么做它的动作。这个 skill 里是运行时（复制进每个 studio 的 `scripts/`）和写 studio 的说明。用它做的三个 studio（写小说、bug 溯源、定价）放在另一个 repo 里。
 

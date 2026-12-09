@@ -226,6 +226,10 @@ node skills/tome-etl/scripts/etl.mjs comment-reply <id> "…"  # replies (--reso
 
 ## tome-streamlit: a Streamlit app, pointed at
 
+![A chart of the app is clicked and sent to the agent with a comment and the line of code that drew it; the agent changes the code and replies, and the app reruns with the chart by week](docs/tome-streamlit.gif)
+
+*You click a part of the app; the comment carries the line of code that made it, and the agent changes that code and replies while the app reruns.*
+
 `scripts/app.mjs` is the command, the local page and the way to the apps (Node 20+, no dependencies); `scripts/tome_run.py` runs an app as `streamlit run` does, in the app's own Python, and notes which line of its code made each element. `scripts/page/` is the page: plain JavaScript, no build.
 
 ```sh
@@ -247,6 +251,10 @@ node skills/tome-streamlit/scripts/app.mjs comment-reply <id> "…"   # replies 
 
 ## tome-video: a video, segment by segment
 
+![A notification in one segment's still is dragged to a new place and the still is drawn again; a chart in another segment is sent to the agent with a comment, and the agent changes the scene, draws its still again and replies](docs/tome-video.gif)
+
+*You drag an element in a still and the page writes its new place; you comment on another segment's picture, and the agent changes the scene and replies.*
+
 ```sh
 node skills/tome-video/scripts/video.mjs open path/to/project     # starts it if needed; prints {"url": "http://127.0.0.1:4800/v/<id>", …}
 node skills/tome-video/scripts/video.mjs check path/to/project    # tome-video.json, its segments command and layout file: what is wrong
@@ -262,6 +270,10 @@ node skills/tome-video/scripts/video.mjs comment-reply <id> "…"   # replies (-
 - **Play from the start** (P) plays the whole video with the segment list following along: the rendered video when it is newer than every change, else each segment's still with its voice.
 
 ## tome-sheet: a spreadsheet, looked through and changed
+
+![Check lists the file's problems and a click goes to their cells; a comment on the Qty column is sent to the agent, which fixes the numbers stored as text and deletes the duplicate row with set, then replies; the changed cells are outlined green and Changes lists old → new](docs/tome-sheet.gif)
+
+*Check finds numbers stored as text and a duplicate row; you comment on the column, the agent fixes the file with set and replies, and the page shows what changed.*
 
 `scripts/sheet.mjs` is both the command and the local server (Node 20+, no dependencies: the .xlsx reader and writer, zip included, and the formula calculator are its own). `scripts/page/` is the page: plain JavaScript, no build.
 
@@ -288,6 +300,10 @@ node skills/tome-sheet/scripts/sheet.mjs comment-reply <id> "…"
 - **Tests**: `cd apps/sheet && npm test` (the sample files and the script that made them are in `apps/sheet/test/fixture/`).
 
 ## tome-game: a game being designed, that runs
+
+![A scene is played alone and the jump falls short into a gap; the jump slider moves and the same keys play again, the old path beside the new; a tile is sent to the agent with a comment, which writes thorns into the level's text and replies, and the changed boards are outlined on the canvas](docs/tome-game.gif)
+
+*You play a scene, move a number and see the same keys play again under it; you comment on a tile, and the agent writes the level's text and replies.*
 
 `scripts/game.mjs` is both the command and the local server (Node 20+, no dependencies: the PNG writer is its own). `scripts/page/` is the page and `scripts/board/` what runs a game inside it: plain JavaScript, no build. A game is a folder: `game.json` names its parts, `src/rules.js` and `src/draw.js` are its rules and its picture, `levels/*.txt` and `art/*.sprite` are text, `data/tuning.json` holds the numbers in use.
 
@@ -329,6 +345,10 @@ node skills/tome-game/scripts/game.mjs comment-reply <id> "…"
 
 ## tome-project: GitHub's issues and pull requests on a page
 
+![Two untriaged issues are checked and labeled from the page with L and Send all; a comment asking who could take a quiet issue is sent to the agent, which reassigns it with apply and replies, and Changes lists each change with Undo](docs/tome-project.gif)
+
+*You label two issues yourself from the page; you ask about a quiet issue, the agent reassigns it and replies, and every change waits in Changes with Undo.*
+
 `scripts/project.mjs` is both the command and the local server (Node 20+, no dependencies; GitHub is read with `gh`, logged in as you). `scripts/page/` is the page: plain JavaScript, no build.
 
 ```sh
@@ -362,6 +382,10 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 - **Tests**: `cd apps/project && npm test` (against a fake `gh` that answers from a made-up GitHub, `apps/project/test/`).
 
 ## tome-studio-abstract: studios
+
+![A character on the relation graph of a novel studio is sent to the agent with a comment; the agent changes the characters and replies, the changed ones come back green, and the new chapter it proposes waits dashed on the board until it is taken](docs/tome-studio-abstract.gif)
+
+*A studio made with it (tome-novel): you comment on a character, the agent changes the files and replies; its changes are green, and a new chapter waits dashed until you take it.*
 
 A studio is a skill for one kind of work, written by hand: `studio.json` says what things the work is made of (one Markdown file each, the rows of a CSV file, or files with a note beside them), how they link, how they are seen (graph, timeline, board, table, a manuscript), what rules check them and what moves change them; the studio's `SKILL.md` says how the agent does its moves. This skill holds the runtime, copied into each studio's `scripts/`, and the reference for writing a studio. Three studios made with it are kept in a repo of their own (a novel, tracing a bug, pricing).
 
