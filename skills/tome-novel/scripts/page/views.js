@@ -301,6 +301,25 @@ export function timelineView(w, view, ctx) {
   const items = things.map((t) => ({ t, ...at(t) }));
   const placed = items.filter((x) => x.n !== null).sort((a, b) => a.n - b.n);
   const loose = items.filter((x) => x.n === null);
+  // Spans: a kind drawn as a bar from one time to another (a foreshadowing
+  // from the chapter it is laid in to the one it is paid off in); with no
+  // end it runs to the last time, open.
+  const spanDefs = (Array.isArray(view.spans) ? view.spans : []).filter((d) => d && typeof d.things === "string");
+  const spans = spanDefs.map((d) => {
+    const list = w.data.things.filter((t) => t.kind === d.things && (!view.ids || view.ids.includes(t.id)));
+    const one = (t, f) => {
+      let v = w.valueAt(t, f);
+      if (Array.isArray(v)) v = v[0];
+      return { raw: v, n: timeNum(v) };
+    };
+    const all = list.map((t) => {
+      const a = one(t, d.from);
+      const b = d.to ? one(t, d.to) : { raw: null, n: null };
+      return { t, a, b };
+    });
+    return { d, bars: all.filter((x) => x.a.n !== null), loose: all.filter((x) => x.a.n === null) };
+  });
+  for (const sp of spans) loose.push(...sp.loose.map((x) => ({ t: x.t })));
   const dated = placed.some((x) => isDateLike(x.raw));
   // Lanes: the kind, or the value of a field (an option, or the thing a link names).
   const laneOf = (t) => {
@@ -314,7 +333,7 @@ export function timelineView(w, view, ctx) {
   if (!view.lanes || view.lanes === "kind") for (const k of view.things) laneNames.push(k);
   for (const x of placed) if (!laneNames.includes(laneOf(x.t))) laneNames.push(laneOf(x.t));
   // x: the times in order, a long gap kept short (a break is drawn there).
-  const uniq = [...new Set(placed.map((x) => x.n))];
+  const uniq = [...new Set([...placed.map((x) => x.n), ...spans.flatMap((sp) => sp.bars.flatMap((x) => [x.a.n, x.b.n].filter((n) => n !== null)))])].sort((a, b) => a - b);
   const gaps = uniq.slice(1).map((v, i) => v - uniq[i]).filter((g) => g > 0).sort((a, b) => a - b);
   const median = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 1;
   const xOf = new Map();
@@ -352,6 +371,31 @@ export function timelineView(w, view, ctx) {
     top += l.h;
   }
   const width = Math.max(600, x + ITEM_W + 60);
+  // Each kind of span gets a lane of its own below; bars that overlap take another row.
+  const SPAN_H = 40;
+  const spanEnd = x + ITEM_W;
+  const spanBoxes = [];
+  for (const sp of spans) {
+    if (!sp.bars.length) continue;
+    const rows = [];
+    const bars = [...sp.bars].sort((p, q) => p.a.n - q.a.n || (p.b.n ?? Infinity) - (q.b.n ?? Infinity));
+    const boxesHere = bars.map((it) => {
+      const left = xOf.get(it.a.n);
+      const open = it.b.n === null;
+      const right = open ? spanEnd : Math.max(left + 120, xOf.get(it.b.n) + 48);
+      let r = rows.findIndex((end) => end < left);
+      if (r === -1) {
+        r = rows.length;
+        rows.push(0);
+      }
+      rows[r] = right + 8;
+      return { it, left, right, open, row: r };
+    });
+    const lane = { name: sp.d.lane ?? sp.d.things, top, h: Math.max(1, rows.length) * SPAN_H + 16, span: true };
+    lanes.push(lane);
+    top += lane.h;
+    for (const b of boxesHere) spanBoxes.push({ ...b, sp, lane });
+  }
   const fmt = (v) => {
     if (!dated) return String(Math.round(v * 100) / 100);
     const d = new Date(v);
@@ -382,6 +426,17 @@ export function timelineView(w, view, ctx) {
       return `<div class="tl-item ${marks(it.t, ctx)}" data-thing="${esc(it.t.id)}" style="left:${left}px;top:${y}px;width:${ITEM_W}px;border-left-color:${PALETTE[c]}"><b>${esc(w.name(it.t))}</b><small>${esc(fmt(it.n))}${sub ? ` · ${esc(sub)}` : ""} ${tag}</small></div>`;
     })
     .join("");
+  const fieldName = (f) => String(f).split(".")[0];
+  const spanHtml = spanBoxes
+    .map(({ it, left, right, open, row, sp, lane }) => {
+      const y = lane.top + 8 + row * SPAN_H;
+      pos.set(it.t.id, { x: left, y, w: right - left, h: 30 });
+      const c = w.color(it.t, view.color ?? "kind");
+      const from = `${fieldName(sp.d.from)} ${fmt(it.a.n)}`;
+      const to = open ? (sp.d.open ?? "未结束") : `${fieldName(sp.d.to)} ${fmt(it.b.n)}`;
+      return `<div class="tl-span ${open ? "open" : ""} ${marks(it.t, ctx)}" data-thing="${esc(it.t.id)}" style="left:${left}px;top:${y}px;width:${right - left}px;--c:${PALETTE[c]};--wash:${WASH[c]}"><b>${esc(w.name(it.t))}</b><small>${esc(from)} → ${open ? `<em>${esc(to)}</em>` : esc(to)}</small></div>`;
+    })
+    .join("");
   const ids = new Set(placed.map((p) => p.t.id));
   const edges = w.data.edges.filter((e) => ids.has(e.from) && ids.has(e.to) && view.links?.includes(e.link));
   const lines = edges
@@ -396,11 +451,11 @@ export function timelineView(w, view, ctx) {
       return `<path class="tl-link ${e.style}" d="M${ax},${ay} C${ax},${my} ${bx},${my} ${bx},${by}"/>`;
     })
     .join("");
-  const laneHtml = lanes.map((l) => `<div class="lane" style="top:${l.top}px;height:${l.h}px"><b>${esc(l.name)}</b></div>`).join("");
+  const laneHtml = lanes.map((l) => `<div class="lane${l.span ? " span" : ""}" style="top:${l.top}px;height:${l.h}px"><b>${esc(l.name)}</b></div>`).join("");
   const breakHtml = breaks.map((bx) => `<div class="tl-break" style="left:${bx}px" title="时间跳过了一段"></div>`).join("");
   const looseHtml = loose.length ? `<div class="tl-loose"><span class="dim">没有「${esc(view.at)}」的：</span>${loose.map((x) => `<button class="chip-link ${marks(x.t, ctx)}" data-thing="${esc(x.t.id)}">${esc(w.name(x.t))}</button>`).join("")}</div>` : "";
   return {
-    html: `<div class="tl-wrap"><div class="legend">${legendOf(w, { ...view, color: view.color ?? "kind" }, things)}<span class="dim">${placed.length} · ${esc(view.at)}</span></div>${looseHtml}<div class="tl" style="width:${width + 110}px;height:${top + 20}px"><div class="tl-axis">${ticks}</div>${laneHtml}<div class="tl-body" style="left:110px">${breakHtml}<svg class="tl-svg" width="${width}" height="${top + 20}">${lines}</svg>${itemHtml}</div></div></div>`,
+    html: `<div class="tl-wrap"><div class="legend">${legendOf(w, { ...view, color: view.color ?? "kind" }, [...things, ...spans.flatMap((sp) => sp.bars.map((x) => x.t))])}<span class="dim">${placed.length + spanBoxes.length} · ${esc(view.at)}</span></div>${looseHtml}<div class="tl" style="width:${width + 110}px;height:${top + 20}px"><div class="tl-axis">${ticks}</div>${laneHtml}<div class="tl-body" style="left:110px">${breakHtml}<svg class="tl-svg" width="${width}" height="${top + 20}">${lines}</svg>${itemHtml}${spanHtml}</div></div></div>`,
   };
 }
 

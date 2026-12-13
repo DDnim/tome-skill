@@ -84,7 +84,7 @@ node skills/tome-studio-abstract/scripts/studio.mjs sync <studio folder> --check
 
 **Views**: `id`, `type`, `things` (kinds), and by type:
 - `graph`: `links` (which ones); colored by `color`, else the kind.
-- `timeline`: `at` (a date, time or number field; `"章节.序号"` reads it through a link), `lanes` (`"kind"` or a field), `links`.
+- `timeline`: `at` (a date, time or number field; `"章节.序号"` reads it through a link), `lanes` (`"kind"` or a field), `links`, `spans` (kinds drawn as bars below the lanes, each in a lane of its own: `{ "things": "伏笔", "from": "埋.序号", "to": "收.序号", "open": "未收" }`; a thing whose `to` is empty runs to the last time, dashed, with the `open` word).
 - `board`: `by` (a field of options: its columns), `show` (fields on the cards).
 - `table`: one kind, `columns`.
 - `doc`: the things one after another as a manuscript (fields, then body), by the kind's `sort`.
