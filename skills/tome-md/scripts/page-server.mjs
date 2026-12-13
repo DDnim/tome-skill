@@ -38,6 +38,10 @@
 //     own, a trial, in `<home>/trial/<hash of its script>/` (the skill's
 //     `TOME_<KIND>_HOME` is moved there for this command and the process),
 //     which ends after 30 minutes nobody used it. Its note says `trial: true`.
+// A page that is not a trial ends after 2 hours nobody used it, unless
+// comments wait in its queue for an agent (`TOME_PAGE_IDLE_MIN`: other
+// minutes, 0: never). Agent Tome starts it again from the Studio, or when its
+// address is opened in a card's browser.
 
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -55,6 +59,11 @@ const SHARE_MS = 4000;
 const IN_USE_MS = 60_000;
 /** A trial ends after this long unused. */
 const TRIAL_IDLE_MS = 30 * 60_000;
+/** Any other page ends after this long unused (`TOME_PAGE_IDLE_MIN`; 0: never). */
+function idleMs() {
+  const min = Number(process.env.TOME_PAGE_IDLE_MIN);
+  return process.env.TOME_PAGE_IDLE_MIN !== undefined && process.env.TOME_PAGE_IDLE_MIN !== "" && Number.isFinite(min) && min >= 0 ? min * 60_000 : 2 * 60 * 60_000;
+}
 /** The page server's own requests, which every skill's page answers the same. */
 const OWN = "/__tome/";
 /** Requests that do not make a page in use: asking whether it runs, and Agent Tome reading its queue. */
@@ -103,6 +112,17 @@ const alive = (pid) => {
 
 /** What this process's page has open and when it was last asked: whether it is in use. */
 const use = { open: 0, last: 0 };
+/** Whether the page's own queue (`GET /api/queue`) has comments sent that no agent took; a skill without one: no. */
+async function queued(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/queue`, { signal: AbortSignal.timeout(PING_MS) });
+    const v = res.ok ? await res.json() : null;
+    return Array.isArray(v?.docs) && v.docs.some((d) => Number(d?.queued) > 0);
+  } catch {
+    return false;
+  }
+}
+
 export function inUse(now = Date.now(), within = IN_USE_MS) {
   return use.open > 0 || now - use.last < within;
 }
@@ -353,9 +373,21 @@ export class PageServer {
     };
     this.bye = bye;
     this.onExit = onExit;
-    // A trial ends by itself once nobody uses it.
+    // It ends by itself once nobody uses it (a trial sooner); not while comments wait for an agent.
     const started = Date.now();
-    if (this.trial) setInterval(() => Date.now() - started > TRIAL_IDLE_MS && !inUse(Date.now(), TRIAL_IDLE_MS) && bye(), 60_000).unref();
+    const idle = this.trial ? TRIAL_IDLE_MS : idleMs();
+    let looking = false;
+    if (idle > 0) {
+      setInterval(async () => {
+        if (looking || Date.now() - started <= idle || inUse(Date.now(), idle)) return;
+        looking = true;
+        try {
+          if (this.trial || !(await queued(port))) bye();
+        } finally {
+          looking = false;
+        }
+      }, Math.min(60_000, Math.max(100, idle / 2))).unref();
+    }
     process.on("SIGTERM", bye);
     process.on("SIGINT", bye);
     // `share` asks it to read the share's note again.

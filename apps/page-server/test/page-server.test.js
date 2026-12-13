@@ -301,6 +301,28 @@ test("another copy while the page is in use: a trial of its own, which that copy
   }
 });
 
+test("unused for its idle time: it ends by itself, not while comments wait for an agent", async () => {
+  const before = process.env.TOME_PAGE_IDLE_MIN;
+  const queue = path.join(shell.home, "queue.json");
+  process.env.TOME_PAGE_IDLE_MIN = "0.01"; // 600 ms
+  try {
+    fs.writeFileSync(queue, JSON.stringify({ docs: [{ id: "a", root: "/r", queued: 1 }] }));
+    const first = await shell.ensure(0);
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal((await shell.status()).running, true, "comments wait: it stays");
+    fs.writeFileSync(queue, JSON.stringify({ docs: [{ id: "a", root: "/r", queued: 0 }] }));
+    const gone = await waitFor(async () => !(await shell.status()).running, 5000);
+    assert.ok(gone, "nothing waits: it ends");
+    assert.equal(fs.existsSync(shell.stateFile), false);
+    assert.throws(() => process.kill(first.pid, 0));
+  } finally {
+    if (before === undefined) delete process.env.TOME_PAGE_IDLE_MIN;
+    else process.env.TOME_PAGE_IDLE_MIN = before;
+    fs.rmSync(queue, { force: true });
+    await shell.stop();
+  }
+});
+
 test("handle is the fixture's: a request it is given", async () => {
   const out = await handle({ build: "b" }, req({ host: "127.0.0.1:1" }, "GET", "/x"));
   assert.equal(out.body.toString(), "GET /x 0");
@@ -355,3 +377,12 @@ test("shared: on the Tailscale address only, with the key; off again, gone there
   assert.equal((await shell.status()).tailscale, undefined);
   await shell.stop();
 });
+
+async function waitFor(done, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await done()) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return false;
+}
