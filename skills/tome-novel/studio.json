@@ -54,7 +54,7 @@
   ],
   "views": [
     { "id": "关系图", "type": "graph", "things": ["人物"], "links": ["关系"], "color": "阵营" },
-    { "id": "故事线", "type": "timeline", "things": ["事件"], "at": "章节.序号", "lanes": "地点" },
+    { "id": "故事线", "type": "timeline", "things": ["事件"], "at": "章节.序号", "lanes": "地点", "spans": [{ "things": "伏笔", "from": "埋.序号", "to": "收.序号", "open": "未收" }] },
     { "id": "章节板", "type": "board", "things": ["章节"], "by": "状态", "show": ["序号", "出场"] },
     { "id": "人物表", "type": "table", "things": ["人物"], "columns": ["阵营", "年龄", "身份", "首次出场", "关系"] },
     { "id": "稿子", "type": "doc", "things": ["章节"] }

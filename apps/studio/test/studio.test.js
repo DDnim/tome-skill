@@ -149,6 +149,9 @@ test("the grammar check says what is wrong and where", () => {
   const dir = write(tmp("tome-studio-g-"), { "SKILL.md": SKILL, "scripts/run.mjs": RUN });
   assert.deepEqual(checkGrammar(GRAMMAR, dir), []);
   const said = (g, d = dir) => checkGrammar(g, d).join("\n");
+  const spanned = structuredClone(GRAMMAR);
+  spanned.views[1].spans = [{ things: "人物", from: "年龄", to: "年龄", lane: "人物", open: "未完" }];
+  assert.deepEqual(checkGrammar(spanned, dir), [], "a timeline's spans name a kind and its fields");
   const broken = structuredClone(GRAMMAR);
   broken.name = "Test";
   broken.colour = "red";
@@ -157,6 +160,7 @@ test("the grammar check says what is wrong and where", () => {
   broken.things.日价格.folder = "x";
   broken.views.push({ id: "关系图", type: "pie", things: ["人物"] });
   broken.views[2].by = "年龄";
+  broken.views[1].spans = [{ things: "伏笔", from: "埋" }, { things: "人物", from: "生日", to: "死" }];
   broken.checks[0].rule = "count(incoming(章节.出场) ==";
   broken.checks[1].rule = "price < 成本";
   broken.moves.push({ id: "写结局", on: "人物" }, { id: "跑别的", run: "scripts/none.mjs" });
@@ -169,6 +173,9 @@ test("the grammar check says what is wrong and where", () => {
     /^things\.日价格: exactly one source/m,
     /^views\[5\] \(关系图\): an id used twice/m,
     /^views\[5\] \(关系图\)\.type: one of graph, timeline, board, table, doc/m,
+    /^views\[1\] \(故事线\)\.spans\[0\]\.things: one kind of thing/m,
+    /^views\[1\] \(故事线\)\.spans\[1\]\.from: the field of 人物 where a bar starts/m,
+    /^views\[1\] \(故事线\)\.spans\[1\]\.to: the field of 人物 where a bar ends/m,
     /^views\[2\] \(阵营板\)\.by: a field that is one of some options/m,
     /^checks\[0\] \(没出场\)\.rule: the rule ends too soon/m,
     /^checks\[1\] \(低于成本\)\.rule: "成本" is not a field of 日价格/m,

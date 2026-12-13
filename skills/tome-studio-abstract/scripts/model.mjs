@@ -111,6 +111,16 @@ export function checkGrammar(g, dir = null) {
       if (typeof v.at !== "string" || !anyField(v.at)) bad(`${w}.at`, 'the field that says when (a date, a time or a number; "章节.序号" reads it through a link)');
       if (v.lanes !== undefined && v.lanes !== "kind" && !(typeof v.lanes === "string" && anyField(v.lanes))) bad(`${w}.lanes`, '"kind" or a field');
       if (v.links !== undefined && !(Array.isArray(v.links) && v.links.every((l) => linkIds.has(l)))) bad(`${w}.links`, "a list of link ids");
+      if (v.spans !== undefined && !Array.isArray(v.spans)) bad(`${w}.spans`, "a list of spans");
+      (Array.isArray(v.spans) ? v.spans : []).forEach((sp, j) => {
+        const ws = `${w}.spans[${j}]`;
+        if (!plainObject(sp)) return bad(ws, "an object");
+        if (typeof sp.things !== "string" || !kinds[sp.things]) return bad(`${ws}.things`, "one kind of thing, drawn as bars");
+        const has = (f) => typeof f === "string" && (hasField(sp.things, f) || (f.includes(".") && hasField(sp.things, f.split(".")[0])));
+        if (!has(sp.from)) bad(`${ws}.from`, `the field of ${sp.things} where a bar starts (like "埋.序号")`);
+        if (sp.to !== undefined && !has(sp.to)) bad(`${ws}.to`, `the field of ${sp.things} where a bar ends; left empty the bar stays open`);
+        for (const key of ["lane", "open"]) if (sp[key] !== undefined && typeof sp[key] !== "string") bad(`${ws}.${key}`, "a text");
+      });
     }
     if (v.type === "board") {
       const ft = own.map((k) => fieldType(fieldsOf(k)[v.by])).find(Boolean);

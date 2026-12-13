@@ -124,6 +124,16 @@ svg.graph { flex: 1; width: 100%; height: 100%; cursor: grab; user-select: none;
 .tl-item b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .tl-item small { display: block; color: var(--dim); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tl-item .opt { font-size: 10px; }
+.lane.span { background: var(--soft); }
+.tl-span { position: absolute; height: 30px; border: 1.5px solid var(--c); border-radius: 15px; background: var(--wash); padding: 0 16px 0 18px; display: flex; align-items: center; gap: 8px; font-size: 12px; white-space: nowrap; overflow: hidden; cursor: pointer; }
+.tl-span::before, .tl-span:not(.open)::after { content: ""; position: absolute; top: 10px; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+.tl-span::before { left: 5px; }
+.tl-span::after { right: 5px; }
+.tl-span.open { border-style: dashed; border-right: none; border-radius: 15px 0 0 15px; background: linear-gradient(90deg, var(--wash) 60%, transparent); }
+.tl-span b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.tl-span small { color: var(--dim); font-size: 10.5px; }
+.tl-span em { font-style: normal; color: var(--bad); font-weight: 600; }
+.tl-span.flagged { outline: 2px solid var(--pin); outline-offset: 1px; }
 .tl-break { position: absolute; top: 26px; bottom: 0; width: 0; border-left: 2px dotted var(--line); }
 .tl-loose { padding: 4px 14px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 12px; }
 

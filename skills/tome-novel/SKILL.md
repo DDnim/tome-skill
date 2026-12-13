@@ -1,6 +1,6 @@
 ---
 name: tome-novel
-description: Write a novel with the user in a local page of this machine, as a studio of things (人物・地点・章节・事件・伏笔, one Markdown file each) shown as a relation graph of the characters, a story line of events by chapter, a board of chapters, a table of characters and the manuscript; the person points at a character, a relation, a field or a passage and comments, or presses a move (写下一章大纲・补人物小传・写这一章), and you answer in the thread and write the files. Use when the user wants to plan or write a novel or story with you, 写小说, 人物关系, 故事线, 伏笔, 小説を書く, or names tome-novel, or works in a folder made by it (人物/ 章节/ 伏笔/).
+description: Write a novel with the user in a local page of this machine, as a studio of things (人物・地点・章节・事件・伏笔, one Markdown file each) shown as a relation graph of the characters, a story line of events by chapter with each foreshadowing as a bar from the chapter it is laid in to the one it is paid off in (open while not paid off), a board of chapters, a table of characters and the manuscript; the person points at a character, a relation, a field or a passage and comments, or presses a move (写下一章大纲・补人物小传・写这一章), and you answer in the thread and write the files. Use when the user wants to plan or write a novel or story with you, 写小说, 人物关系, 故事线, 伏笔, 小説を書く, or names tome-novel, or works in a folder made by it (人物/ 章节/ 伏笔/).
 ---
 
 # tome-novel
