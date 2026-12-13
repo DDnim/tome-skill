@@ -18,6 +18,7 @@
 | `tome-video` | 動画プロジェクトをセグメントごとに：各セグメントのセリフ・音声・静止画。画面の要素をドラッグで動かし（プロジェクトの位置ファイルにすぐ書かれる）、セリフを直すとエージェントが音声を作り直し、画面の場所にコメントするとエージェントがコードを直して返信 |
 | `tome-project` | いくつかのリポジトリ、または GitHub Project の Issue とプルリクエスト：Now はあなた待ちのものを理由ごとに（レビュー依頼、対応が必要なプルリクエスト、マージできるもの、未分類、止まっているもの、bot）、List は全件を 1 行ずつチェックできて、マイルストーンや Status ごとに。1 件を開くとまるごと（失敗したチェックとログ、レビュー、コンフリクト、ファイル）。Review が問題を並べる。アイテム・グループ・その一部を指してコメントすると、エージェントが答え、指したものだけラベル・担当者・マイルストーン・Project のフィールドを変える。どれも取り消せる。コメント・新しい Issue・編集は点線の提案で、送るのはあなた |
 | `tome-studio-abstract` | スタジオのランタイム：スタジオは、ひとつの種類の仕事（小説、バグの原因追跡、価格設定…）のためのスキルで、もの・つながり・ビュー（グラフ、タイムライン、ボード、表、原稿）・チェック・アクションを `studio.json` に書いたもの。スタジオにコピーされたランタイムが作品をブラウザで開き、もの・つながり・フィールド・本文の一節を指してコメントし、エージェントかスクリプトがやるアクションを押すと、変わったところは緑で取り消せ、新しいものは受け取るまで点線で出る |
+| `tome-novel` | エージェントと小説を書くスタジオ：人物・場所・章・出来事・伏線を 1 つずつ Markdown ファイルにし、人物の関係図、章ごとの出来事のストーリーライン、章のボード、人物表、原稿で見る。人物・関係・本文の一節を指してコメントするか、アクション（次の章の構成・人物の経歴を補う・この章を書く）を押すと、エージェントがファイルを書いて返信する。どの章にも出ない人物や、長く回収されない伏線はルールが見つける。フィールド名は中国語。サンプルの小説は `samples/` |
 
 ## インストール
 
@@ -36,9 +37,10 @@ ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
 ln -s "$PWD/skills/tome-studio-abstract" ~/.claude/skills/tome-studio-abstract
+ln -s "$PWD/skills/tome-novel" ~/.claude/skills/tome-novel
 ```
 
-`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet`・`tome-game`・`tome-project`・`tome-studio-abstract` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
+`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet`・`tome-game`・`tome-project`・`tome-studio-abstract`・`tome-novel` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -383,11 +385,11 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 
 *これで作ったスタジオ（tome-novel）です。人物にコメントすると、エージェントがファイルを直して返信します。変更は緑、新しい章は受け取るまで点線です。（デモは英語の画面です。ページはブラウザーの言語に合わせて表示されます。）*
 
-スタジオは、ひとつの種類の仕事のために手で書くスキルです。`studio.json` に、作品が何でできているか（1 つ 1 つの Markdown ファイル、CSV の行、横にメモのあるファイル）、どうつながるか、どう見るか（グラフ、タイムライン、ボード、表、原稿）、どんなルールで確かめ、どんなアクションで変えるかを書き、スタジオの `SKILL.md` にエージェントのアクションのやり方を書きます。このスキルにはランタイム（各スタジオの `scripts/` にコピーされます）と、スタジオの書き方があります。これで作った 3 つのスタジオ（小説、バグの原因追跡、価格設定）は別のリポジトリにあります。
+スタジオは、ひとつの種類の仕事のために手で書くスキルです。`studio.json` に、作品が何でできているか（1 つ 1 つの Markdown ファイル、CSV の行、横にメモのあるファイル）、どうつながるか、どう見るか（グラフ、タイムライン、ボード、表、原稿）、どんなルールで確かめ、どんなアクションで変えるかを書き、スタジオの `SKILL.md` にエージェントのアクションのやり方を書きます。このスキルにはランタイム（各スタジオの `scripts/` にコピーされます）と、スタジオの書き方があります。これで作ったスタジオのうち、小説の `tome-novel` はこのリポジトリにあります。ほかの 2 つ（バグの原因追跡、価格設定）は別のリポジトリにあります。
 
 ```sh
-node skills/tome-studio-abstract/scripts/studio.mjs sync path/to/tome-novel   # ランタイムをスタジオの scripts/ にコピー（スタジオ自身のスクリプトは残る）。--check は違いを言うだけ
-cd path/to/tome-novel
+node skills/tome-studio-abstract/scripts/studio.mjs sync skills/tome-novel   # ランタイムをスタジオの scripts/ にコピー（スタジオ自身のスクリプトは残る）。--check は違いを言うだけ
+cd skills/tome-novel
 node scripts/studio.mjs check [work]          # 文法と、作品のもの・つながり・形式の問題・各ルールが見つけたもの
 node scripts/studio.mjs new | open path/to/work   # 動いていなければページを起動し、出力 {"url": "http://127.0.0.1:4852/w/<id>", …}
 node scripts/studio.mjs comments path/to/work --wait   # コメントかアクションが来るまで待ち、出力して終了

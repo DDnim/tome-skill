@@ -3,3 +3,5 @@ node_modules/
 # The board page, built from apps/board.
 skills/tome-board/scripts/editor/
 __pycache__/
+# A studio work's own record (comments, turns, old versions): kept on this machine, not in git.
+.studio/

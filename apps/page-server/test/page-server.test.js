@@ -27,6 +27,7 @@ const SCRIPTS = {
   "tome-game": "game.mjs",
   "tome-project": "project.mjs",
   "tome-studio-abstract": "studio.mjs",
+  "tome-novel": "studio.mjs",
 };
 
 process.env.TOME_ECHO_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-echo-home-")));

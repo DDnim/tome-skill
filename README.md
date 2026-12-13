@@ -18,6 +18,7 @@ Skills for coding agents, made for Agent Tome and usable without it. Each skill 
 | `tome-video` | A video project segment by segment: each segment's line, voice and a still of its picture; drag the picture's elements into place (written to the project's layout at once), edit a line and the agent makes its voice again, or comment on a place in the picture and the agent changes the code and replies |
 | `tome-project` | GitHub's issues and pull requests of some repos, or a GitHub Project: Now groups what waits for you by why (reviews asked of you, pull requests that need work, ready to merge, not triaged, quiet, bots), List shows every open item checkable and grouped by milestone or Status, one item opens whole (failing checks with their log, reviews, conflicts, files); Review names the troubles; point at items, a group or a part of one and comment, and the agent answers and changes labels, assignees, milestones or a Project's fields on what you pointed at, each undoable; comments, new issues and edits it proposes, dashed, and you send them |
 | `tome-studio-abstract` | The runtime of studios: a studio is a skill for one kind of work (a novel, tracing a bug, pricing…) written as a `studio.json` of things, links, views (graph, timeline, board, table, manuscript), checks and moves; the runtime, copied into the studio, opens a work in the browser, where you point at a thing, a link, a field or a passage and comment, press a move the agent or a script does, and see what it changed green and undoable, its new things dashed until you take them |
+| `tome-novel` | A novel written with the agent, as a studio: characters, places, chapters, events and foreshadowing, one Markdown file each, seen as a relation graph of the characters, a story line of events by chapter, a board of chapters, a table of characters and the manuscript; point at a character, a relation or a passage and comment, or press a move (outline the next chapter, fill in a character's life, write this chapter), and the agent writes the files and replies. Rules find characters who never appear and foreshadowing left open too long. The fields are in Chinese; a sample novel is in `samples/` |
 
 ## Install
 
@@ -36,9 +37,10 @@ ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
 ln -s "$PWD/skills/tome-studio-abstract" ~/.claude/skills/tome-studio-abstract
+ln -s "$PWD/skills/tome-novel" ~/.claude/skills/tome-novel
 ```
 
-`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video`, `tome-sheet`, `tome-game`, `tome-project` and `tome-studio-abstract` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
+`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video`, `tome-sheet`, `tome-game`, `tome-project`, `tome-studio-abstract` and `tome-novel` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -387,11 +389,11 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 
 *A studio made with it (tome-novel): you comment on a character, the agent changes the files and replies; its changes are green, and a new chapter waits dashed until you take it.*
 
-A studio is a skill for one kind of work, written by hand: `studio.json` says what things the work is made of (one Markdown file each, the rows of a CSV file, or files with a note beside them), how they link, how they are seen (graph, timeline, board, table, a manuscript), what rules check them and what moves change them; the studio's `SKILL.md` says how the agent does its moves. This skill holds the runtime, copied into each studio's `scripts/`, and the reference for writing a studio. Three studios made with it are kept in a repo of their own (a novel, tracing a bug, pricing).
+A studio is a skill for one kind of work, written by hand: `studio.json` says what things the work is made of (one Markdown file each, the rows of a CSV file, or files with a note beside them), how they link, how they are seen (graph, timeline, board, table, a manuscript), what rules check them and what moves change them; the studio's `SKILL.md` says how the agent does its moves. This skill holds the runtime, copied into each studio's `scripts/`, and the reference for writing a studio. One studio made with it is here, `tome-novel` (a novel); two more (tracing a bug, pricing) are kept in a repo of their own.
 
 ```sh
-node skills/tome-studio-abstract/scripts/studio.mjs sync path/to/tome-novel   # copies the runtime into the studio's scripts/ (its own scripts stay); --check only says what differs
-cd path/to/tome-novel
+node skills/tome-studio-abstract/scripts/studio.mjs sync skills/tome-novel   # copies the runtime into the studio's scripts/ (its own scripts stay); --check only says what differs
+cd skills/tome-novel
 node scripts/studio.mjs check [work]          # the grammar, and a work: its things, links, format problems and what each rule finds
 node scripts/studio.mjs new | open path/to/work   # starts the studio's page if needed; prints {"url": "http://127.0.0.1:4852/w/<id>", …}
 node scripts/studio.mjs comments path/to/work --wait   # waits for a comment or a move, prints it and ends
