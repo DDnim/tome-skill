@@ -209,6 +209,97 @@ test("another build: replaced, unless replace is false (a copy that must not tak
   }
 });
 
+test("in use: another build of the same copy keeps it; its page offers the new files and starts again with them", async () => {
+  const first = await shell.ensure(0);
+  try {
+    const own = (await ask(first.port, { path: "/__tome/use" })).text;
+    assert.equal(JSON.parse(own).inUse, false, "asking whether it runs does not make it in use");
+    await ask(first.port, { path: "/d/x" });
+    const u = JSON.parse((await ask(first.port, { path: "/__tome/use" })).text);
+    assert.deepEqual([u.inUse, u.pid, u.stale, u.trial], [true, first.pid, false, false]);
+
+    const page = await ask(first.port, { path: "/page" });
+    assert.match(page.text, /<script src="\/__tome\/newer.js"><\/script><\/head>/);
+    assert.doesNotMatch((await ask(first.port, { path: "/board" })).text, /newer\.js/, "a board with a policy of its own is left as it is");
+    assert.match((await ask(first.port, { path: "/__tome/newer.js" })).text, /刷新，换新版/);
+
+    const newer = new PageServer({ name: "tome-echo", kind: "echo", script: shell.script, home: () => process.env.TOME_ECHO_HOME, build: () => "b2" });
+    const kept = await newer.ensure(0);
+    assert.deepEqual([kept.pid, kept.reused, kept.stale], [first.pid, true, true]);
+
+    assert.equal((await ask(first.port, { method: "POST", path: "/__tome/restart", headers: { "x-tome-page": "1" } })).status, 409, "its own files did not change");
+    const t = new Date(Date.now() + 5000);
+    fs.utimesSync(SOURCE, t, t); // its files changed on disk
+    assert.equal(JSON.parse((await ask(first.port, { path: "/__tome/use" })).text).stale, true);
+    assert.equal((await ask(first.port, { method: "POST", path: "/__tome/restart" })).status, 403, "only its page starts it again");
+    assert.equal((await ask(first.port, { method: "POST", path: "/__tome/restart", headers: { "x-tome-page": "1" } })).status, 202);
+    let again = null;
+    for (let i = 0; i < 80 && !(again && again.pid !== first.pid); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      again = await shell.running();
+    }
+    assert.notEqual(again?.pid, first.pid);
+    assert.equal(again.port, first.port, "at the same address");
+    assert.equal(JSON.parse((await ask(again.port, { path: "/__tome/use" })).text).stale, false);
+  } finally {
+    await shell.stop();
+  }
+});
+
+test("another copy while the page is in use: a trial of its own, which that copy's later commands find", async () => {
+  const copyScript = path.join(here, "fixture", "echo-copy.mjs");
+  fs.rmSync(copyScript, { force: true });
+  fs.linkSync(path.join(here, "fixture", "echo.mjs"), copyScript); // another path, the same imports
+  const env = { home: process.env.TOME_ECHO_HOME, trial: process.env.TOME_PAGE_TRIAL };
+  const restore = () => {
+    process.env.TOME_ECHO_HOME = env.home;
+    if (env.trial === undefined) delete process.env.TOME_PAGE_TRIAL;
+    else process.env.TOME_PAGE_TRIAL = env.trial;
+  };
+  const copyOf = () => new PageServer({ name: "tome-echo", kind: "echo", script: copyScript, home: () => process.env.TOME_ECHO_HOME, build: () => "b2" });
+  let trialPid = null;
+  await shell.ensure(0);
+  try {
+    // Nobody uses it: replaced, as ever.
+    const idle = await copyOf().ensure(0);
+    assert.deepEqual([idle.reused, idle.trial, idle.script], [false, undefined, copyScript]);
+    restore();
+    await shell.stop();
+    await shell.ensure(0);
+
+    const held = await shell.running();
+    await ask(held.port, { path: "/d/x" });
+    const copy = copyOf();
+    const trial = await copy.ensure(0);
+    trialPid = trial.pid;
+    assert.equal(copy.trial, true);
+    assert.equal(trial.trial, true);
+    assert.equal(trial.home, path.join(env.home, "trial", trial.home.split(path.sep).pop()));
+    assert.notEqual(trial.pid, held.pid);
+    restore();
+    assert.equal((await shell.running())?.pid, held.pid, "the page in use goes on");
+
+    const later = copyOf();
+    assert.equal(later.trial, true, "a later command of that copy works in its trial");
+    assert.equal(later.home, trial.home);
+    assert.equal((await later.running())?.pid, trial.pid);
+    await later.stop();
+    restore();
+    assert.equal(copyOf().trial, false, "once the trial ended, back home");
+  } finally {
+    restore();
+    if (trialPid) {
+      try {
+        process.kill(trialPid, "SIGTERM");
+      } catch {
+        // ended already
+      }
+    }
+    await shell.stop();
+    fs.rmSync(copyScript, { force: true });
+  }
+});
+
 test("handle is the fixture's: a request it is given", async () => {
   const out = await handle({ build: "b" }, req({ host: "127.0.0.1:1" }, "GET", "/x"));
   assert.equal(out.body.toString(), "GET /x 0");

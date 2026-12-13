@@ -9,6 +9,8 @@ export async function handle(ctx, req) {
   const no = refuse(req, { write: "x-tome-echo" });
   if (no) return text(403, no);
   if (req.path === "/api/ping") return { status: 200, type: "application/json", body: Buffer.from(JSON.stringify({ ok: true, pid: process.pid, build: ctx.build, home: shell.home })) };
+  if (req.path === "/page") return { status: 200, type: "text/html; charset=utf-8", body: Buffer.from("<!doctype html><html><head><title>p</title></head><body></body></html>") };
+  if (req.path === "/board") return { status: 200, type: "text/html; charset=utf-8", headers: { "Content-Security-Policy": "sandbox" }, body: Buffer.from("<html><head></head><body></body></html>") };
   return text(200, `${req.method} ${req.path} ${req.body.length}`);
 }
 

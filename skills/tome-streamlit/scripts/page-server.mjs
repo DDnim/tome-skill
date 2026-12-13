@@ -12,7 +12,7 @@
 // The note of a running process, `<home>/servers/<id>.json` (`main.json`,
 // or one per vault for tome-board), the same in every skill:
 //
-//   {pid, url, port, root, kind, startedAt, home, script, log, build, tailscale?}
+//   {pid, url, port, root, kind, startedAt, home, script, log, build, trial?, tailscale?}
 //
 // and a skill's own fields (tome-streamlit: `proxy`, the apps' port). `root`
 // is what the process serves (its home, or tome-board's vault); `kind` the
@@ -26,6 +26,18 @@
 // (`?tome_share=…`), and the page keeps it as a cookie. The key is in
 // `<home>/servers/<id>.share.json`; sharing outlives a restart of the
 // process, until `share --off`, which also forgets the key.
+//
+// One process a skill, kept while it is in use. A process is in use while a
+// request of its page or of an agent (a wait for comments) is open, or came
+// within a minute; the asking of `/api/ping`, `/api/queue` (Agent Tome) and
+// `/__tome/` does not count. `ensure` from another build:
+//   - nobody uses the running one: it is replaced, as ever;
+//   - the same copy (the same script, changed on disk): it is kept, and its
+//     page shows a bar that offers to start it again with the new files;
+//   - another copy (a worktree, a test copy): that copy gets a page of its
+//     own, a trial, in `<home>/trial/<hash of its script>/` (the skill's
+//     `TOME_<KIND>_HOME` is moved there for this command and the process),
+//     which ends after 30 minutes nobody used it. Its note says `trial: true`.
 
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -39,6 +51,14 @@ const PORT_TRIES = 30;
 const PING_MS = 2000;
 const START_MS = 8000;
 const SHARE_MS = 4000;
+/** A page asked within this long is in use. */
+const IN_USE_MS = 60_000;
+/** A trial ends after this long unused. */
+const TRIAL_IDLE_MS = 30 * 60_000;
+/** The page server's own requests, which every skill's page answers the same. */
+const OWN = "/__tome/";
+/** Requests that do not make a page in use: asking whether it runs, and Agent Tome reading its queue. */
+const QUIET = ["/api/ping", "/api/queue", OWN];
 const TEXT = "text/plain; charset=utf-8";
 const SELF = fileURLToPath(import.meta.url);
 /** The query parameter a shared link carries its key in. */
@@ -62,6 +82,29 @@ function readJson(file) {
   } catch {
     return null;
   }
+}
+
+const real = (file) => {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
+};
+const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+};
+
+/** What this process's page has open and when it was last asked: whether it is in use. */
+const use = { open: 0, last: 0 };
+export function inUse(now = Date.now(), within = IN_USE_MS) {
+  return use.open > 0 || now - use.last < within;
 }
 
 const mtime = (file) => Math.floor(fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36);
@@ -188,8 +231,12 @@ export class PageServer {
    * such as one inside a skill made from what it serves); stopMs: how long
    * `stop` waits for the process to end.
    */
-  constructor({ name, kind, script, home, id = "main", root = home, ping = "home", args = [], build, replace = true, stopMs = 3000 }) {
+  constructor({ name, kind, script, home, id = "main", root = home, ping = "home", args = [], build, replace = true, stopMs = 3000, homeEnv }) {
     Object.assign(this, { name, kind, script, homeOf: home, id, rootOf: root, pingKey: ping, args, buildOf: build, replace, stopMs });
+    /** The variable that moves the skill's home (`TOME_DESIGN_HOME`); a trial moves it. */
+    this.homeEnv = homeEnv ?? `TOME_${String(kind).toUpperCase().replace(/-/g, "_")}_HOME`;
+    this.trial = process.env.TOME_PAGE_TRIAL === "1";
+    if (!this.trial) this.keepTrial();
     /** While serving: the servers to share (the page's first), and their twins on the Tailscale address. */
     this.servers = [];
     this.twins = [];
@@ -214,6 +261,43 @@ export class PageServer {
   }
   get cookieName() {
     return `tome-${this.kind}-${this.id}`;
+  }
+
+  /** This copy's trial home under `<home>/trial/`. */
+  trialHome(home = this.home) {
+    return path.join(home, "trial", shortHash(real(this.script)));
+  }
+
+  /** From now on (this command and what it starts), this copy works in its trial home. */
+  toTrial() {
+    process.env[this.homeEnv] = this.trialHome();
+    process.env.TOME_PAGE_TRIAL = "1";
+    this.trial = true;
+  }
+
+  /**
+   * At the start of a command: while this copy's trial runs (another copy holds the home), every command of
+   * this copy works there too, not only the ones that start the page.
+   */
+  keepTrial() {
+    try {
+      const main = readJson(this.stateFile);
+      if (!main || real(main.script) === real(this.script)) return;
+      const trial = readJson(path.join(this.trialHome(), "servers", `${this.id}.json`));
+      if (trial && alive(trial.pid)) this.toTrial();
+    } catch {
+      // no home yet
+    }
+  }
+
+  /** Whether the process at that port is in use, and what it is ({inUse, pid, build, current, stale}); null: it does not say (an older one). */
+  async use(port) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}${OWN}use`, { signal: AbortSignal.timeout(PING_MS) });
+      return res.ok ? await res.json() : null;
+    } catch {
+      return null;
+    }
   }
 
   /** This copy of the skill's script and page, and of this file. */
@@ -258,15 +342,20 @@ export class PageServer {
     this.servers = [server];
     Object.assign(ctx, { build: this.build(), port, hosts: this.hosts });
     const more = setup ? await setup({ port, ctx }) : {};
-    server.on("request", (req, res) => answer(req, res, { handle, csp, maxBody, ctx }));
+    server.on("request", (req, res) => answer(req, res, { handle, csp, maxBody, ctx, shell: this }));
     const url = `http://127.0.0.1:${port}/`;
-    this.note = { pid: process.pid, url, port, ...more, root: this.root, kind: this.kind, startedAt: new Date().toISOString(), home: this.home, script: this.script, log: this.logFile, build: ctx.build };
+    this.note = { pid: process.pid, url, port, ...more, root: this.root, kind: this.kind, startedAt: new Date().toISOString(), home: this.home, script: this.script, log: this.logFile, build: ctx.build, ...(this.trial ? { trial: true } : {}) };
     await this.reshare();
     const bye = () => {
       onExit?.();
       if (readJson(this.stateFile)?.pid === process.pid) fs.rmSync(this.stateFile, { force: true });
       process.exit(0);
     };
+    this.bye = bye;
+    this.onExit = onExit;
+    // A trial ends by itself once nobody uses it.
+    const started = Date.now();
+    if (this.trial) setInterval(() => Date.now() - started > TRIAL_IDLE_MS && !inUse(Date.now(), TRIAL_IDLE_MS) && bye(), 60_000).unref();
     process.on("SIGTERM", bye);
     process.on("SIGINT", bye);
     // `share` asks it to read the share's note again.
@@ -307,6 +396,28 @@ export class PageServer {
     atomicWrite(this.stateFile, JSON.stringify({ ...this.note, ...(tailscale ? { tailscale } : {}) }, null, 2));
   }
 
+  /**
+   * Starts this process again from its files on disk, at the same port (the page's bar does it when they
+   * changed): the servers close, the note goes, and the same command runs again.
+   */
+  async restart() {
+    const argv = process.argv.slice(1);
+    const at = argv.indexOf("--port");
+    if (at >= 0) argv[at + 1] = String(this.note.port);
+    else argv.push("--port", String(this.note.port));
+    for (const t of [...this.twins, ...this.servers]) {
+      t.close();
+      t.closeAllConnections?.();
+    }
+    await new Promise((r) => (this.servers[0]?.listening === false ? r() : this.servers[0]?.once("close", r) ?? r()));
+    if (readJson(this.stateFile)?.pid === process.pid) fs.rmSync(this.stateFile, { force: true });
+    this.onExit?.();
+    const log = fs.openSync(this.logFile, "a", 0o600);
+    spawn(process.execPath, argv, { detached: true, stdio: ["ignore", log, log], env: process.env }).unref();
+    fs.closeSync(log);
+    process.exit(0);
+  }
+
   /** Ends the running process: {stopped, pid} or {stopped: false, note}. */
   async stop() {
     const state = await this.running();
@@ -324,11 +435,23 @@ export class PageServer {
     return { stopped: true, pid: state.pid };
   }
 
-  /** Starts the process when none of this build is running; its note, and whether it was running (reused). */
+  /**
+   * Starts the process when none of this build is running; its note, and whether it was running (reused).
+   * One of another build that is in use is not ended: the same copy is kept (`stale`: its page offers the new
+   * files), and another copy gets a trial of its own (`trial`).
+   */
   async ensure(port) {
     let state = await this.running();
     if (state && (state.build === this.build() || !this.replace)) return { ...state, reused: true };
-    if (state) await this.stop(); // another build: replaced
+    if (state) {
+      const busy = (await this.use(state.port))?.inUse === true;
+      if (busy && real(state.script) === real(this.script)) return { ...state, reused: true, stale: true };
+      if (busy && !this.trial) {
+        this.toTrial();
+        return this.ensure(port);
+      }
+      await this.stop(); // another build nobody uses: replaced
+    }
     fs.mkdirSync(path.dirname(this.logFile), { recursive: true, mode: 0o700 });
     const log = fs.openSync(this.logFile, "a", 0o600);
     const child = spawn(process.execPath, [this.script, "serve", ...this.args, "--port", String(port)], { detached: true, stdio: ["ignore", log, log] });
@@ -356,6 +479,11 @@ export class PageServer {
    * sharing and it does not run.
    */
   async share(on, port) {
+    if (on && !this.trial) {
+      // Another copy's page in use: this copy shares its trial, as `ensure` would start it.
+      const s = await this.running();
+      if (s && s.build !== this.build() && this.replace && real(s.script) !== real(this.script) && (await this.use(s.port))?.inUse === true) this.toTrial();
+    }
     if (on) {
       if (!tailnetAddress()) throw new Error("this computer has no Tailscale address (100.64.0.0/10): is Tailscale running?");
       const key = readJson(this.shareFile)?.key ?? crypto.randomBytes(18).toString("base64url");
@@ -364,7 +492,7 @@ export class PageServer {
     let state = await this.running();
     if (!state && !on) return { share: false, running: false };
     if (!state || (state.build !== this.build() && this.replace)) state = await this.ensure(port);
-    else {
+    if (state.reused !== false) {
       process.kill(state.pid, "SIGUSR2");
       const done = await until(SHARE_MS, () => {
         const v = readJson(this.stateFile);
@@ -418,12 +546,94 @@ function twin(server, address, door) {
   });
 }
 
+/** The bar a page shows when its skill's files changed on disk: Start again, at the same address. */
+const NEWER_JS = `(() => {
+  const lang = (navigator.language || "en").startsWith("zh") ? "zh" : (navigator.language || "").startsWith("ja") ? "ja" : "en";
+  const words = {
+    en: ["A new version of this page is ready. Comments and open files stay.", "Reload with it", "Starting…"],
+    zh: ["这个页面有新版本。评论和打开的文件都会留着。", "刷新，换新版", "正在换…"],
+    ja: ["このページの新しい版があります。コメントと開いているファイルはそのままです。", "新しい版で開き直す", "切り替え中…"],
+  }[lang];
+  const ask = (path, init) => fetch("${OWN}" + path, { cache: "no-store", ...init }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  let bar = null;
+  const show = (pid) => {
+    if (bar) return;
+    bar = document.createElement("div");
+    bar.setAttribute("role", "status");
+    Object.assign(bar.style, { position: "fixed", bottom: "16px", left: "50%", transform: "translateX(-50%)", width: "max-content", maxWidth: "calc(100% - 32px)", zIndex: "2147483647", display: "flex", alignItems: "center", gap: "14px", padding: "8px 8px 8px 16px", borderRadius: "10px", background: "#1f3350", color: "#e8eef7", font: "13px -apple-system, system-ui, sans-serif", boxShadow: "0 6px 24px rgba(0,0,0,.35)" });
+    const text = document.createElement("span");
+    text.textContent = words[0];
+    const go = document.createElement("button");
+    go.type = "button";
+    go.textContent = words[1];
+    Object.assign(go.style, { flex: "none", whiteSpace: "nowrap", font: "inherit", fontWeight: "600", padding: "4px 12px", border: "0", borderRadius: "6px", background: "#6aa8f0", color: "#0d0e11", cursor: "pointer" });
+    go.onclick = async () => {
+      go.disabled = true;
+      go.textContent = words[2];
+      await ask("restart", { method: "POST", headers: { "x-tome-page": "1" } });
+      for (let i = 0; i < 120; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        const u = await ask("use");
+        if (u && u.pid !== pid) return location.reload();
+      }
+      go.disabled = false;
+      go.textContent = words[1];
+    };
+    bar.append(text, go);
+    document.body.append(bar);
+  };
+  const look = async () => {
+    if (document.visibilityState !== "visible") return;
+    const u = await ask("use");
+    if (u && u.stale) show(u.pid);
+  };
+  look();
+  setInterval(look, 20000);
+  document.addEventListener("visibilitychange", look);
+})();
+`;
+
+/** The page server's own requests (`/__tome/…`): whether it is in use, the bar's script, starting again; else null. */
+async function own(req, shell, ctx) {
+  const json = (status, v) => ({ status, type: "application/json", body: Buffer.from(JSON.stringify(v)) });
+  const no = refuse(req, { write: "x-tome-page", paths: [OWN] });
+  if (no) return { status: 403, type: TEXT, body: Buffer.from(no + "\n") };
+  const current = shell.build();
+  const stale = current !== ctx.build;
+  if (req.method === "GET" && req.path === `${OWN}use`) return json(200, { inUse: inUse(), open: use.open, last: new Date(use.last).toISOString(), pid: process.pid, build: ctx.build, current, stale, trial: shell.trial });
+  if (req.method === "GET" && req.path === `${OWN}newer.js`) return { status: 200, type: "text/javascript; charset=utf-8", body: Buffer.from(NEWER_JS) };
+  if (req.method === "POST" && req.path === `${OWN}restart`) {
+    if (!stale) return json(409, { restarting: false, note: "its files did not change" });
+    setTimeout(() => shell.restart().catch((e) => console.error(`${shell.name}: restart: ${e.message}`)), 50);
+    return json(202, { restarting: true });
+  }
+  return { status: 404, type: TEXT, body: Buffer.from("not found\n") };
+}
+
+/** The page's own HTML (not a board or a file it shows, which bring a policy of their own) gets the bar's script. */
+function withBar(out) {
+  if (!out.body || !/^text\/html/i.test(out.type ?? "") || out.headers?.["Content-Security-Policy"] || out.headers?.["X-Frame-Options"]) return out;
+  const html = out.body.toString("utf8");
+  const at = html.search(/<\/head>/i);
+  if (at < 0) return out;
+  return { ...out, body: Buffer.from(html.slice(0, at) + `<script src="${OWN}newer.js"></script>` + html.slice(at)) };
+}
+
 /** Answers one request with what handle gives, and the headers every page has. */
-function answer(req, res, { handle, csp, maxBody, ctx }) {
+function answer(req, res, { handle, csp, maxBody, ctx, shell }) {
   const chunks = [];
   let size = 0;
   let closed = false;
   res.on("close", () => (closed = true));
+  const quiet = QUIET.some((p) => (req.url ?? "").startsWith(p));
+  if (!quiet) {
+    use.open++;
+    use.last = Date.now();
+    res.on("close", () => {
+      use.open--;
+      use.last = Date.now();
+    });
+  }
   const limit = typeof maxBody === "function" ? maxBody(req) : maxBody;
   req.on("data", (c) => {
     size += c.length;
@@ -436,7 +646,8 @@ function answer(req, res, { handle, csp, maxBody, ctx }) {
       const url = new URL(req.url, "http://x");
       const pathname = decodeURIComponent(url.pathname);
       if (pathname.includes("\0")) throw new Error("nul");
-      out = await handle(ctx, { method: req.method, path: pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks), gone: () => closed, hosts: [...(ctx.hosts ?? [])] });
+      const r = { method: req.method, path: pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks), gone: () => closed, hosts: [...(ctx.hosts ?? [])] };
+      out = pathname.startsWith(OWN) && shell ? await own(r, shell, ctx) : withBar(await handle(ctx, r));
     } catch {
       out = { status: 400, type: TEXT, body: Buffer.from("bad request\n") };
     }
