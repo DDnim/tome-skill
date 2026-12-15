@@ -990,7 +990,15 @@ async function showDesign(id) {
     const want = state.design.boards.filter((b) => b.exists).map((b) => b.file);
     if (!late && !want.every((f) => readyBoards.has(f))) return;
     toldReady = true;
-    requestAnimationFrame(() => requestAnimationFrame(() => tell("ready", { boards: want.length })));
+    // After the next paint; a page drawn off screen paints no frame, so a timer too.
+    let said = false;
+    const go = () => {
+      if (said) return;
+      said = true;
+      tell("ready", { boards: want.length });
+    };
+    requestAnimationFrame(() => requestAnimationFrame(go));
+    setTimeout(go, 120);
   }
 
   /** Embedded: a place's key (another place starts with an empty box). */
