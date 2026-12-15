@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 // Its notes go to a folder of the test's own.
 process.env.TOME_DESIGN_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-design-home-")));
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-design/scripts");
-const { checkDesign, cleanAnchor, Comments, Designs, handle, threadState, htmlProblems, makeDesign, readIndex, relParts, withProbe } = await import(path.join(scripts, "design.mjs"));
+const { checkDesign, cleanAnchor, Comments, Designs, handle, shell, threadState, htmlProblems, makeDesign, readIndex, relParts, withProbe } = await import(path.join(scripts, "design.mjs"));
 
 const PAGE = '<!doctype html><html><head><meta charset="utf-8"></head><body><p>hi</p></body></html>';
 
@@ -109,6 +109,17 @@ test("only opened designs, only their own files, boards in a sandbox", async () 
   assert.notEqual(after.boards[0].rev, design.boards[0].rev);
   assert.equal(after.boards[1].rev, design.boards[1].rev);
   assert.equal(json(await handle(ctx, req("GET", `/api/wait?id=${d.id}&rev=${after.rev}&ms=0`))).rev, after.rev);
+});
+
+test("an app embeds its page and finds a design's page by its folder (/__tome/use, /__tome/works)", async () => {
+  assert.equal(shell.embed, true);
+  const dir = folder();
+  const ctx = {};
+  const d = new Designs().add(dir);
+  const works = await shell.worksOf(ctx);
+  assert.deepEqual(works.find((w) => w.root === dir), { id: d.id, root: dir, url: `/d/${d.id}`, title: "Flow" });
+  const listed = json(await handle(ctx, req("GET", "/api/designs"))).designs.find((x) => x.root === dir);
+  assert.equal(listed.id, d.id, "/api/designs is as it was");
 });
 
 test("only its own page may ask", async () => {

@@ -32,7 +32,7 @@ const SCRIPTS = {
 
 process.env.TOME_ECHO_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-echo-home-")));
 const { shell, handle } = await import("./fixture/echo.mjs");
-const { PageServer, refuse, admit, isTailnet, tailnetAddress, SHARE_PARAM, queueOf } = await import(SOURCE);
+const { PageServer, refuse, admit, isTailnet, tailnetAddress, SHARE_PARAM, queueOf, worksOf } = await import(SOURCE);
 after(() => shell.stop());
 
 test("every skill's page-server.mjs is the shared one (run scripts/sync-shared.mjs after changing it)", () => {
@@ -243,6 +243,59 @@ test("in use: another build of the same copy keeps it; its page offers the new f
     assert.equal(again.port, first.port, "at the same address");
     assert.equal(JSON.parse((await ask(again.port, { path: "/__tome/use" })).text).stale, false);
   } finally {
+    await shell.stop();
+  }
+});
+
+test("works: an absolute root and a path of the page, the rest left out", () => {
+  assert.deepEqual(
+    worksOf([
+      { id: "a", root: "/w/a", url: "/d/a", title: "A" },
+      { id: 7, root: "/w/b", url: "/d/b", title: "" },
+      { root: "/w/c", url: "/d/c" },
+      { id: "rel", root: "w/rel", url: "/d/rel" },
+      { id: "abs", root: "/w/abs", url: "http://evil.example/" },
+      { id: "net", root: "/w/net", url: "//evil.example/" },
+      null,
+    ]),
+    [
+      { id: "a", root: "/w/a", url: "/d/a", title: "A" },
+      { id: "7", root: "/w/b", url: "/d/b" },
+      { id: "/w/c", root: "/w/c", url: "/d/c" },
+    ],
+  );
+  assert.deepEqual(worksOf(null), []);
+});
+
+test("embed and works: off unless the skill says; an app reads them from /__tome/", async () => {
+  const first = await shell.ensure(0);
+  try {
+    const u = JSON.parse((await ask(first.port, { path: "/__tome/use" })).text);
+    assert.equal(u.embed, false, "a page says it can be embedded only when its skill says so");
+    const none = await ask(first.port, { path: "/__tome/works" });
+    assert.equal(none.status, 404);
+    assert.equal(JSON.parse(none.text).works, null);
+    assert.match((await ask(first.port, { path: "/__tome/newer.js" })).text, /get\("embed"\) === "team" \|\| window\.tomeHost\) return;/, "the bar stays out of an embedded page");
+  } finally {
+    await shell.stop();
+  }
+  fs.writeFileSync(path.join(shell.home, "works.json"), JSON.stringify([{ id: "x", root: "/w/x", url: "/d/x", title: "X" }, { id: "bad", root: "rel", url: "/d/bad" }]));
+  process.env.TOME_ECHO_EMBED = "1";
+  process.env.TOME_ECHO_WORKS = "1";
+  try {
+    const on = await shell.ensure(0);
+    const u = JSON.parse((await ask(on.port, { path: "/__tome/use" })).text);
+    assert.equal(u.embed, true);
+    assert.equal(u.inUse, false, "asking does not make it in use");
+    const w = await ask(on.port, { path: "/__tome/works" });
+    assert.equal(w.status, 200);
+    assert.deepEqual(JSON.parse(w.text), { works: [{ id: "x", root: "/w/x", url: "/d/x", title: "X" }] });
+    assert.equal((await ask(on.port, { path: "/__tome/works", headers: { host: "evil.example:1" } })).status, 403, "only this machine by name");
+    assert.equal(JSON.parse((await ask(on.port, { path: "/__tome/use" })).text).inUse, false, "reading the works does not make it in use");
+  } finally {
+    delete process.env.TOME_ECHO_EMBED;
+    delete process.env.TOME_ECHO_WORKS;
+    fs.rmSync(path.join(shell.home, "works.json"), { force: true });
     await shell.stop();
   }
 });

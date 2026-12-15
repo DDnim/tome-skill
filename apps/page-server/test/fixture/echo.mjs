@@ -4,7 +4,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PageServer, refuse } from "../../../../shared/page-server.mjs";
 
-export const shell = new PageServer({ name: "tome-echo", kind: "echo", script: fileURLToPath(import.meta.url), home: () => process.env.TOME_ECHO_HOME, build: () => "b1" });
+// TOME_ECHO_EMBED=1: its page can be embedded; TOME_ECHO_WORKS=1: it lists the works `<home>/works.json` holds.
+export const shell = new PageServer({
+  name: "tome-echo",
+  kind: "echo",
+  script: fileURLToPath(import.meta.url),
+  home: () => process.env.TOME_ECHO_HOME,
+  build: () => "b1",
+  embed: process.env.TOME_ECHO_EMBED === "1",
+  works: process.env.TOME_ECHO_WORKS === "1" ? () => JSON.parse(fs.readFileSync(path.join(process.env.TOME_ECHO_HOME, "works.json"), "utf8")) : undefined,
+});
 
 export async function handle(ctx, req) {
   const text = (status, s) => ({ status, type: "text/plain; charset=utf-8", body: Buffer.from(s) });

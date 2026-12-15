@@ -249,10 +249,13 @@ export class PageServer {
    * build is replaced); replace: false, a process of another build that runs
    * is used as it is (a copy of the script that must not take the page over,
    * such as one inside a skill made from what it serves); stopMs: how long
-   * `stop` waits for the process to end.
+   * `stop` waits for the process to end; embed: true, its page can be
+   * embedded in an app (`?embed=team`, docs/EMBED.md), which `/__tome/use`
+   * says; works(ctx): the works it has open, [{id, root, url, title?}]
+   * (`url` a path of the page, `/d/<id>`), which `/__tome/works` answers.
    */
-  constructor({ name, kind, script, home, id = "main", root = home, ping = "home", args = [], build, replace = true, stopMs = 3000, homeEnv }) {
-    Object.assign(this, { name, kind, script, homeOf: home, id, rootOf: root, pingKey: ping, args, buildOf: build, replace, stopMs });
+  constructor({ name, kind, script, home, id = "main", root = home, ping = "home", args = [], build, replace = true, stopMs = 3000, homeEnv, embed = false, works }) {
+    Object.assign(this, { name, kind, script, homeOf: home, id, rootOf: root, pingKey: ping, args, buildOf: build, replace, stopMs, embed: Boolean(embed), worksOf: works });
     /** The variable that moves the skill's home (`TOME_DESIGN_HOME`); a trial moves it. */
     this.homeEnv = homeEnv ?? `TOME_${String(kind).toUpperCase().replace(/-/g, "_")}_HOME`;
     this.trial = process.env.TOME_PAGE_TRIAL === "1";
@@ -627,14 +630,35 @@ const NEWER_JS = `(() => {
 })();
 `;
 
-/** The page server's own requests (`/__tome/…`): whether it is in use, the bar's script, starting again; else null. */
+/**
+ * The works a skill has open, as `/__tome/works` answers them: [{id, root,
+ * url, title?}], `root` an absolute path on disk and `url` a path of the
+ * page (`/…`); anything else is left out.
+ */
+export function worksOf(list) {
+  const out = [];
+  for (const w of Array.isArray(list) ? list : []) {
+    if (!w || typeof w.root !== "string" || !path.isAbsolute(w.root) || typeof w.url !== "string" || !w.url.startsWith("/") || w.url.startsWith("//")) continue;
+    out.push({ id: String(w.id ?? w.root), root: w.root, url: w.url, ...(typeof w.title === "string" && w.title ? { title: w.title } : {}) });
+  }
+  return out;
+}
+
+/**
+ * The page server's own requests (`/__tome/…`): whether it is in use and can be embedded, the works it has
+ * open, the bar's script, starting again; else not found.
+ */
 async function own(req, shell, ctx) {
   const json = (status, v) => ({ status, type: "application/json", body: Buffer.from(JSON.stringify(v)) });
   const no = refuse(req, { write: "x-tome-page", paths: [OWN] });
   if (no) return { status: 403, type: TEXT, body: Buffer.from(no + "\n") };
   const current = shell.build();
   const stale = current !== ctx.build;
-  if (req.method === "GET" && req.path === `${OWN}use`) return json(200, { inUse: inUse(), open: use.open, last: new Date(use.last).toISOString(), pid: process.pid, build: ctx.build, current, stale, trial: shell.trial });
+  if (req.method === "GET" && req.path === `${OWN}use`) return json(200, { inUse: inUse(), open: use.open, last: new Date(use.last).toISOString(), pid: process.pid, build: ctx.build, current, stale, trial: shell.trial, embed: shell.embed });
+  if (req.method === "GET" && req.path === `${OWN}works`) {
+    if (!shell.worksOf) return json(404, { works: null, note: "this page does not list its works" });
+    return json(200, { works: worksOf(await shell.worksOf(ctx)) });
+  }
   if (req.method === "GET" && req.path === `${OWN}newer.js`) return { status: 200, type: "text/javascript; charset=utf-8", body: Buffer.from(NEWER_JS) };
   if (req.method === "POST" && req.path === `${OWN}restart`) {
     if (!stale) return json(409, { restarting: false, note: "its files did not change" });
