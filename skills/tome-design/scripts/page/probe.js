@@ -8,6 +8,8 @@
   const MAX_TEXT = 600;
   const MAX_HTML = 1200;
   let picking = false;
+  // Embedded in an app (the page says so): its colours, and a field's own words for what it is.
+  let embed = false;
   // On the canvas a board is a frame of its own size: what is taller is cut, not scrolled.
   if (new URLSearchParams(location.search).get("clip") === "1") {
     const css = document.createElement("style");
@@ -42,7 +44,13 @@
     return [r.left + scrollX, r.top + scrollY, r.width, r.height];
   };
   const textOf = (el) => (el.innerText ?? el.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TEXT);
-  const describe = (el, html) => ({ path: cssPath(el), tag: el.tagName.toLowerCase(), text: textOf(el) || el.getAttribute("aria-label") || el.getAttribute("alt") || "", ...(html ? { html: el.outerHTML.slice(0, MAX_HTML) } : {}) });
+  const describe = (el, html) => ({
+    path: cssPath(el),
+    tag: el.tagName.toLowerCase(),
+    text: textOf(el) || el.getAttribute("aria-label") || el.getAttribute("alt") || "",
+    ...(html ? { html: el.outerHTML.slice(0, MAX_HTML) } : {}),
+    ...(embed ? { label: el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("value") || "" } : {}),
+  });
 
   // -- the size --
   let last = "";
@@ -210,6 +218,13 @@
     if (e.data.type === "hints") hints = Boolean(e.data.on);
     if (e.data.type === "pick") {
       picking = Boolean(e.data.on);
+      if (e.data.embed) {
+        embed = true;
+        const look = e.data.look ?? {};
+        if (look.line) box.style.borderColor = look.line;
+        if (look.wash) box.style.background = look.wash;
+        box.style.borderRadius = "0";
+      }
       start = null;
       document.documentElement.style.cursor = picking ? "crosshair" : "";
       if (!picking) hide();

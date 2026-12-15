@@ -77,6 +77,20 @@ const zh = {
   "Click anywhere to see what leads to another board. ← → for the others, C to comment.": "点空白处会闪出能跳到别的画板的地方。← → 换一张，C 评论。",
   "Copy path": "复制路径",
   "Copied": "已复制",
+  "Say how to change it…": "说说怎么改…",
+  "Close comment": "关闭批注",
+  "Send comment": "发送批注",
+  "Write how to change it first.": "先写上要怎么改。",
+  "Screen": "画面",
+  "Button": "按钮",
+  "Link": "链接",
+  "Input": "输入框",
+  "Image": "图片",
+  "Heading": "标题",
+  "Text": "文字",
+  "Element": "元素",
+  "List": "列表",
+  "Comment on the screen": "批注画面",
 };
 const ja = {
   "Designs": "デザイン",
@@ -148,9 +162,54 @@ const ja = {
   "Click anywhere to see what leads to another board. ← → for the others, C to comment.": "空いている所をクリックすると、別のボードへ進める場所が光ります。← → で前後、C でコメント。",
   "Copy path": "パスをコピー",
   "Copied": "コピーしました",
+  "Say how to change it…": "どう直すか書く…",
+  "Close comment": "コメントを閉じる",
+  "Send comment": "コメントを送信",
+  "Write how to change it first.": "先にどう直すかを書いてください。",
+  "Screen": "画面",
+  "Button": "ボタン",
+  "Link": "リンク",
+  "Input": "入力欄",
+  "Image": "画像",
+  "Heading": "見出し",
+  "Text": "テキスト",
+  "Element": "要素",
+  "List": "リスト",
+  "Comment on the screen": "画面にコメント",
 };
 export const tables = { zh, ja };
-const language = navigator.language || "en";
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`). Then the page is
+// only the canvas: no bar, no panel unless the host asks, always taking a
+// comment, the host's colours and language; it tells the host what happens
+// (`post`) and the host drives it (`window.tomeEmbed`). Without either,
+// nothing below changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded only): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `counts`, `serverLost`, `serverBack`, `openExternal`. */
+function tell(type, more = {}) {
+  if (!EMBED) return;
+  const message = { type, ...more };
+  try {
+    if (host?.post) host.post(message);
+    else if (window.parent !== window) window.parent.postMessage({ tomeEmbed: 1, ...message }, "*");
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--canvas`…) and its scheme. */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") style.setProperty("color-scheme", theme.scheme);
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+}
+const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
   let out = tables[lang]?.[text] ?? text;
@@ -161,8 +220,23 @@ function t(text, values = {}) {
 // ---- the server ----
 
 const WRITE = { "content-type": "application/json", "x-tome-design": "1" };
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tell("serverLost");
+    }
+    throw e;
+  }
+  if (lost) {
+    lost = false;
+    tell("serverBack");
+  }
   let body = null;
   try {
     body = await res.json();
@@ -180,7 +254,7 @@ const q = (params) => new URLSearchParams(params).toString();
 const api = {
   designs: () => call("/api/designs"),
   design: (id) => call("/api/design?" + q({ id })),
-  wait: (id, rev) => call("/api/wait?" + q({ id, rev })),
+  wait: (id, rev, signal) => call("/api/wait?" + q({ id, rev }), signal ? { signal } : undefined),
   comments: (id) => call("/api/comments?" + q({ id })),
   comment: (id, body) => call("/api/comments?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
 };
@@ -226,6 +300,14 @@ function keyAction(e) {
   return null;
 }
 const CLOCK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const X_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const UP_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+/** A box as tall as what it holds (up to its limit). */
+function growBox(box) {
+  if (!box) return;
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 120) + "px";
+}
 const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.3 2.3 4.9-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // ---- the list ----
@@ -327,6 +409,13 @@ async function showDesign(id) {
     seen: "",
     sizes: {},
     present: null,
+    // Embedded: the person moved or zoomed the canvas (a new size then keeps their view, not a fit).
+    moved: false,
+    // Embedded: the words being written and the place they are for ("": none); another place starts empty.
+    draftKey: "",
+    draftText: "",
+    // Embedded: the empty box was sent (it says what it needs).
+    draftEmpty: false,
   };
   const boardOf = (file) => state.design.boards.find((b) => b.file === file) ?? null;
   const boardName = (b) => b?.title || b?.file || "";
@@ -362,6 +451,7 @@ async function showDesign(id) {
       pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent Online")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent Offline"))}` : esc(t("Agent Offline")));
     }
     const pending = inState("pending").length;
+    tell("counts", { pending, open: n });
     const pres = page.querySelector(".present");
     for (const b of [sendAllButton, pres?.querySelector(".p-sendall")]) {
       if (!b) continue;
@@ -380,7 +470,8 @@ async function showDesign(id) {
     const { x, y, s } = state.view;
     world.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
     world.style.setProperty("--inv", String(1 / s));
-    const g = 24 * s;
+    world.style.setProperty("--zoom", String(s));
+    const g = (EMBED ? 16 : 24) * s;
     stage.style.backgroundSize = `${g}px ${g}px`;
     stage.style.backgroundPosition = `${x}px ${y}px`;
     zoomButton.textContent = Math.round(s * 100) + "%";
@@ -400,9 +491,10 @@ async function showDesign(id) {
     const b = bounds();
     const r = stage.getBoundingClientRect();
     if (!b || r.width === 0) return;
-    const pad = 48;
+    const pad = EMBED ? 32 : 48;
     const s = clamp(Math.min((r.width - pad * 2) / b.w, (r.height - pad * 2) / b.h), 0.05, 1);
     state.view = { s, x: (r.width - b.w * s) / 2 - b.x * s, y: (r.height - b.h * s) / 2 - b.y * s };
+    state.moved = false;
     applyView();
   }
 
@@ -411,6 +503,7 @@ async function showDesign(id) {
     const { x, y, s } = state.view;
     const ns = clamp(s * k, 0.05, 4);
     state.view = { s: ns, x: px - ((px - x) * ns) / s, y: py - ((py - y) * ns) / s };
+    state.moved = true;
     applyView();
   }
   const zoomMid = (k) => {
@@ -449,7 +542,7 @@ async function showDesign(id) {
     for (const b of d.boards) {
       let f = frames.get(b.file);
       if (!f) {
-        const node = el(`<div class="frame" data-file="${esc(b.file)}"><div class="strip" title="${esc(t("Double-click a board to see it alone."))}"></div><div class="screen"></div><div class="marks"></div></div>`);
+        const node = el(`<div class="frame" data-file="${esc(b.file)}"><div class="strip" title="${esc(t("Double-click a board to see it alone."))}"></div><div class="screen"${EMBED ? ` role="img" aria-label="${esc(t("Comment on the screen"))}"` : ""}></div><div class="marks"></div></div>`);
         world.append(node);
         f = { node, src: null, exists: null };
         frames.set(b.file, f);
@@ -461,7 +554,9 @@ async function showDesign(id) {
       const screen = node.querySelector(".screen");
       screen.style.width = b.w + "px";
       screen.style.height = b.h + "px";
-      node.querySelector(".strip").innerHTML = b.title ? `<b>${esc(b.title)}</b> <span>${esc(b.file)}</span>` : `<b>${esc(b.file)}</b>`;
+      node.querySelector(".strip").innerHTML = EMBED
+        ? `<b>${esc(boardName(b))}</b><span class="size">${Math.round(b.w)} × ${Math.round(b.h)}</span>`
+        : b.title ? `<b>${esc(b.title)}</b> <span>${esc(b.file)}</span>` : `<b>${esc(b.file)}</b>`;
       if (!b.exists) {
         if (f.exists !== false) screen.innerHTML = `<div class="missing">${esc(t("This board's file is missing."))}</div>`;
         f.exists = false;
@@ -500,7 +595,7 @@ async function showDesign(id) {
   function marksFor(file, layer) {
     layer.innerHTML = "";
     const spot = (r, look = "") => {
-      const s = el(`<div class="spot${look}"></div>`);
+      const s = el(`<div class="spot${look}">${EMBED && look === " draft" ? "<i></i><i></i><i></i><i></i>" : ""}</div>`);
       Object.assign(s.style, { left: r[0] + "px", top: r[1] + "px", width: Math.max(r[2], 4) + "px", height: Math.max(r[3], 4) + "px" });
       layer.append(s);
     };
@@ -544,6 +639,7 @@ async function showDesign(id) {
       else {
         state.view.x -= e.deltaX;
         state.view.y -= e.deltaY;
+        state.moved = true;
         applyView();
       }
     },
@@ -564,6 +660,7 @@ async function showDesign(id) {
     stage.classList.add("panning");
     state.view.x = drag.vx + dx;
     state.view.y = drag.vy + dy;
+    state.moved = true;
     applyView();
   });
   const endDrag = (e) => {
@@ -863,8 +960,8 @@ async function showDesign(id) {
     state.picking = on;
     stage.classList.toggle("picking", on && !state.focus && !state.present);
     page.querySelector(".focus")?.classList.toggle("picking", on);
-    for (const f of iframes()) f.contentWindow?.postMessage({ tome: 1, type: "pick", on }, "*");
-    hint.hidden = !on;
+    for (const f of iframes()) f.contentWindow?.postMessage({ tome: 1, type: "pick", on, ...probeLook() }, "*");
+    hint.hidden = !on || EMBED;
     hint.textContent = t("Click an element or drag over an area, then the next one. Esc to stop.");
     if (state.present) {
       if (on) page.querySelector(".present-stage").append(hint);
@@ -876,6 +973,97 @@ async function showDesign(id) {
       else stage.append(hint);
     } else stage.append(hint);
     renderBar();
+  }
+
+  /** Embedded: how the probe marks what is under the pointer (the host's colours). */
+  function probeLook() {
+    if (!EMBED) return {};
+    const css = getComputedStyle(document.documentElement);
+    return { embed: true, look: { line: css.getPropertyValue("--hover-line").trim(), wash: css.getPropertyValue("--sel-wash").trim() } };
+  }
+
+  // Embedded: the host hears `ready` once every board drew (or after a few seconds).
+  const readyBoards = new Set();
+  let toldReady = false;
+  function maybeReady(late = false) {
+    if (!EMBED || toldReady) return;
+    const want = state.design.boards.filter((b) => b.exists).map((b) => b.file);
+    if (!late && !want.every((f) => readyBoards.has(f))) return;
+    toldReady = true;
+    requestAnimationFrame(() => requestAnimationFrame(() => tell("ready", { boards: want.length })));
+  }
+
+  /** Embedded: a place's key (another place starts with an empty box). */
+  const placeKey = (a) => `${a.board}|${a.element?.path ?? a.rect.map((v) => Math.round(v)).join(",")}`;
+  /** Embedded: what a place is, in a person's words (`Button “Sign in”`, `Screen`, `Area`). */
+  function placeName(a) {
+    const b = boardOf(a.board);
+    if (!a.element) return t("Area") + (a.elements?.length ? " · " + t("{n} elements", { n: a.elements.length }) : "");
+    const tag = a.element.tag ?? "";
+    if (["body", "html", "main"].includes(tag) || (b && a.rect[2] * a.rect[3] >= 0.8 * b.w * b.h)) return t("Screen");
+    const kinds = [
+      [["button"], t("Button")],
+      [["a"], t("Link")],
+      [["input", "textarea", "select"], t("Input")],
+      [["img", "svg", "picture", "video", "canvas"], t("Image")],
+      [["ul", "ol"], t("List")],
+      [["p", "span", "label", "small", "strong", "em"], t("Text")],
+      [["h1", "h2", "h3", "h4", "h5", "h6"], t("Heading")],
+    ];
+    const kind = kinds.find(([tags]) => tags.includes(tag))?.[1] ?? t("Element");
+    const words = String(a.element.text || a.element.label || "").replace(/\s+/g, " ").trim();
+    if (!words) return kind;
+    const short = words.length > 18 ? words.slice(0, 18) + "…" : words;
+    return lang === "en" ? `${kind} “${short}”` : `${kind}「${short}」`;
+  }
+
+  /** Embedded: the place clicked takes the box; another place than before starts empty, the same one keeps its words. */
+  function takePlace(next) {
+    const key = placeKey(next);
+    if (key !== state.draftKey) {
+      state.draftKey = key;
+      state.draftText = "";
+    }
+    state.draft = next;
+    state.draftEmpty = false;
+    state.active = null;
+    renderMarks();
+    renderPanel();
+    const box = bubble.querySelector(".pin-form textarea");
+    if (box) {
+      box.focus();
+      box.select();
+    }
+  }
+
+  /** Embedded: the box's words go to the agent's queue as a comment of their own; the host hears what was sent. */
+  async function sendDraft() {
+    const anchor = state.draft;
+    if (!anchor) return;
+    const text = state.draftText.trim();
+    if (!text) {
+      state.draftEmpty = true;
+      renderBubble();
+      return void bubble.querySelector(".pin-form textarea")?.focus();
+    }
+    const item = { board: boardName(boardOf(anchor.board)), where: placeName(anchor), text };
+    // At once: the box goes; taken back if the server says no.
+    state.draft = null;
+    state.draftKey = "";
+    state.draftText = "";
+    renderMarks();
+    renderPanel();
+    try {
+      await act({ op: "new", anchor, text, send: true });
+      tell("commentsSent", { items: [item] });
+    } catch (e) {
+      state.draft = anchor;
+      state.draftKey = placeKey(anchor);
+      state.draftText = text;
+      renderMarks();
+      renderPanel();
+      console.error(e);
+    }
   }
 
   /** The board an iframe shows, from the message's source. */
@@ -894,7 +1082,9 @@ async function showDesign(id) {
     if (!file) return;
     if (m.type === "ready") {
       if (state.present) e.source.postMessage({ tome: 1, type: "hints", on: true }, "*");
-      if (state.picking) e.source.postMessage({ tome: 1, type: "pick", on: true }, "*");
+      if (state.picking) e.source.postMessage({ tome: 1, type: "pick", on: true, ...probeLook() }, "*");
+      readyBoards.add(file);
+      maybeReady();
     } else if (m.type === "go" && typeof m.file === "string") {
       // A link to another board: that board, where the link was clicked.
       if (!boardOf(m.file)?.exists) return;
@@ -906,6 +1096,7 @@ async function showDesign(id) {
     } else if ((m.type === "pick" || m.type === "area") && state.picking && Array.isArray(m.rect)) {
       // Interacting stays on: the next place takes the one in hand, whose words are kept pending (none: it goes).
       const next = { board: file, rect: m.rect, element: m.type === "pick" ? m.element : null, elements: m.type === "area" ? (m.elements ?? []) : [] };
+      if (EMBED) return void takePlace(next);
       void (async () => {
         await keepDraft();
         state.draft = next;
@@ -1006,13 +1197,37 @@ async function showDesign(id) {
     return threadId === null ? Boolean(s?.draft) : s?.thread?.id === threadId;
   };
 
+  let bubbleTold = false;
   function renderBubble() {
     const s = bubbleSubject();
+    if (EMBED && Boolean(s) !== bubbleTold) {
+      bubbleTold = Boolean(s);
+      tell("bubble", { open: bubbleTold });
+    }
     if (!s) {
       bubble.hidden = true;
       bubble.innerHTML = "";
+      bubble.classList.remove("pin-bubble");
       return;
     }
+    if (EMBED && s.draft) {
+      // The same place's box stays (what is typed, the caret); only what it says changes.
+      const form = bubble.querySelector(".pin-form");
+      if (!form || form.dataset.key !== state.draftKey) {
+        const name = placeName(s.a);
+        bubble.innerHTML =
+          `<form class="pin-form" data-key="${esc(state.draftKey)}"><label title="${esc(boardName(boardOf(s.a.board)))}">${esc(name)}</label>` +
+          `<textarea rows="1" placeholder="${esc(t("Say how to change it…"))}" aria-label="${esc(name)}" required>${esc(state.draftText)}</textarea>` +
+          `<button type="button" class="x" title="${esc(t("Close comment"))}" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+          `<button type="button" class="up" title="${esc(t("Send comment"))}" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>` +
+          `<div class="need" role="alert" hidden>${esc(t("Write how to change it first."))}</div>`;
+        bubble.classList.add("pin-bubble");
+        growBox(bubble.querySelector("textarea"));
+      }
+      bubble.querySelector(".need").hidden = !state.draftEmpty;
+      return void placeBubble();
+    }
+    bubble.classList.remove("pin-bubble");
     bubble.innerHTML = s.draft
       ? `<div class="thread on new-place"><div class="thread-head"><span class="chip pending">${esc(t("New"))}</span><span class="right"><button class="link close" title="${esc(t("Close"))} (esc)">×</button></span></div>` +
         `<div class="about">${aboutHtml(s.a)}</div>` +
@@ -1052,6 +1267,7 @@ async function showDesign(id) {
   async function keepDraft() {
     const before = state.draft;
     if (!before) return;
+    if (EMBED) return void (state.draft = null);
     const text = (state.texts.new ?? "").trim();
     state.draft = null;
     if (!text) return;
@@ -1143,7 +1359,11 @@ async function showDesign(id) {
   }
 
   async function sendAll() {
-    if (inState("pending").length) await act({ op: "send-all" });
+    const pending = inState("pending");
+    if (!pending.length) return;
+    const items = pending.map((x) => ({ board: x.anchor ? boardName(boardOf(x.anchor.board)) : "", where: x.anchor ? (EMBED ? placeName(x.anchor) : "") : t("Whole design"), text: lastOf(x).text }));
+    await act({ op: "send-all" });
+    tell("commentsSent", { items });
   }
 
   /** Saves a pending comment's new words. */
@@ -1187,10 +1407,31 @@ async function showDesign(id) {
   }
 
   const onInput = (e) => {
+    if (EMBED && e.target.closest(".pin-form")) {
+      state.draftText = e.target.value;
+      if (state.draftEmpty && e.target.value.trim()) {
+        state.draftEmpty = false;
+        bubble.querySelector(".need").hidden = true;
+      }
+      return void growBox(e.target);
+    }
     const k = e.target.closest(".composer")?.dataset.key;
     if (k) state.texts[k] = e.target.value;
   };
   const onKeydown = (e) => {
+    if (EMBED && e.target.closest(".pin-form")) {
+      // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        return void sendDraft();
+      }
+      if (e.key === "Escape" && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        return void closeBubble();
+      }
+      return;
+    }
     const key = e.target.closest(".composer")?.dataset.key;
     if (!key) return;
     if (e.key === "Escape" && !key.startsWith("edit:") && e.currentTarget === bubble) {
@@ -1219,6 +1460,8 @@ async function showDesign(id) {
     submit(key, how);
   };
   const onClick = (e) => {
+    if (EMBED && e.target.closest(".pin-form .x")) return void closeBubble();
+    if (EMBED && e.target.closest(".pin-form .up")) return void sendDraft();
     const thread = e.target.closest(".thread")?.dataset.thread;
     if (e.target.closest(".close")) return void closeBubble();
     if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
@@ -1298,6 +1541,15 @@ async function showDesign(id) {
     if (typing(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (state.present) return presentKey(e);
+    if (EMBED) {
+      if (e.key === "Escape") {
+        if (bubbleSubject()) closeBubble();
+        else if (state.focus) closeFocus();
+        else tell("escapeUnhandled");
+        return void e.preventDefault();
+      }
+      if (["c", "C", "p", "P"].includes(e.key)) return;
+    }
     if (e.key === "p" || e.key === "P") {
       e.preventDefault();
       return openPresent(state.focus ?? state.selected);
@@ -1349,15 +1601,45 @@ async function showDesign(id) {
   renderWorld();
   renderPanel();
   // The panel first: the canvas fits into what is left beside it.
-  if (innerWidth >= 1100) page.classList.add("panel-open");
+  if (innerWidth >= 1100 && !EMBED) page.classList.add("panel-open");
   fit();
+  if (EMBED) {
+    setPicking(true);
+    window.tomeEmbed = {
+      closeBubble: () => void closeBubble(),
+      fit: () => void (!state.focus && fit()),
+      setTheme: (theme) => {
+        applyTheme(theme);
+        setPicking(state.picking);
+      },
+      focusBoard: (file) => {
+        const b = boardOf(file);
+        if (!b) return;
+        if (state.focus) closeFocus();
+        state.selected = file;
+        renderWorld();
+        reveal(b);
+      },
+      showPanel: (on) => void page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open")),
+      sendAll: () => void sendAll(),
+    };
+    if (!state.design.boards.some((b) => b.exists)) maybeReady(true);
+    setTimeout(() => maybeReady(true), 4000);
+    // A link of the page's own that leaves it: the host opens it.
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest?.("a[href]");
+      if (!a || a.host === location.host) return;
+      e.preventDefault();
+      tell("openExternal", { url: a.href });
+    });
+  }
   const asked = new URL(location.href).searchParams.get("b");
   if (asked && boardOf(asked)?.exists) openFocus(asked);
   const presented = new URL(location.href).searchParams.get("present");
   if (presented !== null) openPresent(presented);
   await loadComments();
   setInterval(() => document.visibilityState === "visible" && loadComments(), 1500);
-  addEventListener("resize", () => (!state.focus ? applyView() : placeBubble()));
+  addEventListener("resize", () => (!state.focus ? (EMBED && !state.moved ? fit() : applyView()) : placeBubble()));
   // An agent that stops speaking of a comment for a while no longer shows as working on it.
   setInterval(() => {
     if (!state.threads.some((x) => stateOf(x) === "taken")) return;
@@ -1365,10 +1647,29 @@ async function showDesign(id) {
     renderBar();
   }, 60000);
 
+  // Embedded and out of sight (the host shows something else): no request stays open.
+  let waiting = null;
+  if (EMBED) {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) waiting?.abort();
+      else loadComments();
+    });
+  }
+  const shown = () => new Promise((go) => {
+    const on = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", on);
+      go();
+    };
+    document.addEventListener("visibilitychange", on);
+  });
+
   // Follows the design: boards something rewrote show at once, marked.
   for (;;) {
+    if (EMBED && document.hidden) await shown();
     try {
-      const r = await api.wait(id, state.design.rev);
+      waiting = EMBED ? new AbortController() : null;
+      const r = await api.wait(id, state.design.rev, waiting?.signal);
       if (r.rev === null) {
         root.innerHTML = `<div class="center"><div>${esc(t("This design was removed."))}</div><a href="/">${esc(t("All designs"))}</a></div>`;
         return;
@@ -1395,7 +1696,8 @@ async function showDesign(id) {
         if (!b?.exists) closePresent();
         else if (shown?.dataset.rev !== `${b.rev}-${r.assets}`) presentGo(b.file, "same");
       }
-    } catch {
+    } catch (e) {
+      if (EMBED && e?.name === "AbortError") continue;
       await sleep(2000);
     }
   }
