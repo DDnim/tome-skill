@@ -580,6 +580,8 @@ function twin(server, address, door) {
 
 /** The bar a page shows when its skill's files changed on disk: Start again, at the same address. */
 const NEWER_JS = `(() => {
+  // Embedded in an app (\`?embed=team\`, its host object): the app's, not a bar of the page's own.
+  if (new URLSearchParams(location.search).get("embed") === "team" || window.tomeHost) return;
   const lang = (navigator.language || "en").startsWith("zh") ? "zh" : (navigator.language || "").startsWith("ja") ? "ja" : "en";
   const words = {
     en: ["A new version of this page is ready. Comments and open files stay.", "Reload with it", "Starting…"],

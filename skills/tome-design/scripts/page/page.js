@@ -71,6 +71,7 @@ const zh = {
   "{n} elements": "{n} 个元素",
   "Drop this place": "不针对这里",
   "No comments yet. Press Comment, then click a board.": "还没有评论。按「评论」，再点画板。",
+  "No comments yet. Click an element or drag over an area of a board.": "还没有批注。点选画板上的元素或拖出区域，直接提修改。",
   "Present": "演示",
   "Exit": "退出",
   "Restart": "重新开始",
@@ -156,6 +157,7 @@ const ja = {
   "{n} elements": "要素 {n} 個",
   "Drop this place": "この場所を外す",
   "No comments yet. Press Comment, then click a board.": "コメントはまだありません。「コメント」を押してボードをクリック。",
+  "No comments yet. Click an element or drag over an area of a board.": "コメントはまだありません。ボードの要素をクリックするか範囲をドラッグして、直してほしいことを書きます。",
   "Present": "プレゼン",
   "Exit": "終了",
   "Restart": "最初から",
@@ -187,13 +189,11 @@ export const tables = { zh, ja };
 // nothing below changes the page.
 const host = window.tomeHost ?? null;
 const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
-/** Tells the host (embedded only): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `counts`, `serverLost`, `serverBack`, `openExternal`. */
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `board`, `counts`, `serverLost`, `serverBack`. */
 function tell(type, more = {}) {
-  if (!EMBED) return;
-  const message = { type, ...more };
+  if (!EMBED || typeof host?.post !== "function") return;
   try {
-    if (host?.post) host.post(message);
-    else if (window.parent !== window) window.parent.postMessage({ tomeEmbed: 1, ...message }, "*");
+    host.post({ type, ...more });
   } catch {
     // The host is gone: nobody to tell.
   }
@@ -471,6 +471,12 @@ async function showDesign(id) {
     world.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
     world.style.setProperty("--inv", String(1 / s));
     world.style.setProperty("--zoom", String(s));
+    // Embedded, the strips over the boards keep to the room above them (a group's title is
+    // there): smaller when the canvas is small, gone when even that does not fit.
+    if (EMBED) {
+      stage.classList.toggle("strip-small", s < 0.22);
+      stage.classList.toggle("strip-none", s < 0.1);
+    }
     const g = (EMBED ? 16 : 24) * s;
     stage.style.backgroundSize = `${g}px ${g}px`;
     stage.style.backgroundPosition = `${x}px ${y}px`;
@@ -702,6 +708,7 @@ async function showDesign(id) {
     url.searchParams.set("b", file);
     history.replaceState(null, "", url);
     renderFocus(true);
+    tell("board", { open: true });
   }
 
   function closeFocus() {
@@ -714,6 +721,7 @@ async function showDesign(id) {
     history.replaceState(null, "", url);
     renderWorld();
     setPicking(state.picking);
+    tell("board", { open: false });
   }
 
   function step(by) {
@@ -1325,7 +1333,7 @@ async function showDesign(id) {
           (bubbleOn(null) ? `<p class="dim writing">${esc(t("Writing next to it on the board."))}</p>` : composer("new", t("What about this part? Ask, or say what to change.")))
         : composer("new", t("Ask about this design, or say what to change."))) +
       `</div>` +
-      (openThreads().length === 0 ? `<p class="dim empty">${esc(t("No comments yet. Press Comment, then click a board."))}</p>` : "") +
+      (openThreads().length === 0 ? `<p class="dim empty">${esc(EMBED ? t("No comments yet. Click an element or drag over an area of a board.") : t("No comments yet. Press Comment, then click a board."))}</p>` : "") +
       (pending.length ? `<div class="sec"><b>${esc(t("Pending"))}</b><span class="n">${pending.length}</span><span>· ${esc(t("only you can see these; {key} sends them together", { key: KEY.all }))}</span></div>` + pending.map((x) => card(x)).join("") : "") +
       (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
       (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map((x) => card(x)).join("") : "");
@@ -1356,6 +1364,8 @@ async function showDesign(id) {
         const anchor = state.draft;
         state.draft = null;
         await act({ op: "new", anchor, text, send });
+        // Embedded: a new comment sent (not a reply, not one kept pending) is what the host hears.
+        if (send) tell("commentsSent", { items: [{ board: anchor ? boardName(boardOf(anchor.board)) : "", where: anchor ? placeName(anchor) : t("Whole design"), text }] });
       } else await act({ op: "say", id: key.slice("reply:".length), text, send });
       if (how === "all") await sendAll();
     } catch (e) {
@@ -1369,9 +1379,10 @@ async function showDesign(id) {
   async function sendAll() {
     const pending = inState("pending");
     if (!pending.length) return;
-    const items = pending.map((x) => ({ board: x.anchor ? boardName(boardOf(x.anchor.board)) : "", where: x.anchor ? (EMBED ? placeName(x.anchor) : "") : t("Whole design"), text: lastOf(x).text }));
+    // Embedded: what goes, as the host shows it.
+    const items = EMBED ? pending.map((x) => ({ board: x.anchor ? boardName(boardOf(x.anchor.board)) : "", where: x.anchor ? placeName(x.anchor) : t("Whole design"), text: lastOf(x).text })) : null;
     await act({ op: "send-all" });
-    tell("commentsSent", { items });
+    if (items) tell("commentsSent", { items });
   }
 
   /** Saves a pending comment's new words. */
@@ -1629,17 +1640,11 @@ async function showDesign(id) {
         reveal(b);
       },
       showPanel: (on) => void page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open")),
+      closeFocus: () => void closeFocus(),
       sendAll: () => void sendAll(),
     };
     if (!state.design.boards.some((b) => b.exists)) maybeReady(true);
     setTimeout(() => maybeReady(true), 4000);
-    // A link of the page's own that leaves it: the host opens it.
-    document.addEventListener("click", (e) => {
-      const a = e.target.closest?.("a[href]");
-      if (!a || a.host === location.host) return;
-      e.preventDefault();
-      tell("openExternal", { url: a.href });
-    });
   }
   const asked = new URL(location.href).searchParams.get("b");
   if (asked && boardOf(asked)?.exists) openFocus(asked);
