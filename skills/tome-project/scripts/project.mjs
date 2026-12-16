@@ -33,7 +33,7 @@ import { accountWord, checkLogin, defaultAccount, hostsKnown, withAccount } from
 import { PageServer, queueOf, refuse } from "./page-server.mjs";
 import { batchOf, findView, ordered, orderOf, viewItems, withViewKeys } from "./saved.mjs";
 import { detail } from "./show.mjs";
-import { Fail, findItem, homeDir, loadSnapshot, parseSpec, Projects, revOf, sameLogin, STATUS, syncing, titleOf } from "./store.mjs";
+import { dataDir, Fail, findItem, homeDir, loadSnapshot, parseSpec, Projects, revOf, sameLogin, STATUS, syncing, titleOf } from "./store.mjs";
 import { rateLow, sync, syncEvery, SYNC_EVERY_MS } from "./sync.mjs";
 import { ALL_RULES, board, closedLately, inView, lineOf, nowGroups, people, pick, review, tree } from "./views.mjs";
 
@@ -483,7 +483,22 @@ function ownBuild() {
   return files.map((f) => Math.floor(fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36)).join("-");
 }
 
-const shell = new PageServer({ name: "tome-project", kind: "project", script: ME, home: homeDir, build: ownBuild });
+/**
+ * The opened projects, as an app that embeds the page finds them. A project is GitHub's (a Project, or some
+ * repos), not a folder: its root is the folder this skill keeps it in (its data folder, absolute), and its title
+ * the Project's title, else its address or its repos.
+ */
+function openedWorks(ctx) {
+  return (ctx.projects ??= new Projects()).entries().map((e) => ({
+    id: e.id,
+    root: path.resolve(dataDir(e.id)),
+    url: `/p/${e.id}`,
+    title: e.title || (e.kind === "project" ? e.project?.url : null) || (e.repos ?? []).join(", ") || titleOf(e),
+  }));
+}
+
+// An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a project's page by its data folder.
+export const shell = new PageServer({ name: "tome-project", kind: "project", script: ME, home: homeDir, build: ownBuild, embed: true, works: openedWorks });
 
 export function serve(firstPort = DEFAULT_PORT) {
   const ctx = {};

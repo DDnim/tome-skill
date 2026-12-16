@@ -611,3 +611,41 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   .viewbar { margin: 8px 10px 0; }
   .viewbar code { max-width: 100%; }
 }
+
+/* -- embedded in an app (`html.embed`, `?embed=team` or the app's host object): the project alone, in the app's colours.
+   The app sets the variables of :root and those below; without it none of this applies. -- */
+html.embed {
+  --accent-text: #ffffff; --hover-line: var(--sel); --shadow-pop: rgba(0, 0, 0, 0.25);
+  --radius-box: 8px; --radius-button: 6px; --font: -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", "Hiragino Sans", sans-serif;
+  /* A hover's fill from the app's own, and GitHub's green for what is open (the app's accent is its send button). */
+  --soft: color-mix(in srgb, var(--wash) 55%, var(--panel)); --open-state: #2f7d5b;
+}
+/* The page's own colours the app does not send follow the app's scheme, else the browser's. */
+html.embed[data-scheme="light"] { --new-text: #22694a; --bad: #c9463d; --bad-wash: rgba(201, 70, 61, 0.1); --warn: #9a6512; --warn-wash: rgba(214, 158, 46, 0.18); --merged: #7a5bbf; }
+html.embed[data-scheme="dark"] { --new-text: #6fd0a2; --bad: #e0735e; --bad-wash: rgba(224, 115, 94, 0.14); --warn: #e3a552; --warn-wash: rgba(227, 165, 82, 0.16); --merged: #a98be0; --open-state: #4fb98a; }
+@media (prefers-color-scheme: dark) { html.embed:not([data-scheme]) { --open-state: #4fb98a; } }
+.embed body { font-family: var(--font); }
+/* No top bar of its own: the app shows the project's name and who listens. What works the page stays: the menu
+   on a narrow page, Read again, Review and Changes. */
+.embed .app { grid-template-rows: 40px minmax(0, 1fr); }
+.embed .top { background: var(--bg); padding: 0 10px; gap: 8px; }
+/* Comments is the app's (its toolbar asks for the panel); the panel is closed until then, or until a comment starts. */
+.embed .top .back, .embed .top .name, .embed .top .path, .embed .agentpill, .embed .top [data-side="comments"] { display: none; }
+.embed .top .sync { margin-left: 0; }
+.embed .btn { height: 28px; border-radius: var(--radius-button); }
+/* No hint lines (the keys, who listens) and no way off the project: the app has its own. */
+.embed .keys, .embed .side .agentline, .embed .center a { display: none; }
+.embed .side .close { display: inline-block; }
+.embed .sbtn { border-radius: var(--radius-button); }
+.embed .sbtn.primary { color: var(--accent-text); }
+.embed .composer { border-radius: var(--radius-box); }
+.embed .composer:focus-within { border-color: var(--hover-line); }
+.embed .ic:is(.issue, .pr):not(.bad, .amber, .gray, .violet, .ok), .embed .read .kind .state:not(.closed, .merged, .draft) { color: var(--open-state); }
+.embed .s3 { background: var(--open-state); }
+/* The side panel put away on a wide page (the app's Comments, or its ×). */
+@media (min-width: 1101px) {
+  .embed .app.side-off { grid-template-columns: 196px minmax(0, 1fr); }
+  .embed .app.side-off .side { display: none; }
+}
+@media (max-width: 1100px) { .embed .side { top: 40px; box-shadow: -6px 0 24px var(--shadow-pop); } }
+@media (max-width: 899px) { .embed .rail { top: 40px; box-shadow: 6px 0 24px var(--shadow-pop); } }

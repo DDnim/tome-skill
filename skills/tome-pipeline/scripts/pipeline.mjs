@@ -2303,7 +2303,17 @@ function ownBuild() {
 /** This runner is a skill's copy (SKILL.md and pipeline/ beside scripts/): it uses the page that runs, of any build, and never takes it over. */
 const IN_SKILL = isFile(path.join(here, "..", "SKILL.md")) && isFile(path.join(here, "..", "pipeline", INDEX));
 
-const shell = new PageServer({ name: "tome-pipeline", kind: "pipeline", script: ME, home: homeDir, build: ownBuild, replace: !IN_SKILL });
+export const shell = new PageServer({
+  name: "tome-pipeline",
+  kind: "pipeline",
+  script: ME,
+  home: homeDir,
+  build: ownBuild,
+  replace: !IN_SKILL,
+  // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a pipeline's page by its folder.
+  embed: true,
+  works: (ctx) => (ctx.pipelines ??= new Pipelines()).list().map((d) => ({ id: d.id, root: d.root, url: `/p/${d.id}`, title: d.title })),
+});
 
 export function serve(firstPort = DEFAULT_PORT) {
   return shell.serve(firstPort, { handle, csp: PAGE_CSP, maxBody: MAX_BODY });

@@ -547,7 +547,17 @@ function ownBuild() {
   return files.map((f) => Math.floor(fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36)).join("-");
 }
 
-const shell = new PageServer({ name: "tome-md", kind: "md", script: path.join(here, "md.mjs"), home: homeDir, build: ownBuild });
+export const shell = new PageServer({
+  name: "tome-md",
+  kind: "md",
+  script: path.join(here, "md.mjs"),
+  home: homeDir,
+  build: ownBuild,
+  // The page takes the embed mode of docs/EMBED.md.
+  embed: true,
+  // The files it has open: where each is on disk, and its address on the page.
+  works: (ctx) => (ctx.docs ??= new Docs()).list().map((d) => ({ id: d.id, root: d.file, url: `/d/${d.id}`, title: d.name })),
+});
 
 /** Serves until the process ends. */
 export function serve(firstPort = DEFAULT_PORT) {

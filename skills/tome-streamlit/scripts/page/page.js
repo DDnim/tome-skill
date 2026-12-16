@@ -72,6 +72,8 @@ const zh = {
   "Copy path": "复制路径",
   "Copied": "已复制",
   "line not found": "没找到代码行",
+  "Click a part of the app to comment; {key} for the block around it.": "点应用的一部分来评论；按住 {key} 选外面那一块。",
+  "No comments yet. Click a part of the app.": "还没有评论。点应用的一部分。",
 };
 const ja = {
   "Streamlit apps": "Streamlit アプリ",
@@ -138,9 +140,40 @@ const ja = {
   "Copy path": "パスをコピー",
   "Copied": "コピーしました",
   "line not found": "コードの行が見つかりません",
+  "Click a part of the app to comment; {key} for the block around it.": "アプリの一部をクリックしてコメント。{key} でその外側のブロック。",
+  "No comments yet. Click a part of the app.": "コメントはまだありません。アプリの一部をクリック。",
 };
 export const tables = { zh, ja };
-const language = navigator.language || "en";
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`). Then the page is
+// only the running app: no bar, no panel unless the host asks, always taking
+// a comment, the host's colours and language; it tells the host what happens
+// (`post`) and the host drives it (`window.tomeEmbed`). Without either,
+// nothing below changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `counts`, `serverLost`, `serverBack`. */
+function tell(type, more = {}) {
+  if (!EMBED || typeof host?.post !== "function") return;
+  try {
+    host.post({ type, ...more });
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--canvas`…) and its scheme. */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") style.setProperty("color-scheme", theme.scheme);
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+}
+const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
   let out = tables[lang]?.[text] ?? text;
@@ -151,8 +184,23 @@ function t(text, values = {}) {
 // ---- the server ----
 
 const WRITE = { "content-type": "application/json", "x-tome-streamlit": "1" };
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tell("serverLost");
+    }
+    throw e;
+  }
+  if (lost) {
+    lost = false;
+    tell("serverBack");
+  }
   let body = null;
   try {
     body = await res.json();
@@ -244,6 +292,7 @@ async function showList() {
       `</div>`;
   };
   await load();
+  if (EMBED) tell("ready");
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && load());
 }
 
@@ -262,6 +311,8 @@ async function showApp(id) {
     app = await api.app(id);
   } catch (e) {
     root.innerHTML = `<div class="center"><div>${esc(t("The app could not be opened."))} ${esc(e.message)}</div><a href="/">${esc(t("All apps"))}</a></div>`;
+    // Embedded: the host stops waiting; the page says what went wrong.
+    if (EMBED) tell("ready");
     return;
   }
   document.title = app.title;
@@ -284,6 +335,7 @@ async function showApp(id) {
       <div class="body">
         <div class="stage"><div class="device"><iframe title="${esc(app.title)}"></iframe></div><div class="down" hidden></div><div class="hint" hidden></div></div>
         <aside class="panel"></aside>
+        ${EMBED ? `<button class="embed-pick" aria-pressed="false">${esc(t("Interact"))}</button>` : ""}
       </div>
     </div>`;
   const page = root.firstElementChild;
@@ -308,11 +360,14 @@ async function showApp(id) {
   const toApp = (msg) => frame.contentWindow?.postMessage({ tome: 1, ...msg }, appOrigin);
 
   function load() {
+    state.shown = false;
     frame.src = `${appOrigin}${app.path}`;
   }
 
   // -- the bar --
 
+  /** Embedded: the counts the host was last told. */
+  let countsTold = "";
   function renderBar() {
     page.querySelector(".title").textContent = state.app.title;
     const p = page.querySelector(".path");
@@ -338,6 +393,10 @@ async function showApp(id) {
       pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent Online")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent Offline"))}` : esc(t("Agent Offline")));
     }
     const pending = inState("pending").length;
+    if (EMBED && `${pending}/${n}` !== countsTold) {
+      countsTold = `${pending}/${n}`;
+      tell("counts", { pending, open: n });
+    }
     sendAllButton.disabled = pending === 0;
     sendAllButton.innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span>` + (pending ? `<kbd>${esc(KEY.all)}</kbd>` : "");
   }
@@ -350,8 +409,60 @@ async function showApp(id) {
 
   function renderDown() {
     const gone = !state.app.ready && !state.app.running;
-    down.hidden = !gone;
+    // Embedded, there is no bar to say the app is starting: the stage says it.
+    const starting = EMBED && !state.app.ready && state.app.running && !state.shown;
+    down.hidden = !gone && !starting;
     if (gone) down.innerHTML = `<p>${esc(t("The app is not running. Ask the agent to open it again."))}</p>` + (state.app.log ? `<p class="dim">${esc(t("Its last output:"))}</p><pre>${esc(state.app.log)}</pre>` : "");
+    else if (starting) down.innerHTML = `<p class="dim">${esc(t("Starting…"))}</p>`;
+    // Embedded: an app that failed to start is shown too (with what it said).
+    if (EMBED && gone) maybeReady(true);
+  }
+
+  /** What to do on this page, in a line: the host's footer shows it. */
+  const embedHint = () => t("Click a part of the app to comment; {key} for the block around it.", { key: MAC ? "⌥" : "Alt" });
+  // Embedded: the host hears `ready` once the app shows (or failed to start; or after a few seconds).
+  let toldReady = false;
+  function maybeReady(late = false) {
+    if (!EMBED || toldReady) return;
+    if (!late && !state.shown) return;
+    toldReady = true;
+    // After the next paint; a page drawn off screen paints no frame, so a timer too.
+    let said = false;
+    const go = () => {
+      if (said) return;
+      said = true;
+      tell("ready", { boards: 1, hint: embedHint() });
+    };
+    requestAnimationFrame(() => requestAnimationFrame(go));
+    setTimeout(go, 120);
+  }
+
+  /** Embedded: how the probe marks what is under the pointer and the place in hand (the host's colours). */
+  function probeLook() {
+    if (!EMBED) return {};
+    const css = getComputedStyle(document.documentElement);
+    const v = (name) => css.getPropertyValue(name).trim();
+    return { embed: true, look: { line: v("--hover-line"), wash: v("--sel-wash"), sel: v("--sel-line") } };
+  }
+
+  /** Embedded: a place in the app in words, for the host ("button “Refresh” · app.py:9", "Block · column", "Area · 3 elements"). */
+  function placeName(a) {
+    if (!a) return t("Whole app");
+    const part = (e) => {
+      const name = e.kind === "block" ? t("Block") + (e.type ? ` · ${e.type}` : "") : (e.type ?? e.testid ?? "");
+      const what = String(e.label || e.text || "").replace(/\s+/g, " ").trim();
+      const src = e.path ? state.sources[`${e.kind}:${e.path.join(",")}`] : null;
+      return `${name}${what ? ` “${what.slice(0, 60)}”` : ""}${src ? ` · ${base(src.file)}:${src.line}` : ""}`;
+    };
+    if (a.element) return part(a.element);
+    return t("Area") + (a.elements?.length ? ` · ${t("{n} elements", { n: a.elements.length })}` : "");
+  }
+  /** Embedded: tells the host comments went to the agent's queue: [{board, where, text}], cut to what it takes. */
+  function tellSent(list) {
+    if (!EMBED || !list.length) return;
+    const cut = (s, n) => String(s ?? "").slice(0, n);
+    const board = state.app.title || base(state.app.file);
+    tell("commentsSent", { items: list.slice(0, 20).map((x) => ({ board: cut(board, 120), where: cut(placeName(x.anchor), 120), text: cut(x.text, 2000) })) });
   }
 
   // -- the pins, in the app --
@@ -386,9 +497,11 @@ async function showApp(id) {
   function setPicking(on) {
     state.picking = on;
     stage.classList.toggle("picking", on);
-    toApp({ type: "pick", on });
-    hint.hidden = !on;
+    toApp({ type: "pick", on, ...probeLook() });
+    hint.hidden = !on || EMBED;
     hint.textContent = t("Click a part of the app or drag over an area, then the next one. Alt: the block around it. Esc to stop.");
+    // Embedded: the toggle is pressed while the app is used as it is (not taking a comment).
+    if (EMBED) page.querySelector(".embed-pick")?.setAttribute("aria-pressed", String(!on));
     renderBar();
   }
 
@@ -409,8 +522,13 @@ async function showApp(id) {
     const m = e.data;
     if (e.source !== frame.contentWindow || e.origin !== appOrigin || !m || m.tome !== 1) return;
     if (m.type === "ready") {
-      if (state.picking) toApp({ type: "pick", on: true });
+      if (state.picking) toApp({ type: "pick", on: true, ...probeLook() });
       sendMarks();
+      if (EMBED) {
+        state.shown = true;
+        renderDown();
+        maybeReady();
+      }
     } else if ((m.type === "pick" || m.type === "area") && state.picking) {
       // Pointing stays on: the next place takes the one in hand, whose words are kept pending (none: it goes).
       const next = { element: m.type === "pick" ? m.element : null, elements: m.type === "area" ? (m.elements ?? []) : [], rect: m.rect, width: m.width };
@@ -420,7 +538,10 @@ async function showApp(id) {
         state.active = null;
         state.where = null;
         // Narrow: the panel would cover the app; the bubble is a sheet below it.
-        page.classList.toggle("panel-open", !NARROW());
+        // Embedded: the bubble alone, unless there is no part for it to stand by.
+        if (EMBED) {
+          if (!bubblePart()) page.classList.add("panel-open");
+        } else page.classList.toggle("panel-open", !NARROW());
         sendMarks();
         renderPanel();
         lookUp(placeOf(state.draft));
@@ -434,6 +555,8 @@ async function showApp(id) {
       state.where = rect;
       if (had !== Boolean(rect)) renderPanel();
       else placeBubble();
+      // Embedded: the bubble is where the words go; it takes them at once.
+      if (EMBED && !had && rect && state.draft && !document.activeElement?.closest?.(".composer")) bubble.querySelector('.composer[data-key="new"] textarea')?.focus();
     } else if (m.type === "show") {
       const x = openThreads().find((th) => th.n === m.n);
       if (x) show(x.id);
@@ -528,8 +651,14 @@ async function showApp(id) {
     return threadId === null ? Boolean(s?.draft) : s?.thread?.id === threadId;
   };
 
+  /** Embedded: whether the host was told the bubble is open. */
+  let bubbleTold = false;
   function renderBubble() {
     const s = bubbleSubject();
+    if (EMBED && Boolean(s) !== bubbleTold) {
+      bubbleTold = Boolean(s);
+      tell("bubble", { open: bubbleTold });
+    }
     if (!s) {
       bubble.hidden = true;
       bubble.innerHTML = "";
@@ -623,7 +752,7 @@ async function showApp(id) {
           (bubbleOn(null) ? `<p class="dim writing">${esc(t("Writing next to it in the app."))}</p>` : composer("new", t("What about this part? Ask, or say what to change.")))
         : composer("new", t("Ask about this app, or say what to change."))) +
       `</div>` +
-      (openThreads().length === 0 ? `<p class="dim empty">${esc(t("No comments yet. Press Comment, then click a part of the app."))}</p>` : "") +
+      (openThreads().length === 0 ? `<p class="dim empty">${esc(EMBED ? t("No comments yet. Click a part of the app.") : t("No comments yet. Press Comment, then click a part of the app."))}</p>` : "") +
       (pending.length ? `<div class="sec"><b>${esc(t("Pending"))}</b><span class="n">${pending.length}</span><span>· ${esc(t("only you can see these; {key} sends them together", { key: KEY.all }))}</span></div>` + pending.map((x) => card(x)).join("") : "") +
       (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
       (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map((x) => card(x)).join("") : "");
@@ -654,7 +783,13 @@ async function showApp(id) {
         const anchor = state.draft;
         state.draft = null;
         await act({ op: "new", anchor, text, send });
-      } else await act({ op: "say", id: key.slice("reply:".length), text, send });
+        // Embedded: a comment sent to the queue (not one kept pending) is what the host hears.
+        if (EMBED && send) tellSent([{ anchor, text }]);
+      } else {
+        await act({ op: "say", id: key.slice("reply:".length), text, send });
+        // A reply sent waits in the queue too; words added to one the agent works on reach it at its next step.
+        if (EMBED && send && onto && stateOf(onto) !== "taken") tellSent([{ anchor: onto.anchor, text }]);
+      }
       if (how === "all") await sendAll();
     } catch (e) {
       state.texts[key] = text;
@@ -665,7 +800,12 @@ async function showApp(id) {
   }
 
   async function sendAll() {
-    if (inState("pending").length) await act({ op: "send-all" });
+    const pending = inState("pending");
+    if (!pending.length) return;
+    // Embedded: what goes, as the host shows it, in the order it goes.
+    const items = EMBED ? pending.sort(byQueue).map((x) => ({ anchor: x.anchor, text: lastOf(x).text })) : null;
+    await act({ op: "send-all" });
+    if (items) tellSent(items);
   }
 
   /** Saves a pending comment's new words. */
@@ -687,7 +827,10 @@ async function showApp(id) {
     if (state.draft) void keepDraft().then(() => (sendMarks(), renderPanel()));
     if (threadId !== state.active) state.where = null;
     state.active = threadId;
-    page.classList.toggle("panel-open", !NARROW() || !bubblePart());
+    // Embedded: the panel only when the host asks for it, or the thread has no part to stand by.
+    if (EMBED) {
+      if (!bubblePart()) page.classList.add("panel-open");
+    } else page.classList.toggle("panel-open", !NARROW() || !bubblePart());
     const e = placeOf(state.threads.find((th) => th.id === threadId)?.anchor);
     if (e?.path) toApp({ type: "reveal", kind: e.kind, path: e.path });
     sendMarks();
@@ -738,7 +881,13 @@ async function showApp(id) {
       return void renderPanel();
     }
     if (e.target.closest(".resolve")) return void act({ op: "resolve", id: thread }).then(sendMarks);
-    if (e.target.closest(".send")) return void act({ op: "send", id: thread }).then(sendMarks);
+    if (e.target.closest(".send")) {
+      const x = state.threads.find((y) => y.id === thread);
+      return void act({ op: "send", id: thread }).then(() => {
+        if (EMBED && x) tellSent([{ anchor: x.anchor, text: lastOf(x).text }]);
+        sendMarks();
+      });
+    }
     if (e.target.closest(".unsend")) return void act({ op: "unsend", id: thread }).then(sendMarks);
     if (e.target.closest(".unsend-all")) {
       const batch = e.target.closest(".batch").dataset.batch;
@@ -773,6 +922,8 @@ async function showApp(id) {
 
   toggle.addEventListener("click", () => page.classList.toggle("panel-open"));
   pickButton.addEventListener("click", () => setPicking(!state.picking));
+  // Embedded: the one control kept over the app, taking a comment or using the app.
+  if (EMBED) page.querySelector(".embed-pick").addEventListener("click", () => setPicking(!state.picking));
   page.querySelector(".reload").addEventListener("click", load);
   page.querySelector(".widths").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-w]");
@@ -804,6 +955,16 @@ async function showApp(id) {
     }
     if (typing(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (EMBED) {
+      // Always taking a comment: Esc closes the bubble (or puts the place in hand down), else the host's.
+      if (e.key === "Escape") {
+        if (bubbleSubject()) closeBubble();
+        else if (state.draft) void keepDraft().then(() => (sendMarks(), renderPanel()));
+        else tell("escapeUnhandled");
+        e.preventDefault();
+      }
+      return;
+    }
     if (e.key === "Escape") {
       if (bubbleSubject()) closeBubble();
       else if (state.picking) setPicking(false);
@@ -858,8 +1019,28 @@ async function showApp(id) {
   renderBar();
   renderDown();
   renderPanel();
-  if (innerWidth >= 1100) page.classList.add("panel-open");
+  if (innerWidth >= 1100 && !EMBED) page.classList.add("panel-open");
   load();
+  if (EMBED) {
+    setPicking(true);
+    window.tomeEmbed = {
+      closeBubble: () => void closeBubble(),
+      setTheme: (theme) => {
+        applyTheme(theme);
+        setPicking(state.picking);
+      },
+      showPanel: (on) => void page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open")),
+      sendAll: () => void sendAll(),
+    };
+    // Streamlit may take long to start: the host stops waiting after a few seconds anyway.
+    setTimeout(() => maybeReady(true), 4000);
+    // Out of sight and back (the host showed something else): read again at once.
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) return;
+      loadComments();
+      loadApp();
+    });
+  }
   await loadComments();
   setInterval(() => document.visibilityState === "visible" && loadComments(), 1500);
   setInterval(() => document.visibilityState === "visible" && loadApp(), 3000);

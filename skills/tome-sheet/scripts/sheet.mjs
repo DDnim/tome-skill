@@ -725,7 +725,16 @@ function ownBuild() {
   return files.map((f) => Math.floor(fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36)).join("-");
 }
 
-const shell = new PageServer({ name: "tome-sheet", kind: "sheet", script: path.join(here, "sheet.mjs"), home: homeDir, build: ownBuild });
+export const shell = new PageServer({
+  name: "tome-sheet",
+  kind: "sheet",
+  script: path.join(here, "sheet.mjs"),
+  home: homeDir,
+  build: ownBuild,
+  // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a file's page by its path.
+  embed: true,
+  works: (ctx) => (ctx.files ??= new Files()).list().map((d) => ({ id: d.id, root: d.file, url: `/d/${d.id}`, title: d.name })),
+});
 
 /** Serves until the process ends. */
 export function serve(firstPort = DEFAULT_PORT) {

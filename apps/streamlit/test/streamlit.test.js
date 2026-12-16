@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,7 +13,7 @@ import { fileURLToPath } from "node:url";
 // Its notes go to a folder of the test's own.
 process.env.TOME_STREAMLIT_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-streamlit-home-")));
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-streamlit/scripts");
-const { Apps, appFolder, cleanAnchor, Comments, handle, pythonCandidates, serve, sourceOf, startApp, stopApp, threadState, withProbe } = await import(path.join(scripts, "app.mjs"));
+const { Apps, appFolder, cleanAnchor, Comments, handle, pythonCandidates, serve, shell, sourceOf, startApp, stopApp, threadState, withProbe } = await import(path.join(scripts, "app.mjs"));
 
 const APP = `import streamlit as st
 
@@ -107,6 +108,77 @@ test("only its own page may ask; an app is another origin", async () => {
   assert.equal((await handle(ctx, req("GET", "/api/apps", undefined, { origin: "http://127.0.0.1:4810", "sec-fetch-site": "same-origin" }))).status, 200);
   assert.equal((await handle(ctx, req("GET", "/../app.mjs"))).status, 404);
   assert.equal((await handle(ctx, req("GET", "/d/0123456789abcdef"))).status, 200, "an app's address is the page");
+});
+
+/** A request to a running page server, as this machine by name. */
+function ask(port, p) {
+  return new Promise((resolve, reject) => {
+    const r = http.request({ host: "127.0.0.1", port, method: "GET", path: p, headers: { host: `127.0.0.1:${port}` } }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+    });
+    r.on("error", reject);
+    r.end();
+  });
+}
+
+test("an app embeds its page and finds an app's page by its .py file (/__tome/use, /__tome/works)", async () => {
+  assert.equal(shell.embed, true);
+  const dir = appDir();
+  const file = path.join(dir, "app.py");
+  const app = new Apps().put({ id: Apps.idOf(file), file, cwd: dir, title: "Sales", python: "python3", streamlit: "1", args: [], at: "" });
+  const work = { id: app.id, root: file, url: `/d/${app.id}`, title: "Sales" };
+  assert.deepEqual((await shell.worksOf({})).find((w) => w.root === file), work);
+  assert.ok(path.isAbsolute(work.root));
+  // The page's own process, in this test's home, answers the app.
+  const state = await shell.ensure(0);
+  try {
+    const use = await ask(state.port, "/__tome/use");
+    assert.equal(use.status, 200);
+    assert.equal(use.body.embed, true);
+    const works = await ask(state.port, "/__tome/works");
+    assert.equal(works.status, 200);
+    assert.deepEqual(works.body.works.find((w) => w.root === file), work);
+  } finally {
+    await shell.stop();
+  }
+});
+
+test("without ?embed=team nothing changes: every embedded rule and path is behind html.embed or EMBED", () => {
+  const css = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8");
+  const at = css.indexOf("/* -- embedded in an app");
+  assert.ok(at > 0);
+  assert.ok(!/\.embed\b/.test(css.slice(0, at)), "no embed rule before its section");
+  // Every selector of the section (inside a media query too) starts at .embed or html.embed.
+  const rules = css.slice(at).replace(/\/\*[\s\S]*?\*\//g, "");
+  const selectors = [...rules.matchAll(/([^{};]+)\{/g)].map((m) => m[1].trim()).filter((s) => !s.startsWith("@"));
+  assert.ok(selectors.length > 5);
+  for (const sel of selectors) for (const one of sel.split(",")) assert.match(one.trim(), /^(html)?\.embed\b/, sel);
+
+  const js = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  assert.match(js, /const EMBED = new URLSearchParams\(location\.search\)\.get\("embed"\) === "team" \|\| Boolean\(host\?\.embed\);/);
+  assert.match(js, /function tell\(type, more = \{\}\) \{\n\s*if \(!EMBED \|\| typeof host\?\.post !== "function"\) return;/);
+  assert.match(js, /function applyTheme\(theme\) \{\n\s*if \(!EMBED \|\| !theme\) return;/);
+  assert.match(js, /if \(EMBED\) \{\n\s*document\.documentElement\.classList\.add\("embed"\);/);
+  assert.match(js, /if \(EMBED\) \{\n\s*setPicking\(true\);\n\s*window\.tomeEmbed = \{/);
+  assert.match(js, /const language = \(EMBED && host\?\.lang\) \|\| navigator\.language/);
+  // The toggle between commenting and using the app is there only when embedded.
+  assert.match(js, /\$\{EMBED \? `<button class="embed-pick" aria-pressed="false">\$\{esc\(t\("Interact"\)\)\}<\/button>` : ""\}/);
+  assert.match(js, /if \(EMBED\) page\.querySelector\("\.embed-pick"\)\.addEventListener\("click"/);
+  // The host's words go only through tell; the helpers that build them are embedded-only.
+  assert.equal([...js.matchAll(/host\.post\(/g)].length, 1);
+  for (const f of ["maybeReady", "probeLook", "tellSent"]) assert.match(js, new RegExp(`function ${f}\\([^)]*\\) \\{\\n\\s*if \\(!EMBED`), f);
+  for (const m of js.matchAll(/tellSent\(\[/g)) assert.match(js.slice(js.lastIndexOf("\n", m.index), m.index), /EMBED/, "tellSent behind EMBED");
+
+  const probe = fs.readFileSync(path.join(scripts, "page/probe.js"), "utf8");
+  // The probe changes its look only when the page says it is embedded.
+  const from = probe.indexOf("if (m.embed) {");
+  const to = probe.indexOf("\n      }", from);
+  assert.ok(from > 0 && to > from);
+  const looks = [...probe.matchAll(/m\.look \?\?|\blook\.(line|wash|sel)\b/g)];
+  assert.ok(looks.length >= 4);
+  for (const m of looks) assert.ok(m.index > from && m.index < to, "the look is set only when embedded");
 });
 
 test("comments: saved with the line of the part, sent, taken by a waiting agent, answered", async () => {

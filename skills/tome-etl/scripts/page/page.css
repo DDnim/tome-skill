@@ -220,3 +220,45 @@ button.small { font-size: 12px; padding: 1px 8px; min-height: 24px; }
   .pane + .pane { border-left: 0; border-top: 1px solid var(--line); }
   .bar .path, .bar .meta { display: none; }
 }
+
+/* -- embedded in an app (`html.embed`, `?embed=team` or the app's host object): the project alone, in the app's colours.
+   The app sets the variables below and those of :root; without it none of this applies. -- */
+html.embed {
+  --canvas: var(--bg); --dot: var(--line); --hover: var(--wash); --hover-line: var(--sel); --sel-line: var(--sel);
+  --accent: var(--ok); --accent-text: #ffffff; --accent-hover: var(--accent); --shadow-pop: rgba(0, 0, 0, 0.22);
+  --radius-box: 12px; --radius-button: 8px; --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans", sans-serif;
+}
+/* This page's own colours follow the app's scheme, not the system's. */
+html.embed[data-scheme="light"] {
+  --edge: #b9b7b0; --ok: #2f7d5b; --ok-wash: #e8f3ed; --fail: #b8402b; --fail-wash: #fbebe7; --flag: #b5651d; --flag-wash: #fdf0e1;
+  --code-bg: #f6f5f2; --jinja: #8a4fb3; --src: #2f7d5b; --seed: #8a6a2f;
+}
+html.embed[data-scheme="dark"] {
+  --edge: #55534e; --ok: #4fb98a; --ok-wash: #1d2d25; --fail: #e0735e; --fail-wash: #3a221d; --flag: #e39a52; --flag-wash: #3a2a19;
+  --code-bg: #1c1c1b; --jinja: #c08de3; --src: #4fb98a; --seed: #d0a85c;
+}
+.embed body { font-family: var(--font); }
+.embed .bar { display: none !important; }
+.embed button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.embed .composer textarea:focus { outline-color: var(--hover-line); }
+/* What the bar warned of, beside the graph's tools. */
+.embed .tools .stale:not(:empty) { color: var(--flag); background: var(--flag-wash); padding: 1px 8px; border-radius: 999px; }
+.embed .tools .warn { color: var(--fail); }
+.embed .graph-wrap { background-color: var(--canvas); background-image: radial-gradient(var(--dot) 0.8px, transparent 0.9px); background-size: 16px 16px; background-attachment: local; }
+/* A column's comment button shows without the pointer on it: commenting needs nothing switched on first. */
+.embed .col-comment { opacity: 0.55; }
+/* The comment box at a model or a column: its place, the words, close and send. */
+.embed .bubble { position: fixed; z-index: 10; width: min(440px, calc(100vw - 16px)); }
+.embed .pin-form { display: flex; align-items: center; gap: 6px; margin: 0; padding: 5px 6px 5px 14px; border: 1px solid var(--line); border-radius: var(--radius-box); background: var(--panel); box-shadow: 0 6px 28px var(--shadow-pop); }
+.embed .pin-form:focus-within { border-color: var(--hover-line); }
+.embed .pin-form label { flex: 0 1 auto; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 4px; color: var(--sel); font-size: 13px; line-height: 20px; }
+.embed .pin-form textarea { flex: 1 1 auto; min-width: 140px; max-height: 120px; margin: 0; padding: 8px 0; border: 0; outline: none; resize: none; background: transparent; color: var(--text); font: inherit; font-size: 14px; line-height: 20px; }
+.embed .pin-form textarea::placeholder { color: var(--dim); opacity: 1; }
+.embed .pin-form button { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-button); background: transparent; color: var(--dim); }
+.embed .pin-form button:hover { background: var(--hover); color: var(--text); }
+.embed .pin-form button:focus-visible { outline: 2px solid var(--hover-line); outline-offset: 1px; }
+.embed .pin-form .up { background: var(--accent); color: var(--accent-text); }
+.embed .pin-form .up:hover { background: var(--accent-hover); color: var(--accent-text); }
+/* The page's list of comments (the app asks for it): from the top, since there is no bar; who listens is the app's to say. */
+.embed .panel { top: 0; font-family: var(--font); }
+.embed .panel .agent-line { display: none; }

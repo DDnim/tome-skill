@@ -152,6 +152,14 @@ const zh = {
   "{n} rows, as row {row} ({fields} fields; the header has {want})": "{n} 行，如第 {row} 行（{fields} 列，表头是 {want} 列）",
   "Picture": "图片",
   "column {col}": "{col} 列",
+  "column {col} ({name})": "{col} 列（{name}）",
+  "columns {from}–{to}": "{from}–{to} 列",
+  "rows {from}–{to}": "第 {from}–{to} 行",
+  "Click or drag cells, a column or a row to comment on it; Enter sends it to the agent.": "点或拖选格子、一列或一行来评论，回车发给 Agent。",
+  "Ask, or say what to change…": "提问，或者说要怎么改…",
+  "Close comment": "关闭评论",
+  "Send comment": "发送评论",
+  "Write something first.": "先写点内容。",
 };
 const ja = {
   "Spreadsheets": "表",
@@ -297,9 +305,68 @@ const ja = {
   "{n} rows, as row {row} ({fields} fields; the header has {want})": "{n} 行（例：{row} 行目は {fields} 列、見出しは {want} 列）",
   "Picture": "画像",
   "column {col}": "{col} 列",
+  "column {col} ({name})": "{col} 列（{name}）",
+  "columns {from}–{to}": "{from}–{to} 列",
+  "rows {from}–{to}": "{from}–{to} 行目",
+  "Click or drag cells, a column or a row to comment on it; Enter sends it to the agent.": "セル・列・行をクリックかドラッグしてコメント。Enter で Agent に送ります。",
+  "Ask, or say what to change…": "質問するか、どう変えるかを書く…",
+  "Close comment": "コメントを閉じる",
+  "Send comment": "コメントを送信",
+  "Write something first.": "先に内容を書いてください。",
 };
 export const tables = { zh, ja };
-const language = navigator.language || "en";
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`, docs/EMBED.md).
+// Then the page is only the sheet and its tabs: no bar, no panel unless the
+// host asks, a click or drag on the cells opens a comment box there, the
+// host's colours and language; it tells the host what happens (`post`) and
+// the host drives it (`window.tomeEmbed`). Without either, nothing below
+// changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `counts`, `serverLost`, `serverBack`. */
+function tell(type, more = {}) {
+  if (!EMBED || typeof host?.post !== "function") return;
+  try {
+    host.post({ type, ...more });
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--panel`…) and its scheme (also as `data-scheme`, for this page's own colours). */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") {
+    style.setProperty("color-scheme", theme.scheme);
+    document.documentElement.dataset.scheme = theme.scheme;
+  }
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+}
+// Embedded: the host hears `ready` once the sheet is drawn (or after a few seconds).
+let toldReady = false;
+let readyBoards = 0;
+function maybeReady(late = false) {
+  if (!EMBED || toldReady) return;
+  if (!late && !readyBoards) return;
+  toldReady = true;
+  // After the next paint; a page drawn off screen paints no frame, so a timer too.
+  let said = false;
+  const go = () => {
+    if (said) return;
+    said = true;
+    tell("ready", { boards: readyBoards, hint: t("Click or drag cells, a column or a row to comment on it; Enter sends it to the agent.") });
+  };
+  requestAnimationFrame(() => requestAnimationFrame(go));
+  setTimeout(go, 120);
+}
+if (EMBED) setTimeout(() => maybeReady(true), 4000);
+const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
   let out = tables[lang]?.[text] ?? text;
@@ -310,8 +377,23 @@ function t(text, values = {}) {
 // ---- the server ----
 
 const WRITE = { "content-type": "application/json", "x-tome-sheet": "1" };
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tell("serverLost");
+    }
+    throw e;
+  }
+  if (lost) {
+    lost = false;
+    tell("serverBack");
+  }
   let body = null;
   try {
     body = await res.json();
@@ -330,7 +412,7 @@ const api = {
   files: () => call("/api/files"),
   book: (id) => call("/api/book?" + q({ id })),
   rows: (id, sheet, from, to) => call("/api/rows?" + q({ id, sheet, from, to })),
-  wait: (id, rev) => call("/api/wait?" + q({ id, rev })),
+  wait: (id, rev, signal) => call("/api/wait?" + q({ id, rev }), signal ? { signal } : undefined),
   check: (id) => call("/api/check?" + q({ id })),
   diff: (id) => call("/api/diff?" + q({ id })),
   comments: (id) => call("/api/comments?" + q({ id })),
@@ -357,6 +439,8 @@ function keyAction(e) {
 }
 const CLOCK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.3 2.3 4.9-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const X_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const UP_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // ---- addresses (as book.mjs writes them) ----
 
@@ -471,6 +555,7 @@ async function showList() {
       `</div>`;
   };
   await load();
+  maybeReady(true);
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && load());
 }
 
@@ -488,9 +573,11 @@ async function showBook(id) {
     book = await api.book(id);
   } catch (e) {
     root.innerHTML = `<div class="center"><div>${esc(t("The file could not be opened."))} ${esc(e.message)}</div><a href="/">${esc(t("All files"))}</a></div>`;
+    maybeReady(true);
     return;
   }
   document.title = book.name;
+  if (EMBED) readyBoards = book.sheets.length;
   root.innerHTML = `
     <div class="app">
       <header class="top">
@@ -520,6 +607,15 @@ async function showBook(id) {
   const side = $(".side");
   const pill = $(".agent-pill");
   const sendAllButton = $(".sendall");
+  // Embedded: the comment box over the sheet, beside what is selected.
+  const ask = EMBED ? document.createElement("div") : null;
+  if (ask) {
+    ask.className = "ask";
+    ask.hidden = true;
+    app.append(ask);
+    // Check and Changes stay at hand: their toggles at the formula bar's right end (the rest of the bar is the host's).
+    $(".fx").insertAdjacentHTML("beforeend", `<span class="views"><button class="mode" data-mode="check"></button><button class="mode" data-mode="changes"></button></span>`);
+  }
 
   /**
    * What the page holds. `si`: the sheet shown; `sel`: what is selected
@@ -547,6 +643,10 @@ async function showBook(id) {
     changeAt: -1,
     showOld: false,
     rows: new Map(),
+    // Embedded: the comment box ({key, anchor}, or null) and what was typed in it, per place.
+    box: null,
+    boxTexts: new Map(),
+    boxEmpty: false,
   };
   let geo = null;
 
@@ -579,12 +679,15 @@ async function showBook(id) {
           store.blocks.set(b, res.rows);
           draw();
           showFx();
+          if (EMBED && drawn()) maybeReady();
         })
         .catch(() => store.blocks.delete(b));
     }
     return null;
   }
   const cellOf = (r, c) => rowAt(r)?.[c] ?? null;
+  /** Whether the rows the sheet shown asked for have all come. */
+  const drawn = () => ![...rowsOf(sheet().name).blocks.values()].includes("loading");
 
   // -- the geometry of a sheet --
 
@@ -823,6 +926,7 @@ async function showBook(id) {
       (fr ? `<div class="freeze-h" style="top:${top + FH - 1}px"></div>` : "") +
       (fc ? `<div class="freeze-v" style="left:${RH + FW - 1}px"></div>` : "") +
       headers();
+    if (EMBED) placeBox();
   }
 
   /** The pictures and charts of the sheet, where their anchors put them. */
@@ -934,10 +1038,11 @@ async function showBook(id) {
       (not.length ? `<span class="not" title="${esc(t("Not shown here: {what}.", { what: not.join(", ") }))}">${esc(t("Not shown here: {what}.", { what: not.join(", ") }))}</span>` : "");
   }
 
+  let toldCounts = "";
   function showTop() {
     const errors = state.issues.filter((x) => x.level === "error").length;
     const count = (n, cls) => `<span class="n${n && cls ? " " + cls : ""}">${n}</span>`;
-    for (const b of app.querySelectorAll(".top .mode")) {
+    for (const b of app.querySelectorAll(".top .mode, .fx .mode")) {
       const m = b.dataset.mode;
       b.classList.toggle("on", m === state.mode);
       if (m === "check") b.innerHTML = `${esc(t("Check"))} ${count(state.issues.length, errors ? "bad" : "")}`;
@@ -948,6 +1053,13 @@ async function showBook(id) {
     pill.className = "agent-pill" + (state.listening ? " on" : queued ? " queued" : "");
     pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent Online")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent Offline"))}` : esc(t("Agent Offline")));
     const pending = inState("pending").length;
+    if (EMBED) {
+      const counts = `${pending}|${openThreads().length}`;
+      if (counts !== toldCounts) {
+        toldCounts = counts;
+        tell("counts", { pending, open: openThreads().length });
+      }
+    }
     sendAllButton.disabled = pending === 0;
     sendAllButton.hidden = pending === 0;
     sendAllButton.innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span><kbd>${esc(KEY.all)}</kbd>`;
@@ -1117,6 +1229,8 @@ async function showBook(id) {
           ? `<span><kbd>↑</kbd><kbd>↓</kbd> ${esc(t("Next change"))}</span><span><kbd>D</kbd> ${esc(t("Show old values"))}</span>`
           : `<span><kbd>${esc(KEY.send)}</kbd> ${esc(t("Send"))}</span><span><kbd>${esc(KEY.pend)}</kbd> ${esc(t("Add to pending"))}</span><span><kbd>${esc(KEY.all)}</kbd> ${esc(t("Send all"))}</span>`;
     side.innerHTML = `<div class="side-body">${state.mode === "check" ? checkPanel() : state.mode === "changes" ? changesPanel() : commentsPanel()}</div><div class="keys">${keys}</div>`;
+    // Embedded: the panel's own composer only for the whole file (Restore asks for it); a place's comment is the box's.
+    if (EMBED) side.classList.toggle("whole", state.mode === "comments" && state.wholeFile);
     if (focused) {
       const again = side.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
       if (again) {
@@ -1149,8 +1263,12 @@ async function showBook(id) {
     state.texts[key] = "";
     const send = how === "send";
     try {
-      if (key === "new") await act({ op: "new", anchor: state.target, text, send });
-      else await act({ op: "say", id: key.slice("reply:".length), text, send });
+      if (key === "new") {
+        const anchor = state.target;
+        await act({ op: "new", anchor, text, send });
+        // Embedded: a new comment sent (not a reply, not one kept pending) is what the host hears.
+        if (EMBED && send) tell("commentsSent", { items: [sentItem(anchor, text)] });
+      } else await act({ op: "say", id: key.slice("reply:".length), text, send });
       if (how === "all") await sendAll();
     } catch (e) {
       state.texts[key] = text;
@@ -1160,8 +1278,20 @@ async function showBook(id) {
   }
 
   async function sendAll() {
-    const ids = inState("pending").map((x) => x.id);
-    if (ids.length) await act({ op: "send-all", ids });
+    const pending = inState("pending");
+    const ids = pending.map((x) => x.id);
+    if (!ids.length) return;
+    // Embedded: what goes, as the host shows it.
+    const items = EMBED ? pending.sort(byQueue).map((x) => sentItem(x.anchor, lastOf(x).text)) : null;
+    await act({ op: "send-all", ids });
+    if (items) tell("commentsSent", { items: items.slice(0, 20) });
+  }
+
+  /** Sends one pending comment. */
+  async function sendOne(threadId) {
+    const x = state.threads.find((y) => y.id === threadId);
+    await act({ op: "send", id: threadId });
+    if (EMBED && x) tell("commentsSent", { items: [sentItem(x.anchor, lastOf(x).text)] });
   }
 
   async function saveEdit(threadId) {
@@ -1179,6 +1309,10 @@ async function showBook(id) {
 
   /** Shows a thread, and goes to what it is about. */
   function showThread(threadId) {
+    if (EMBED) {
+      closeBox();
+      setPanel(true);
+    }
     state.active = threadId;
     setMode("comments", false);
     const x = state.threads.find((y) => y.id === threadId);
@@ -1210,6 +1344,184 @@ async function showBook(id) {
     side.querySelector('.composer[data-key="new"] textarea')?.focus();
   }
 
+  // -- embedded: the comment box beside the selection, and the panel the host asks for --
+
+  /** A place's key: the same place keeps its words, another starts empty. */
+  const placeKey = (a) => (a.kind === "image" ? `${a.sheet}|image:${a.image}` : `${a.sheet}|${a.range}`);
+  /** What a place is, in a person's words: "B3", "B2:D5", "column C (Price)", "rows 3–5", a picture's name. */
+  function placeName(a) {
+    if (!a) return t("Whole file");
+    if (a.kind === "image") return a.imageName ?? t("Picture");
+    const g = ranges(a.range);
+    if (g.length !== 1) return String(a.range ?? "");
+    const { r0, c0, r1, c1 } = g[0];
+    if (r1 === Infinity) {
+      if (c0 !== c1) return t("columns {from}–{to}", { from: colName(c0), to: colName(c1) });
+      const name = a.head?.[0] || state.book.sheets.find((x) => x.name === a.sheet)?.profile?.[c0]?.name;
+      return name ? t("column {col} ({name})", { col: colName(c0), name }) : t("column {col}", { col: colName(c0) });
+    }
+    if (c1 === Infinity) return r0 === r1 ? t("row {n}", { n: r0 + 1 }) : t("rows {from}–{to}", { from: r0 + 1, to: r1 + 1 });
+    return rangeText(g[0]);
+  }
+  const cut = (v, n) => {
+    const s = String(v ?? "");
+    return s.length > n ? s.slice(0, n - 1) + "…" : s;
+  };
+  /** A sent comment as the host shows it: {board (the sheet), where, text}. */
+  const sentItem = (a, text) => ({ board: cut(a?.sheet ?? "", 120), where: cut(placeName(a), 120), text: cut(text, 2000) });
+  const grow = (box) => {
+    box.style.height = "auto";
+    // Hidden, it has no height to measure: one line until it shows.
+    if (box.scrollHeight) box.style.height = Math.min(box.scrollHeight, 120) + "px";
+  };
+
+  /** Opens the box on what is selected (the same place keeps its words). */
+  function openBox() {
+    const a = anchorOfSel(state.sel);
+    if (!ask || !a || (a.kind !== "image" && state.sel.r1 === Infinity && state.sel.c1 === Infinity)) return closeBox();
+    state.box = { key: placeKey(a), anchor: a };
+    state.boxEmpty = false;
+    renderBox();
+    ask.querySelector("textarea")?.focus({ preventScroll: true });
+  }
+
+  /** Closes the box; what was typed stays with its place. */
+  function closeBox() {
+    if (!state.box) return;
+    state.box = null;
+    renderBox();
+    grid.focus({ preventScroll: true });
+  }
+
+  let boxTold = false;
+  function renderBox() {
+    if (!ask) return;
+    const b = state.box;
+    if (Boolean(b) !== boxTold) {
+      boxTold = Boolean(b);
+      tell("bubble", { open: boxTold });
+    }
+    if (!b) {
+      ask.hidden = true;
+      ask.innerHTML = "";
+      return;
+    }
+    // The same place's box stays (what is typed, the caret).
+    const form = ask.querySelector(".ask-form");
+    if (!form || form.dataset.key !== b.key) {
+      const name = placeName(b.anchor);
+      ask.innerHTML =
+        `<form class="ask-form" data-key="${esc(b.key)}"><label title="${esc(b.anchor.sheet)}">${esc(name)}</label>` +
+        `<textarea rows="1" placeholder="${esc(t("Ask, or say what to change…"))}" aria-label="${esc(name)}">${esc(state.boxTexts.get(b.key) ?? "")}</textarea>` +
+        `<button type="button" class="x" title="${esc(t("Close comment"))} (esc)" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+        `<button type="button" class="up" title="${esc(t("Send comment"))} (↵)" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>` +
+        `<div class="need" role="alert" hidden>${esc(t("Write something first."))}</div>`;
+      grow(ask.querySelector("textarea"));
+    }
+    ask.querySelector(".need").hidden = !state.boxEmpty;
+    placeBox();
+  }
+
+  /** Puts the box beside the selection (right, else left, else below or above it), inside the cells; out of sight: hidden. */
+  function placeBox() {
+    if (!ask || !state.box) return;
+    if (drag) return void (ask.hidden = true);
+    const g = grid.getBoundingClientRect();
+    const area = { left: g.left + geo.RH, top: g.top + geo.top, right: g.right, bottom: g.bottom };
+    let r = null;
+    for (const el of stage.querySelectorAll(state.box.anchor.kind === "image" ? ".pic.on" : ".box.sel")) {
+      // Each part of the sheet draws its own outline; only what shows of it counts.
+      const x = el.getBoundingClientRect();
+      const q = el.closest(".q")?.getBoundingClientRect() ?? x;
+      const left = Math.max(x.left, q.left, area.left);
+      const right = Math.min(x.right, q.right, area.right);
+      const top = Math.max(x.top, q.top, area.top);
+      const bottom = Math.min(x.bottom, q.bottom, area.bottom);
+      if (right <= left || bottom <= top) continue;
+      r = r ? { left: Math.min(r.left, left), right: Math.max(r.right, right), top: Math.min(r.top, top), bottom: Math.max(r.bottom, bottom) } : { left, right, top, bottom };
+    }
+    if (!r) return void (ask.hidden = true);
+    ask.hidden = false;
+    const w = ask.offsetWidth;
+    const h = ask.offsetHeight;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(Math.max(lo, hi), v));
+    let left;
+    let top = clamp(r.top - 6, area.top + 6, area.bottom - h - 6);
+    if (r.right + 8 + w <= area.right - 6) left = r.right + 8;
+    else if (r.left - 8 - w >= area.left + 6) left = r.left - 8 - w;
+    else {
+      left = clamp(r.left, area.left + 6, area.right - w - 6);
+      top = r.bottom + 8 + h <= area.bottom - 6 ? r.bottom + 8 : clamp(r.top - h - 8, area.top + 6, area.bottom - h - 6);
+    }
+    ask.style.left = left + "px";
+    ask.style.top = top + "px";
+  }
+
+  /** The box's words go to the agent's queue (or kept pending); the host hears what was sent. */
+  async function sendBox(keep = false) {
+    const b = state.box;
+    if (!b) return;
+    const text = (state.boxTexts.get(b.key) ?? "").trim();
+    if (!text) {
+      state.boxEmpty = true;
+      renderBox();
+      return void ask.querySelector("textarea")?.focus();
+    }
+    // At once: the box goes; taken back if the server says no.
+    state.boxTexts.delete(b.key);
+    closeBox();
+    try {
+      await act({ op: "new", anchor: b.anchor, text, send: !keep });
+      if (!keep) tell("commentsSent", { items: [sentItem(b.anchor, text)] });
+    } catch (e) {
+      state.boxTexts.set(b.key, text);
+      if (!state.box) {
+        state.box = b;
+        renderBox();
+      }
+      console.error(e);
+    }
+  }
+
+  /** Shows or hides the panel: the list of comments (the host's `Comments n`), or Check or Changes; hidden, it goes back to comments. */
+  function setPanel(on, mode = "comments") {
+    app.classList.toggle("panel-open", on);
+    setMode(on ? mode : "comments", false);
+    resize();
+    renderAll();
+  }
+
+  if (ask) {
+    ask.addEventListener("submit", (e) => e.preventDefault());
+    ask.addEventListener("input", (e) => {
+      if (!state.box || !e.target.matches("textarea")) return;
+      state.boxTexts.set(state.box.key, e.target.value);
+      if (state.boxEmpty && e.target.value.trim()) {
+        state.boxEmpty = false;
+        ask.querySelector(".need").hidden = true;
+      }
+      grow(e.target);
+      placeBox();
+    });
+    ask.addEventListener("keydown", (e) => {
+      // Enter sends, Shift+Enter is a new line, Alt+Enter keeps it pending; nothing while a word is being composed (an input method).
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        return void sendBox(e.altKey);
+      }
+      if (e.key === "Escape" && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeBox();
+      }
+    });
+    ask.addEventListener("click", (e) => {
+      if (e.target.closest(".x")) return void closeBox();
+      if (e.target.closest(".up")) return void sendBox();
+    });
+  }
+
   // -- Check and Changes --
 
   function goIssue(i) {
@@ -1229,7 +1541,9 @@ async function showBook(id) {
     if (!x) return;
     const text = t("Fix this: {title}. {detail}", { title: issueTitle(x), detail: issueDetail(x) });
     try {
-      await act({ op: "new", anchor: { sheet: x.sheet, range: x.cells.slice(0, 200).join(","), kind: "cells", check: x.kind }, text, send });
+      const anchor = { sheet: x.sheet, range: x.cells.slice(0, 200).join(","), kind: "cells", check: x.kind };
+      await act({ op: "new", anchor, text, send });
+      if (EMBED && send) tell("commentsSent", { items: [sentItem(anchor, text)] });
     } catch (e) {
       console.error(e);
     }
@@ -1281,6 +1595,8 @@ async function showBook(id) {
     }
     state.sel = sel;
     if (state.mode === "comments" && !state.wholeFile) state.target = anchorOfSel(sel);
+    // Embedded: the box is on one place; selecting another (not by dragging) closes it.
+    if (EMBED && state.box && !drag && (!sel || placeKey(anchorOfSel(sel)) !== state.box.key)) closeBox();
     if (render) {
       draw();
       showFx();
@@ -1336,7 +1652,9 @@ async function showBook(id) {
     const pic = e.target.closest(".pic");
     if (pic) {
       state.wholeFile = false;
-      return void select({ kind: "image", n: Number(pic.dataset.n) });
+      select({ kind: "image", n: Number(pic.dataset.n) });
+      if (EMBED) openBox();
+      return;
     }
     // The scroll bars.
     if (e.target === scroller && (e.offsetX > scroller.clientWidth || e.offsetY > scroller.clientHeight)) return;
@@ -1364,11 +1682,19 @@ async function showBook(id) {
     else sel = { ...s, r0: s.ar, c0: s.ac, r1: Math.max(0, r), c1: Math.max(0, c) };
     select(sel);
   });
-  const endDrag = () => (drag = null);
-  grid.addEventListener("pointerup", endDrag);
+  const endDrag = () => {
+    const was = drag;
+    drag = null;
+    return was;
+  };
+  grid.addEventListener("pointerup", () => {
+    // Embedded: what was clicked or dragged over takes a comment at once.
+    if (endDrag() && EMBED) openBox();
+  });
   grid.addEventListener("pointercancel", endDrag);
   grid.addEventListener("dblclick", (e) => {
     if (e.target.closest(".pin")) return;
+    if (EMBED) return void openBox();
     focusComposer();
   });
   scroller.addEventListener("scroll", () => draw(), { passive: true });
@@ -1399,6 +1725,18 @@ async function showBook(id) {
       if (b.dataset.mode === "check" && state.issueAt === -1 && state.issues.length) goIssue(0);
       if (b.dataset.mode === "changes" && state.changeAt === -1 && changeList().length) goChange(0);
     });
+  if (EMBED) {
+    for (const b of app.querySelectorAll(".fx .mode"))
+      b.addEventListener("click", () => {
+        const m = b.dataset.mode;
+        if (state.mode === m) return void setPanel(false);
+        setMode(m, false);
+        setPanel(true, m);
+        if (m === "check" && state.issueAt === -1 && state.issues.length) goIssue(0);
+        if (m === "changes" && state.changeAt === -1 && changeList().length) goChange(0);
+        renderAll();
+      });
+  }
   sendAllButton.addEventListener("click", () => sendAll());
   $(".path").addEventListener("click", async (e) => {
     const b = e.currentTarget;
@@ -1453,7 +1791,7 @@ async function showBook(id) {
       return void renderPanel();
     }
     if (e.target.closest(".resolve")) return void act({ op: "resolve", id: thread });
-    if (e.target.closest(".send")) return void act({ op: "send", id: thread });
+    if (e.target.closest(".send")) return void sendOne(thread);
     if (e.target.closest(".unsend")) return void act({ op: "unsend", id: thread });
     if (e.target.closest(".unsend-all")) {
       const batch = e.target.closest(".batch").dataset.batch;
@@ -1501,6 +1839,19 @@ async function showBook(id) {
     if (e.metaKey || e.ctrlKey) {
       if (e.key.toLowerCase() === "c" && state.sel && state.sel.kind !== "image") copySelection();
       return;
+    }
+    if (EMBED) {
+      // Esc closes the box, else it is the host's; Enter or C comments on what is selected.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (state.box) closeBox();
+        else tell("escapeUnhandled");
+        return;
+      }
+      if ((e.key === "Enter" || e.key.toLowerCase() === "c") && !e.altKey && state.sel && (state.mode === "comments" || document.activeElement === grid)) {
+        e.preventDefault();
+        return void openBox();
+      }
     }
     if (state.mode === "check" && (e.key === "ArrowDown" || e.key === "ArrowUp") && e.altKey === false && document.activeElement !== grid) {
       e.preventDefault();
@@ -1595,12 +1946,50 @@ async function showBook(id) {
   await Promise.all([loadReview(), loadComments()]);
   renderAll();
   grid.focus({ preventScroll: true });
+  if (EMBED) {
+    window.tomeEmbed = {
+      setTheme: (theme) => {
+        applyTheme(theme);
+        draw();
+      },
+      closeBubble: () => void closeBox(),
+      sendAll: () => void sendAll(),
+      showPanel: (on) => void setPanel(on ?? !app.classList.contains("panel-open")),
+      focusBoard: (name) => {
+        const i = state.book.sheets.findIndex((x) => x.name === name);
+        if (i === -1) return;
+        if (i !== state.si) switchSheet(i);
+        renderAll();
+      },
+    };
+    if (drawn()) maybeReady();
+  }
   setInterval(() => document.visibilityState === "visible" && loadComments(), 1500);
+
+  // Embedded and out of sight (the host shows something else): no request stays open.
+  let waiting = null;
+  if (EMBED) {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) waiting?.abort();
+      else loadComments();
+    });
+  }
+  const shown = () =>
+    new Promise((go) => {
+      const on = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", on);
+        go();
+      };
+      document.addEventListener("visibilitychange", on);
+    });
 
   // Follows the file: what an agent writes shows, the changed cells marked.
   for (;;) {
+    if (EMBED && document.hidden) await shown();
     try {
-      const r = await api.wait(id, state.book.rev);
+      waiting = EMBED ? new AbortController() : null;
+      const r = await api.wait(id, state.book.rev, waiting?.signal);
       if (r.rev === null) {
         root.innerHTML = `<div class="center"><div>${esc(t("This file was removed."))}</div><a href="/">${esc(t("All files"))}</a></div>`;
         return;
@@ -1619,7 +2008,8 @@ async function showBook(id) {
       state.seen = "";
       await Promise.all([loadReview(), loadComments()]);
       renderAll();
-    } catch {
+    } catch (e) {
+      if (EMBED && e?.name === "AbortError") continue;
       await sleep(2000);
     }
   }
