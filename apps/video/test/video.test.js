@@ -16,7 +16,7 @@ const tmp = (name) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name
 // Its notes go to a folder of the test's own (the commands it runs get it too).
 const home = (process.env.TOME_VIDEO_HOME = tmp("tome-video-home-"));
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-video/scripts/video.mjs");
-const { CONFIG, handle, readConfig, spot, threadState } = await import(script);
+const { CONFIG, handle, readConfig, shell, spot, threadState } = await import(script);
 
 // One server of the test's own, on a free port: `open` and `comments --wait` find
 // it and use it, so they start none of their own.
@@ -320,6 +320,40 @@ test("the versions file: read, chosen, written back, and a new line goes to the 
 });
 
 // ---- the server ----
+
+test("an app embeds its page and finds a project's page by its folder or its file (/__tome/use, /__tome/works)", async () => {
+  assert.equal(shell.embed, true);
+  const a = await opened();
+  const file = path.join(a.root, "tome-video.cut.json");
+  write(a.root, "tome-video.cut.json", { title: "Cut", segments: "node segments.mjs", stills: "node stills.mjs", layout: "src/layout.cut.json" });
+  const b = await cli("open", file);
+  const works = await shell.worksOf({});
+  assert.deepEqual(works.find((w) => w.root === a.root), { id: a.id, root: a.root, url: `/v/${a.id}`, title: "Promo" });
+  assert.deepEqual(works.find((w) => w.root === file), { id: b.id, root: file, url: `/v/${b.id}`, title: "Cut" });
+  // The server's own answers, as an app asks them.
+  const use = await (await fetch(`${state.url}__tome/use`)).json();
+  assert.equal(use.embed, true);
+  const listed = (await (await fetch(`${state.url}__tome/works`)).json()).works;
+  assert.deepEqual(listed.find((w) => w.root === a.root), { id: a.id, root: a.root, url: `/v/${a.id}`, title: "Promo" });
+  assert.ok(listed.every((w) => path.isAbsolute(w.root) && w.url.startsWith("/v/")));
+});
+
+test("the page's embed mode: told through the host, driven by it, no request open out of sight", () => {
+  const src = fs.readFileSync(path.join(path.dirname(script), "page/page.js"), "utf8");
+  const css = fs.readFileSync(path.join(path.dirname(script), "page/page.css"), "utf8");
+  assert.match(src, /get\("embed"\) === "team" \|\| Boolean\(host\?\.embed\)/);
+  assert.match(src, /typeof host\?\.post !== "function"/);
+  for (const type of ["ready", "commentsSent", "escapeUnhandled", "bubble", "counts", "serverLost", "serverBack"]) assert.match(src, new RegExp(`tell\\("${type}"`), type);
+  assert.match(src, /tell\("ready", \{ boards: [^}]*hint: T\.readyHint/);
+  const driven = src.slice(src.indexOf("window.tomeEmbed = {\n"));
+  for (const name of ["setTheme", "closeBubble", "sendAll", "showPanel"]) assert.match(driven, new RegExp(`\\b${name}:`), name);
+  assert.match(src, /visibilitychange[\s\S]{0,80}document\.hidden\) waiting\?\.abort\(\)/);
+  assert.match(src, /e\?\.name === "AbortError"\) continue/);
+  // Every rule of the embed mode is under html.embed.
+  const rules = css.slice(css.indexOf("html.embed {"));
+  assert.ok(rules.length > 0);
+  for (const sel of rules.replace(/\/\*[\s\S]*?\*\//g, "").match(/^[^@{}\s][^{}]*\{/gm)) assert.match(sel, /^(html)?\.embed\b/, sel);
+});
 
 test("only its own page may ask", async () => {
   const ctx = { build: "b1" };

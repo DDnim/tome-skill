@@ -2,7 +2,37 @@
 // its segments on the left, the chosen segment's still (drag its elements, or
 // comment on a place), voice and line in the middle, the comments on the right.
 
-const ZH = /^zh/i.test(navigator.language);
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`). Then the page is
+// the segments and the picture only: no bar, no comments panel unless the host
+// asks, a click or a drag on the picture always starts a comment, the host's
+// colours and language; it tells the host what happens (`post`) and the host
+// drives it (`window.tomeEmbed`). Without either, nothing below changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `counts`, `serverLost`, `serverBack`. */
+function tell(type, more = {}) {
+  if (!EMBED || typeof host?.post !== "function") return;
+  try {
+    host.post({ type, ...more });
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--canvas`…) and its scheme. */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") style.setProperty("color-scheme", theme.scheme);
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+}
+const LANG = (EMBED && host?.lang) || navigator.language || "en";
+const ZH = /^zh/i.test(LANG);
 const T = ZH
   ? {
       projects: "视频工程", none: "还没有打开的工程。让 Agent 运行 video.mjs open <工程目录>。", back: "工程列表",
@@ -31,6 +61,8 @@ const T = ZH
       recTrimHint: "拖两条竖线定开头和结尾，或在波形上点一下，近的那条就移过去。灰色的部分会剪掉（原始录音一直留着，可以再改）。▶ 只听留下的部分。",
       recTrimInfo: (a, b) => `留 ${a.toFixed(2)}–${b.toFixed(2)} 秒 · 共 ${(b - a).toFixed(2)} 秒`, recTrimmed: (s) => `剪好了，${s} 秒`,
       recDiff: (d) => (Math.abs(d) < 0.05 ? "和现在差不多长" : d > 0 ? `比现在长 ${d.toFixed(1)} 秒` : `比现在短 ${(-d).toFixed(1)} 秒`),
+      readyHint: "点分段，再点或拖画面上的位置写修改意见；拖框移动元素；空格试听旁白", sayHow: "说说怎么改…", closeComment: "关闭批注", sendComment: "发送批注",
+      needWords: "先写上要怎么改。", area: "区域", noCommentsEmbed: "还没有评论。在画面上点一下或拖一块，直接写修改意见。",
     }
   : {
       projects: "Video projects", none: "No project is open. Ask the agent to run video.mjs open <folder>.", back: "Projects",
@@ -59,7 +91,17 @@ const T = ZH
       recTrimHint: "Drag the two lines to set the start and the end, or click the waveform to move the nearer one there. The grey parts are cut (the whole recording stays, so it can be changed again). ▶ plays only the part kept.",
       recTrimInfo: (a, b) => `keep ${a.toFixed(2)}–${b.toFixed(2)} s · ${(b - a).toFixed(2)} s`, recTrimmed: (s) => `Trimmed, ${s} s`,
       recDiff: (d) => (Math.abs(d) < 0.05 ? "about as long as now" : d > 0 ? `${d.toFixed(1)} s longer than now` : `${(-d).toFixed(1)} s shorter than now`),
+      readyHint: "Pick a segment, then click or drag on its picture to comment; drag a box to move it; Space plays the voice", sayHow: "Say how to change it…", closeComment: "Close comment", sendComment: "Send comment",
+      needWords: "Write how to change it first.", area: "Area", noCommentsEmbed: "No comments yet. Click or drag on the picture to say what to change.",
     };
+// Embedded in an app that speaks Japanese: its words for what the embedded page says (the rest stays English).
+const JA = {
+  readyHint: "セグメントを選び、画面をクリックかドラッグして直してほしいことを書きます。枠のドラッグで要素を移動、Space で音声を再生",
+  sayHow: "どう直すか書く…", closeComment: "コメントを閉じる", sendComment: "コメントを送信", needWords: "先にどう直すかを書いてください。", area: "範囲",
+  noCommentsEmbed: "コメントはまだありません。画面をクリックかドラッグして、直してほしいことを書きます。",
+  frame: "フレーム", element: "要素", kindLine: "セリフ", kindText: "文字", kindVersion: "新しい版", kindRecording: "録音の音声", kindSegment: "セグメント全体",
+};
+if (EMBED && /^ja/i.test(LANG)) Object.assign(T, JA);
 
 const root = document.getElementById("root");
 const H = { "x-tome-video": "1", "content-type": "application/json" };
@@ -75,8 +117,23 @@ const el = (tag, attrs = {}, ...kids) => {
   for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) e.append(k instanceof Node ? k : String(k));
   return e;
 };
-const api = async (url, body) => {
-  const res = await fetch(url, body === undefined ? {} : { method: "POST", headers: H, body: JSON.stringify(body) });
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
+const api = async (url, body, signal) => {
+  let res;
+  try {
+    res = await fetch(url, { ...(body === undefined ? {} : { method: "POST", headers: H, body: JSON.stringify(body) }), ...(signal ? { signal } : {}) });
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tell("serverLost");
+    }
+    throw e;
+  }
+  if (lost) {
+    lost = false;
+    tell("serverBack");
+  }
   const v = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(v.detail || `HTTP ${res.status}`);
   return v;
@@ -123,8 +180,30 @@ async function showList() {
   document.title = T.projects;
   const { projects } = await api("/api/projects");
   root.replaceChildren(
-    el("div", { class: "list" }, el("h1", {}, T.projects), projects.length ? projects.map((p) => el("a", { class: "item", href: `/v/${p.id}` }, el("div", {}, p.title), el("div", { class: "dim small" }, p.root), p.open ? el("div", { class: "small", style: "color:var(--pin)" }, `${T.comments} ${p.open}`) : null)) : el("p", { class: "dim" }, T.none)),
+    el("div", { class: "list" }, el("h1", {}, T.projects), projects.length ? projects.map((p) => el("a", { class: "item", href: `/v/${p.id}${EMBED ? "?embed=team" : ""}` }, el("div", {}, p.title), el("div", { class: "dim small" }, p.root), p.open ? el("div", { class: "small", style: "color:var(--pin)" }, `${T.comments} ${p.open}`) : null)) : el("p", { class: "dim" }, T.none)),
   );
+  if (EMBED) {
+    window.tomeEmbed = { setTheme: (theme) => applyTheme(theme), closeBubble: () => {} };
+    maybeReady(true);
+  }
+}
+
+// Embedded: the host hears `ready` once the chosen segment's still is drawn (or there is none yet, or after a few seconds).
+let toldReady = false;
+function maybeReady(late = false) {
+  if (!EMBED || toldReady) return;
+  const img = R.stage?.querySelector("img.still");
+  if (!late && img && !img.complete) return;
+  toldReady = true;
+  // After the next paint; a page drawn off screen paints no frame, so a timer too.
+  let said = false;
+  const go = () => {
+    if (said) return;
+    said = true;
+    tell("ready", { boards: S.p?.segments.length ?? 0, hint: T.readyHint });
+  };
+  requestAnimationFrame(() => requestAnimationFrame(go));
+  setTimeout(go, 120);
 }
 
 // ---- one project ----
@@ -159,9 +238,11 @@ async function showProject(id) {
   S.frame = segById(S.cur)?.frame ?? null;
   build();
   render();
+  if (EMBED) startEmbed();
   loadComments();
   watch();
-  setInterval(loadComments, 2500);
+  // Embedded and out of sight, nothing is asked.
+  setInterval(() => (!EMBED || !document.hidden) && loadComments(), 2500);
   // An agent that stops speaking of a comment for a while no longer shows as working on it.
   setInterval(() => {
     if (!S.threads.some((t) => stateOf(t) === "taken")) return;
@@ -179,19 +260,60 @@ function take(v) {
   document.title = v.title;
 }
 
+// Embedded and out of sight (the host shows something else): no request stays open.
+let waiting = null;
+const shown = () =>
+  new Promise((go) => {
+    const on = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", on);
+      go();
+    };
+    document.addEventListener("visibilitychange", on);
+  });
+
 async function watch() {
   for (;;) {
+    if (EMBED && document.hidden) await shown();
     try {
-      const v = await api(`/api/project?id=${S.id}&rev=${S.rev}`);
+      waiting = EMBED ? new AbortController() : null;
+      const v = await api(`/api/project?id=${S.id}&rev=${S.rev}`, undefined, waiting?.signal);
       if (v.rev && v.rev !== S.rev && v.segments) {
         take(v);
         if (!segById(S.cur)) S.cur = S.p.segments[0]?.id ?? null;
         render();
       }
-    } catch {
+    } catch (e) {
+      if (EMBED && e?.name === "AbortError") continue;
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
+}
+
+/** Embedded: what the host may do to the page, and what it hears first. */
+function startEmbed() {
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) waiting?.abort();
+    else loadComments();
+  });
+  window.tomeEmbed = {
+    setTheme: (theme) => {
+      applyTheme(theme);
+      renderRec();
+    },
+    closeBubble: () => void closeBubble(),
+    sendAll: () => void sendAll(),
+    showPanel: (on) => {
+      R.app.classList.toggle("panel-open", on ?? !R.app.classList.contains("panel-open"));
+      layoutStage();
+    },
+  };
+  const img = R.stage.querySelector("img.still");
+  if (img && !img.complete) {
+    img.addEventListener("load", () => maybeReady(), { once: true });
+    img.addEventListener("error", () => maybeReady(true), { once: true });
+  } else maybeReady(true);
+  setTimeout(() => maybeReady(true), 4000);
 }
 
 async function loadComments() {
@@ -238,11 +360,12 @@ function build() {
   R.stage = el("div", { class: "stage" });
   R.under = el("div", { class: "under" });
   R.side = el("div", { class: "side" });
-  R.main = el("div", { class: "main" }, R.stage, R.under);
+  // Embedded, the bar is the host's: what is being drawn (or went wrong) shows above the picture.
+  R.main = el("div", { class: "main" }, EMBED ? R.status : null, R.stage, R.under);
   root.replaceChildren(
-    el("div", { class: "app" },
-      el("div", { class: "bar" }, el("a", { href: "/" }, "←"), el("span", { class: "title" }, S.p.title), el("span", { class: "dim small" }, T.segN(S.p.segments.length)), el("span", { class: "grow" }), R.status, el("button", { onclick: () => ask(S.p.segments.map((s) => s.frame)) }, T.rerenderAll), el("button", { class: "primary", onclick: () => (S.play ? stopPlay() : startPlay(playMode(), 0)) }, "▶ ", T.playAll, el("kbd", {}, "P")), R.commentBtn, R.pill, R.sendAll),
-      R.segs, R.main, R.side),
+    (R.app = el("div", { class: "app" },
+      el("div", { class: "bar" }, el("a", { href: "/" }, "←"), el("span", { class: "title" }, S.p.title), el("span", { class: "dim small" }, T.segN(S.p.segments.length)), el("span", { class: "grow" }), EMBED ? null : R.status, el("button", { onclick: () => ask(S.p.segments.map((s) => s.frame)) }, T.rerenderAll), el("button", { class: "primary", onclick: () => (S.play ? stopPlay() : startPlay(playMode(), 0)) }, "▶ ", T.playAll, el("kbd", {}, "P")), R.commentBtn, R.pill, R.sendAll),
+      R.segs, R.main, R.side)),
   );
   new ResizeObserver(() => layoutStage()).observe(R.main);
   document.addEventListener("keydown", onKey);
@@ -404,6 +527,8 @@ function boxDown(e, d) {
       d.style.transform = "";
       d.style.backgroundImage = "";
       d.querySelector(".lab").textContent = b.id;
+      // Embedded, a click on an element (not a drag) is a comment on it.
+      if (EMBED) pickPlace([b.x, b.y, b.w, b.h], { id: b.id, box: [b.x, b.y, b.w, b.h] }, null);
       return;
     }
     const m = moveOf(b.id);
@@ -473,6 +598,12 @@ function stageDbl(e) {
   const t = (curStill()?.texts ?? []).filter((t) => x >= t.x - 4 && x <= t.x + t.w + 4 && y >= t.y - 4 && y <= t.y + t.h + 4).sort((a, b) => a.w * a.h - b.w * b.h)[0];
   if (!t) return;
   e.preventDefault();
+  // Embedded, the two clicks opened an empty comment box there: the text is changed instead.
+  if (EMBED && S.draft && !(S.texts.new ?? "").trim()) {
+    S.draft = null;
+    renderPins();
+    renderBubble();
+  }
   const seg = segById(S.cur);
   if (t.line || seg.text.replace(/\s/g, "").includes(t.text.replace(/\s/g, ""))) {
     say(T.textIsLine);
@@ -493,6 +624,7 @@ function stageDbl(e) {
     try {
       const r = await api(`/api/text?id=${S.id}`, { segment: S.cur, frame: S.frame, from: t.text, to, rect: [t.x, t.y, t.w, t.h] });
       say(r.changed ? T.textSaved(`${r.changed.file}:${r.changed.line}`) : T.textSent);
+      if (r.sent) told([sentItem({ segment: S.cur, frame: S.frame, kind: "text", text: { from: t.text, to } }, "")]);
       t.text = to; // until the still comes back
       if (r.sent) loadComments();
     } catch (err) {
@@ -512,13 +644,14 @@ function stageDbl(e) {
 
 function stageDown(e) {
   if (e.button !== 0 || e.target.closest(".bubble")) return;
-  if (!S.commenting) {
-    if (e.target === R.stage || e.target.classList.contains("still")) {
+  // Embedded, the picture always takes a comment (an element's box still moves it when dragged).
+  if (!S.commenting || EMBED) {
+    if ((e.target === R.stage || e.target.classList.contains("still")) && (!EMBED || S.sel)) {
       S.sel = null;
       for (const x of R.boxes ?? []) x.classList.remove("sel");
       renderUnder();
     }
-    return;
+    if (!EMBED) return;
   }
   if (e.target.closest(".pin")) return;
   e.preventDefault();
@@ -550,13 +683,24 @@ function stageDown(e) {
 
 /** A place picked on the picture: the one in hand gives way (its words kept pending), this one opens in the bubble. Pointing stays on. */
 async function pickPlace(rect, element, area) {
-  area.remove();
+  area?.remove();
   await keepDraft();
   S.draft = { rect: rect.map(Math.round), element, segment: S.cur, frame: S.frame, version: viewing() };
   S.active = null;
+  if (EMBED) {
+    // Another place than before starts with an empty box; the same one keeps its words.
+    const key = placeKey(S.draft);
+    if (key !== S.draftKey) {
+      S.draftKey = key;
+      S.texts.new = "";
+    }
+    S.draftEmpty = false;
+  }
   renderPins();
   renderBubble();
-  R.bubble?.querySelector("textarea")?.focus();
+  const box = R.bubble?.querySelector("textarea");
+  box?.focus();
+  if (EMBED) box?.select();
 }
 
 const draftAnchor = (d) => ({ segment: d.segment, frame: d.frame, kind: "picture", rect: d.rect, element: d.element, version: d.version });
@@ -566,6 +710,8 @@ async function keepDraft() {
   const d = S.draft;
   if (!d) return;
   S.draft = null;
+  // Embedded, nothing is kept pending: the words stay with their place, for when it is clicked again.
+  if (EMBED) return;
   const text = (S.texts.new ?? "").trim();
   if (!text) return;
   S.texts.new = "";
@@ -607,15 +753,124 @@ function bubbleSubject() {
 }
 const bubbleOn = (id) => bubbleSubject()?.thread?.id === id;
 
+// ---- embedded: the comment box, and what the host hears was sent ----
+
+const X_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const UP_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+/** A button with an icon. */
+const iconButton = (cls, title, icon, onclick) => {
+  const b = el("button", { type: "button", class: cls, title, "aria-label": title, onclick });
+  b.innerHTML = icon;
+  return b;
+};
+/** A box as tall as what it holds (up to its limit). */
+function growBox(box) {
+  if (!box) return;
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 120) + "px";
+}
+/** A place's key (another place starts with an empty box). */
+const placeKey = (d) => `${d.segment}|${d.frame}|${d.version ?? ""}|${d.element?.id ?? d.rect.join(",")}`;
+/** Where on the segment a comment is, in a person's words: `frame 120 · Element title`, `Line`… */
+function whereOf(a) {
+  if (!a) return "";
+  const kind = { line: T.kindLine, text: T.kindText, version: T.kindVersion, recording: T.kindRecording, segment: T.kindSegment }[a.kind];
+  if (kind) return kind;
+  return [a.frame !== null && a.frame !== undefined ? `${T.frame} ${a.frame}` : "", a.element ? `${T.element} ${a.element.id}` : T.area, a.version ? `v ${a.version}` : ""].filter(Boolean).join(" · ");
+}
+/** What the host shows of a comment sent: its segment, the place, the words (a changed line or text when it has none). */
+function sentItem(a, text) {
+  const words = String(text ?? "").trim() || (a?.line ? `${a.line.from} → ${a.line.to}` : a?.text ? `${a.text.from} → ${a.text.to}` : a?.recording ? a.recording.file : "");
+  return { board: (a?.segment ?? "").slice(0, 120), where: whereOf(a).slice(0, 120), text: words.slice(0, 2000) };
+}
+/** Embedded: these went to the agent's queue. */
+function told(items) {
+  const list = items.filter((x) => x.text);
+  if (list.length) tell("commentsSent", { items: list.slice(0, 20) });
+}
+
+/** Embedded: the box's words go to the agent's queue as a comment of their own; the host hears what was sent. */
+async function sendDraft() {
+  const d = S.draft;
+  if (!d) return;
+  const text = (S.texts.new ?? "").trim();
+  if (!text) {
+    S.draftEmpty = true;
+    R.bubble?.querySelector(".need")?.removeAttribute("hidden");
+    return void R.bubble?.querySelector("textarea")?.focus();
+  }
+  // At once: the box goes; taken back if the server says no.
+  S.draft = null;
+  S.draftKey = "";
+  S.texts.new = "";
+  renderPins();
+  renderBubble();
+  try {
+    await post({ op: "new", send: true, text, anchor: draftAnchor(d) });
+    told([sentItem(draftAnchor(d), text)]);
+  } catch (e) {
+    S.draft = d;
+    S.draftKey = placeKey(d);
+    S.texts.new = text;
+    renderPins();
+    renderBubble();
+    alertLine(e.message);
+  }
+  loadComments();
+}
+
+/** Embedded: the comment box beside the place: what it is about, the words, close and send. */
+function embedForm(d) {
+  const name = [d.element ? `${T.element} ${d.element.id}` : T.area, d.version ? `v ${d.version}` : ""].filter(Boolean).join(" · ");
+  const ta = el("textarea", { rows: 1, placeholder: T.sayHow, "aria-label": name, "data-key": "new" });
+  ta.value = S.texts.new ?? "";
+  const need = el("div", { class: "need", role: "alert", hidden: !S.draftEmpty }, T.needWords);
+  ta.addEventListener("input", () => {
+    S.texts.new = ta.value;
+    if (S.draftEmpty && ta.value.trim()) {
+      S.draftEmpty = false;
+      need.hidden = true;
+    }
+    growBox(ta);
+  });
+  ta.addEventListener("keydown", (e) => {
+    // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      e.stopPropagation();
+      return void sendDraft();
+    }
+    if (e.key === "Escape" && !e.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeBubble();
+    }
+  });
+  return [
+    el("form", { class: "pin-form", onsubmit: (e) => e.preventDefault() },
+      el("label", { title: `${d.segment} · ${T.frame} ${d.frame}` }, name),
+      ta,
+      iconButton("x", T.closeComment, X_ICON, () => closeBubble()),
+      iconButton("up", T.sendComment, UP_ICON, () => sendDraft())),
+    need,
+  ];
+}
+
+let bubbleTold = false;
 function renderBubble() {
   const had = R.bubble?.contains(document.activeElement) ? document.activeElement : null;
   const focused = had ? [had.dataset.key, had.selectionStart, had.selectionEnd] : null;
   R.bubble?.remove();
   R.bubble = null;
   const s = bubbleSubject();
+  if (EMBED && Boolean(s) !== bubbleTold) {
+    bubbleTold = Boolean(s);
+    tell("bubble", { open: bubbleTold });
+  }
   if (!s || !R.stage) return;
   let kids;
-  if (s.draft) {
+  if (EMBED && s.draft) kids = embedForm(s.draft);
+  else if (s.draft) {
     const go = (how) =>
       submitBox("new", how, async (text, send) => {
         const d = S.draft;
@@ -634,7 +889,7 @@ function renderBubble() {
       S.commenting ? el("div", { class: "small dim", style: "margin-top:6px" }, T.nextHint) : null,
     ];
   } else kids = [threadView(s.thread, true)];
-  const b = el("div", { class: "bubble", onpointerdown: (e) => e.stopPropagation(), ondblclick: (e) => e.stopPropagation() }, ...kids);
+  const b = el("div", { class: "bubble" + (EMBED && s.draft ? " pin-bubble" : ""), onpointerdown: (e) => e.stopPropagation(), ondblclick: (e) => e.stopPropagation() }, ...kids);
   b.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || S.editing) return;
     e.preventDefault();
@@ -643,6 +898,7 @@ function renderBubble() {
   });
   R.bubble = b;
   R.stage.append(b);
+  if (EMBED && s.draft) growBox(b.querySelector("textarea"));
   placeBubble();
   if (focused) {
     const again = b.querySelector(`textarea[data-key="${CSS.escape(focused[0] ?? "")}"]`);
@@ -755,7 +1011,9 @@ function renderUnder() {
     renderSegs();
   };
   sendBtn.onclick = async () => {
-    await api(`/api/comments?id=${S.id}`, { op: "new", send: true, text: note.value, anchor: { segment: seg.id, frame: S.frame, kind: "line", line: { from: seg.text, to: ta.value } } });
+    const anchor = { segment: seg.id, frame: S.frame, kind: "line", line: { from: seg.text, to: ta.value } };
+    await api(`/api/comments?id=${S.id}`, { op: "new", send: true, text: note.value, anchor });
+    told([sentItem(anchor, note.value)]);
     delete S.drafts[seg.id];
     renderUnder();
     renderSegs();
@@ -1165,6 +1423,7 @@ function toWav(x, sr) {
 
 async function useTake(seg, t) {
   const v = await api(`/api/recording/use?id=${S.id}`, { segment: seg.id, take: t.id, frame: S.frame });
+  told([sentItem({ segment: seg.id, kind: "recording", recording: { file: t.file } }, "")]);
   S.p.recordings = v.recordings;
   S.rec.msg = "";
   say(T.recSentMsg);
@@ -1209,7 +1468,9 @@ function versionsRow(seg) {
   });
   const want = el("input", { placeholder: T.newVerHint, style: "flex:1;min-width:200px" });
   const send = async () => {
-    await api(`/api/comments?id=${S.id}`, { op: "new", send: true, text: want.value, anchor: { segment: seg.id, frame: S.frame, kind: "version", version: viewing() } });
+    const anchor = { segment: seg.id, frame: S.frame, kind: "version", version: viewing() };
+    await api(`/api/comments?id=${S.id}`, { op: "new", send: true, text: want.value, anchor });
+    told([sentItem(anchor, want.value)]);
     want.value = "";
     say(T.newVerSent);
     loadComments();
@@ -1227,6 +1488,7 @@ function versionsRow(seg) {
       S.p.versions = r.versions;
       S.view = null;
       say(r.sent ? T.chosenLine(v.id) : T.chosenMsg(v.id));
+      if (r.sent) told([sentItem({ segment: seg.id, kind: "line", line: { from: seg.text, to: v.line ?? "" } }, "")]);
       if (r.sent) loadComments();
       renderStage();
       renderUnder();
@@ -1417,6 +1679,7 @@ function renderReview() {
     R.pill.className = "agent-pill" + (S.listening ? " on" : queued ? " queued" : "");
     R.pill.replaceChildren(el("span", { class: "dot", "aria-hidden": "true" }), ...(S.listening ? [T.pillOn] : queued ? [el("b", {}, T.pillQueued(queued)), ` · ${T.pillOff}`] : [T.pillOff]));
   }
+  tell("counts", { pending, open: open.length });
   R.sendAll.disabled = pending === 0;
   R.sendAll.replaceChildren(T.sendAll, " ", el("span", { class: "n" }, pending), ...(pending ? [el("kbd", {}, KEY.all)] : []));
 }
@@ -1424,6 +1687,20 @@ function renderReview() {
 const post = (body) => api(`/api/comments?id=${S.id}`, body);
 
 async function sendAll() {
+  if (EMBED) {
+    // Embedded: what goes, read fresh (a comment just kept is in it), is what the host hears.
+    try {
+      const { threads } = await api(`/api/comments?id=${S.id}`);
+      const pending = threads.filter((t) => !t.resolved && stateOf(t) === "pending");
+      if (pending.length) {
+        await post({ op: "send-all" });
+        told(pending.map((t) => sentItem(t.anchor, lastOf(t).text)));
+      }
+    } catch (e) {
+      alertLine(e.message);
+    }
+    return void loadComments();
+  }
   if (S.threads.some((t) => !t.resolved && stateOf(t) === "pending")) await post({ op: "send-all" }).catch((e) => alertLine(e.message));
   loadComments();
 }
@@ -1451,7 +1728,7 @@ async function submitBox(key, how, make) {
   S.texts[key] = "";
   try {
     await make(text, how === "send");
-    if (how === "all") await post({ op: "send-all" });
+    if (how === "all") await (EMBED ? sendAll() : post({ op: "send-all" }));
   } catch (e) {
     S.texts[key] = text;
     alertLine(e.message);
@@ -1517,7 +1794,7 @@ function threadView(t, inBubble = false) {
     });
     foot = [el("div", { style: "margin-top:6px" }, ta), el("div", { class: "row", style: "margin-top:4px" }, el("span", { class: "grow" }), el("button", { onclick: () => stopEdit(t) }, T.cancel, el("kbd", {}, "esc")), el("button", { class: "primary", onclick: () => saveEdit(t) }, T.save, el("kbd", {}, KEY.send)))];
   } else if (st === "pending") {
-    foot = [el("div", { class: "row acts" }, el("button", { class: "link", onclick: () => startEdit(t) }, T.edit), el("button", { class: "link", onclick: () => done(post({ op: "drop", id: t.id })) }, T.del), el("span", { class: "grow" }), el("button", { onclick: () => done(post({ op: "send", id: t.id })) }, T.sendOne))];
+    foot = [el("div", { class: "row acts" }, el("button", { class: "link", onclick: () => startEdit(t) }, T.edit), el("button", { class: "link", onclick: () => done(post({ op: "drop", id: t.id })) }, T.del), el("span", { class: "grow" }), el("button", { onclick: () => done(post({ op: "send", id: t.id }).then(() => told([sentItem(t.anchor, lastOf(t).text)]))) }, T.sendOne))];
   } else if (!inBubble && bubbleOn(t.id)) {
     foot = []; // written to in the bubble beside its place
   } else if (st === "taken") {
@@ -1554,7 +1831,12 @@ function renderSide() {
   // What is being typed keeps its place when the panel is drawn again.
   const focused = R.side.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   const caret = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
-  const goWhole = (how) => submitBox("whole", how, (text, send) => post({ op: "new", send, text, anchor: { segment: S.cur, frame: S.frame, kind: "segment", version: viewing() } }));
+  const goWhole = (how) =>
+    submitBox("whole", how, async (text, send) => {
+      const anchor = { segment: S.cur, frame: S.frame, kind: "segment", version: viewing() };
+      await post({ op: "new", send, text, anchor });
+      if (send) told([sentItem(anchor, text)]);
+    });
   const open = S.threads.filter((t) => !t.resolved);
   const pending = open.filter((t) => stateOf(t) === "pending").sort(byQueue);
   const queued = open.filter((t) => stateOf(t) === "queued").sort(byQueue);
@@ -1585,7 +1867,7 @@ function renderSide() {
     pending.length ? [sec(T.stPending, pending.length, T.pendingHint(KEY.all)), pending.map(threadView)] : null,
     queued.length ? [sec(T.stQueued, queued.length, T.queuedHint), queue] : null,
     sent.length ? [sec(T.secSent, sent.length), sent.map(threadView)] : null,
-    !open.length ? el("p", { class: "dim small" }, T.noComments) : null,
+    !open.length ? el("p", { class: "dim small" }, EMBED ? T.noCommentsEmbed : T.noComments) : null,
     done.map(threadView),
   ].flat(2).filter(Boolean));
   if (focused) {
@@ -1611,6 +1893,24 @@ function onKey(e) {
     return;
   }
   const i = S.p.segments.findIndex((s) => s.id === S.cur);
+  if (EMBED && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    // Embedded: Esc closes the comment box, then what the page has open (playing, a trim, a chosen element);
+    // with nothing open it is the host's. No mode to comment: C does nothing.
+    if (e.key === "Escape") {
+      if (S.draft || bubbleSubject()) closeBubble();
+      else if (S.play) stopPlay();
+      else if (S.trim) {
+        S.trim = null;
+        renderRec();
+      } else if (S.sel) {
+        S.sel = null;
+        renderStage();
+        renderUnder();
+      } else tell("escapeUnhandled");
+      return void e.preventDefault();
+    }
+    if (e.key === "c" || e.key === "C") return;
+  }
   if (e.key === "p" || e.key === "P") S.play ? stopPlay() : startPlay(playMode(), 0);
   else if (S.play && e.key === " ") togglePlay();
   else if (S.play && e.key === "Escape") stopPlay();

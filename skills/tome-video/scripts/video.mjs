@@ -1251,7 +1251,18 @@ function ownBuild() {
   return files.map((f) => Math.floor(mtime(f)).toString(36)).join("-");
 }
 
-const shell = new PageServer({ name: "tome-video", kind: "video", script: path.join(here, "video.mjs"), home: homeDir, build: ownBuild, stopMs: 5000 });
+export const shell = new PageServer({
+  name: "tome-video",
+  kind: "video",
+  script: path.join(here, "video.mjs"),
+  home: homeDir,
+  build: ownBuild,
+  stopMs: 5000,
+  // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a project's page by its folder (or its
+  // tome-video.<name>.json).
+  embed: true,
+  works: (ctx) => (ctx.projects ??= new Projects()).list().map((p) => ({ id: p.id, root: p.root, url: `/v/${p.id}`, title: p.title })),
+});
 
 export function serve(firstPort = DEFAULT_PORT) {
   const ctx = {};
