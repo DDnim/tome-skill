@@ -28,17 +28,82 @@ import { inOrder, layoutOf, railCount, shownBy } from "./saved.js";
 import { draftLine, firstLines, lacksNote, loginWords, oldUpdateText, statusClass, statusText, updateLine, viewRefused, whoOf, whoText } from "./updates.js";
 import { fill, tables } from "./words.js";
 
-const language = navigator.language || "en";
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`). Then the page is
+// the project alone: no top bar of its own (only its views, filters, Review,
+// Changes and Comments), the host's colours and language; it tells the host
+// what happens (`post`) and the host drives it (`window.tomeEmbed`). Without
+// either, nothing below changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `board`, `counts`, `serverLost`, `serverBack`. */
+function tell(type, more = {}) {
+  if (!EMBED || typeof host?.post !== "function") return;
+  try {
+    host.post({ type, ...more });
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--panel`…) and its scheme. */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") {
+    style.setProperty("color-scheme", theme.scheme);
+    // The page's own colours the host does not send (warnings, merged…) follow its scheme, not the browser's.
+    document.documentElement.dataset.scheme = theme.scheme;
+  }
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+}
+const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
   return fill(tables[lang]?.[text] ?? text, values);
 }
 
+// Embedded: the host hears `ready` once, when the project is drawn (or after a few seconds: GitHub may be slow).
+let toldReady = false;
+function sayReady() {
+  if (!EMBED || toldReady) return;
+  toldReady = true;
+  // After the next paint; a page drawn off screen paints no frame, so a timer too.
+  let said = false;
+  const go = () => {
+    if (said) return;
+    said = true;
+    tell("ready", { hint: t("Choose an issue or pull request and press C to comment; click a check, a file or a review to comment on it.") });
+  };
+  requestAnimationFrame(() => requestAnimationFrame(go));
+  setTimeout(go, 120);
+}
+if (EMBED) setTimeout(sayReady, 4000);
+
 // ---- the server ----
 
 const WRITE = { "content-type": "application/json", "x-tome-project": "1" };
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tell("serverLost");
+    }
+    throw e;
+  }
+  if (lost) {
+    lost = false;
+    tell("serverBack");
+  }
   let body = null;
   try {
     body = await res.json();
@@ -58,7 +123,8 @@ async function call(url, init) {
 const q = (params) => new URLSearchParams(Object.entries(params).filter(([, v]) => v !== null && v !== undefined)).toString();
 const api = {
   projects: () => call("/api/projects"),
-  project: (id, rev) => call("/api/project?" + q({ id, rev })),
+  // Embedded, the polling is aborted while the page is out of sight (`signal`).
+  project: (id, rev, signal) => call("/api/project?" + q({ id, rev }), signal ? { signal } : undefined),
   item: (id, key, fresh) => call("/api/item?" + q({ id, key, fresh: fresh ? 1 : null })),
   people: (id, params) => call("/api/people?" + q({ id, ...params })),
   board: (id, params) => call("/api/board?" + q({ id, ...params })),
@@ -67,7 +133,7 @@ const api = {
   view: (id, view) => call("/api/view?" + q({ id, view })),
   sync: (id) => call("/api/sync?" + q({ id }), { method: "POST", headers: WRITE, body: "{}" }),
   undo: (id, change) => call("/api/undo?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ change }) }),
-  comments: (id) => call("/api/comments?" + q({ id })),
+  comments: (id, signal) => call("/api/comments?" + q({ id }), signal ? { signal } : undefined),
   comment: (id, body) => call("/api/comments?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
   // The proposals the person checked, with the rev of what they saw: sent by the server's process, one by one.
   apply: (id, picks) => call("/api/proposals/send?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ picks }) }),
@@ -89,7 +155,10 @@ const api = {
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const root = document.getElementById("root");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-const gone = (text) => (root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All projects"))}</a></div>`);
+const gone = (text) => {
+  root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All projects"))}</a></div>`;
+  sayReady();
+};
 const pad = (n) => String(n).padStart(2, "0");
 const clock = (iso) => {
   const d = new Date(iso);
@@ -229,6 +298,7 @@ async function showList() {
           .join("")
       : `<p class="dim">${esc(t("No project is open. An agent opens one with the tome-project skill."))}</p>`
   }</div>`;
+  sayReady();
 }
 
 // ---- one project ----
@@ -361,9 +431,27 @@ async function showProject(id) {
   const NARROW = matchMedia("(max-width: 899px)");
   const MID = matchMedia("(max-width: 1100px)");
   const app = $(".app");
+  // Embedded and wider than 1100px: the side panel put away until the host asks for it or a comment starts.
+  let sideOff = EMBED;
+  // Embedded: the host asked for the panel (its Comments): a comment's box that closes leaves it.
+  let hostPanel = false;
+  const panelShown = () => (MID.matches ? state.sideOpen : !sideOff);
+  let bubbleTold = false;
+  /** Embedded: whether a comment is being written on a place, in the Comments shown. */
+  const bubbleOpen = () => Boolean(state.draft) && state.side === "comments" && panelShown();
+  function tellBubble() {
+    if (!EMBED || bubbleOpen() === bubbleTold) return;
+    bubbleTold = !bubbleTold;
+    tell("bubble", { open: bubbleTold });
+  }
   function layout() {
     app.classList.toggle("side-open", state.sideOpen);
     app.classList.toggle("rail-open", state.railOpen);
+    if (EMBED) {
+      if (state.sideOpen) sideOff = false;
+      app.classList.toggle("side-off", sideOff);
+      tellBubble();
+    }
   }
   /** The views whose rows open an item whole in the middle (Now shows it beside its rows). */
   const opensWhole = () => ["board", "list", "tree", "people"].includes(state.view);
@@ -448,7 +536,7 @@ async function showProject(id) {
   }
   const checkedProps = () => waitingProps().filter(isChecked);
   const busy = () => proposals().some((x) => ["queued", "sending"].includes(x.state));
-  const changesShown = () => state.side === "changes" && (!MID.matches || state.sideOpen);
+  const changesShown = () => state.side === "changes" && (MID.matches ? state.sideOpen : !sideOff);
   const PROPOSED_WORD = {
     comment: () => t("reply proposed"),
     edit: () => t("edit proposed"),
@@ -517,7 +605,7 @@ async function showProject(id) {
     const pending = inState("pending").length + (p.marks ?? []).filter((m) => MARK_OPEN.includes(m.state)).length;
     const pill = state.listening ? `<span class="agentpill on" title="${esc(t("Agent Online"))}"><i></i><span class="w">${esc(t("Agent Online"))}</span></span>` : `<span class="agentpill${queued ? " queued" : ""}" title="${esc(t("Agent Offline"))}"><i></i>${queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b><span class="w"> · </span>` : ""}<span class="w">${esc(t("Agent Offline"))}</span></span>`;
     const findings = p.review?.length ?? 0;
-    const shown = (x) => state.side === x && (!MID.matches || state.sideOpen);
+    const shown = (x) => state.side === x && (MID.matches ? state.sideOpen : !sideOff);
     // Changes counts what waits for the person: the agent's proposals, not yet on GitHub.
     const waiting = p.proposals?.waiting ?? 0;
     top.innerHTML =
@@ -527,6 +615,16 @@ async function showProject(id) {
       `<button class="btn${shown("review") ? " on" : ""}" data-side="review"><i class="ic warn" aria-hidden="true"></i><span class="w">${esc(t("Review"))}</span> <span class="n${findings ? " bad" : ""}">${findings}</span></button>` +
       `<button class="btn${shown("changes") ? " on" : ""}" data-side="changes"><i class="ic undo" aria-hidden="true"></i><span class="w">${esc(t("Changes"))}</span>${waiting ? ` <span class="n pend">${waiting}</span>` : ""}</button>` +
       `<button class="btn${shown("comments") ? " on" : ""}" data-side="comments"><i class="ic chat" aria-hidden="true"></i><span class="w">${esc(t("Interact"))}</span>${pending ? ` <span class="n pend">${pending}</span>` : ""} <kbd>C</kbd></button>`;
+    tellCounts();
+  }
+  /** Embedded: what Send all would send (pending comments and marks), and the open comments, when they change. */
+  let countsTold = "";
+  function tellCounts() {
+    if (!EMBED) return;
+    const now = { pending: inState("pending").length + sendableMarks(p.marks).length, open: openThreads().length };
+    if (JSON.stringify(now) === countsTold) return;
+    countsTold = JSON.stringify(now);
+    tell("counts", now);
   }
   top.addEventListener("click", (e) => {
     if (e.target.closest(".sync")) return void syncNow();
@@ -538,7 +636,10 @@ async function showProject(id) {
     const b = e.target.closest("[data-side]");
     if (b) {
       if (b.dataset.side === "changes" && !changesShown()) openChanges();
-      state.sideOpen = MID.matches && state.side === b.dataset.side ? !state.sideOpen : true;
+      // Embedded, the panel showing that side goes again (it is closed at first, and on a wide page too).
+      const again = EMBED && state.side === b.dataset.side && panelShown();
+      state.sideOpen = EMBED ? !again : MID.matches && state.side === b.dataset.side ? !state.sideOpen : true;
+      if (again) sideOff = true;
       state.railOpen = false;
       state.side = b.dataset.side;
       // Changes with proposals waiting: the keys go through them.
@@ -1315,6 +1416,36 @@ async function showProject(id) {
         el.scrollLeft = left;
       }
     }
+    if (EMBED) {
+      // One item shown whole: Esc closes it before the host's own.
+      const alone = whole();
+      if (alone !== boardTold) {
+        boardTold = alone;
+        tell("board", { open: alone });
+      }
+      // Ready once GitHub was read (or could not be) and the view has what the server works out for it.
+      const asked = { board: state.board, tree: state.tree, people: state.people }[state.view];
+      if ((p.syncedAt || p.error) && (!asked || asked.data || asked.error)) sayReady();
+    }
+  }
+  let boardTold = false;
+  /** Embedded: the side panel goes (over the page, and beside it on a wide page). */
+  function hidePanel() {
+    state.sideOpen = false;
+    sideOff = true;
+  }
+  /** Embedded: the item shown whole goes (the host's Esc, or its own). */
+  function closeFocus() {
+    if (!state.open) return;
+    state.open = null;
+    renderMain();
+  }
+  /** Embedded: the comment being written on a place goes (its words stay with that place), and the side panel shown over the page. */
+  function closeBubble() {
+    if (state.draft) pointAt(null);
+    if (!hostPanel) hidePanel();
+    layout();
+    if (state.side === "comments") renderComments();
   }
 
   main.addEventListener("click", (e) => {
@@ -1360,6 +1491,8 @@ async function showProject(id) {
       return void renderMain();
     }
     if (e.target.closest(".comment-these")) return void startComment();
+    const commentItem = e.target.closest("[data-comment]");
+    if (commentItem) return void startComment(commentItem.dataset.comment);
     if (e.target.closest(".selbar .clear")) {
       state.checked.clear();
       return void renderMain();
@@ -1572,7 +1705,7 @@ async function showProject(id) {
     // Merge… on an open pull request that can merge: a proposal of the person's, sent by its own button in Changes (this computer only).
     const canMerge = x.kind === "pr" && x.state === "open" && !x.draft && x.mergeable !== "CONFLICTING" && !readOnly(i);
     const mergeBtn = !canMerge ? "" : LOCAL ? `<button class="sbtn own-merge" data-own-merge="${esc(key)}">${esc(t("Merge…"))}</button>` : `<button class="sbtn own-merge" disabled title="${esc(t("Only on this computer: what cannot be taken back is not sent from a shared page."))}">${esc(t("Merge… only on this computer"))}</button>`;
-    html += `<div class="kind"><span class="state ${esc(st)}">${iconOf(x)}${esc((STATE_WORD[st] ?? (() => st))())}</span><code>${esc(x.kind === "draft" ? t("Draft item") : `${x.repo.split("/")[1]} #${x.number}`)}</code><span class="sp"></span>${mergeBtn}${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">GitHub <i class="ic out" aria-hidden="true"></i></a>` : ""}</div>`;
+    html += `<div class="kind"><span class="state ${esc(st)}">${iconOf(x)}${esc((STATE_WORD[st] ?? (() => st))())}</span><code>${esc(x.kind === "draft" ? t("Draft item") : `${x.repo.split("/")[1]} #${x.number}`)}</code><span class="sp"></span>${mergeBtn}${EMBED ? `<button class="sbtn comment-item" data-comment="${esc(key)}">${esc(t("Comment"))}</button>` : ""}${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">GitHub <i class="ic out" aria-hidden="true"></i></a>` : ""}</div>`;
     html += `<h1>${esc(x.title)}</h1>`;
     html += `<div class="by">${x.kind === "pr" ? esc(t("{who} · {head} → {base} · updated {ago} ago", { who: x.author, head: x.head ?? "", base: x.base ?? "", ago: ago(x.updatedAt) })) : esc(t("{who} · opened {ago} ago · updated {ago2} ago", { who: x.author, ago: ago(x.createdAt), ago2: ago(x.updatedAt) }))}</div>`;
     const facts = [];
@@ -2068,6 +2201,7 @@ async function showProject(id) {
         again.setSelectionRange(caret[0], caret[1]);
       }
     }
+    tellBubble();
   }
 
   const sameKeys = (a, b) => a.length === b.size && a.every((k) => b.has(k));
@@ -2086,13 +2220,13 @@ async function showProject(id) {
     state.moved = null;
     state.touched = false;
   }
-  /** Starts a comment on what is chosen: a part of an item, the checked items, a group, a finding, or the chosen item. */
-  function startComment() {
+  /** Starts a comment on what is chosen: a part of an item, the checked items, a group, a finding, or the chosen item (embedded: `only`, that item). */
+  function startComment(only = null) {
     // A comment that was started and not sent, and the person went on to an item it is not about: the checks or the
     // group it was started from are let go (unless they changed them since), so this one is about what is chosen now.
     const old = state.draft;
     let letGo = false;
-    if (old && state.moved && !state.touched && !(old.items ?? []).includes(state.moved) && !state.part) {
+    if (!only && old && state.moved && !state.touched && !(old.items ?? []).includes(state.moved) && !state.part) {
       if (!old.group && !old.part && state.checked.size && sameKeys(old.items ?? [], state.checked)) {
         state.checked.clear();
         letGo = true;
@@ -2106,7 +2240,8 @@ async function showProject(id) {
     const f = state.finding !== null && state.side === "review" ? p.review?.[state.finding] : null;
     // A proposal the keys are on in Changes: the comment is about it (the agent answers with replaces or withdraw).
     const prop = state.side === "changes" && state.propFocus ? waitingProps().find((x) => x.id === state.propCur) : null;
-    if (prop) d = { items: prop.target?.key && items.has(prop.target.key) ? [prop.target.key] : [], proposal: { id: prop.id, do: prop.do, what: prop.what, title: prop.target?.title ?? null } };
+    if (only && items.has(only)) d = { items: [only] };
+    else if (prop) d = { items: prop.target?.key && items.has(prop.target.key) ? [prop.target.key] : [], proposal: { id: prop.id, do: prop.do, what: prop.what, title: prop.target?.title ?? null } };
     else if (state.part && items.has(state.part.key)) d = { items: [state.part.key], part: { kind: state.part.kind, name: state.part.name } };
     else if (state.checked.size) d = { items: [...state.checked] };
     else if (f && (f.items.length || f.rule === "status-update-old")) d = findingGroup(f);
@@ -2128,8 +2263,28 @@ async function showProject(id) {
   }
 
   async function act(body) {
-    await api.comment(id, body);
+    const r = await api.comment(id, body);
     await loadComments(true);
+    return r;
+  }
+  // Embedded: what was sent to the agent's queue, as the host shows it: which part of the project (the repo, or
+  // the view a group is of) and where (the item in words, its part, the group, the proposal).
+  const VIEW_NAME = { now: () => t("Now"), list: () => t("List"), board: () => t("Board"), tree: () => t("Tree"), people: () => t("People"), review: () => t("Review") };
+  const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+  function sentItem(x) {
+    const a = x.anchor;
+    const pins = a?.items ?? [];
+    const named = (y) => `${y.key.startsWith("draft:") ? t("Draft") : y.key} ${y.title ?? items.get(y.key)?.title ?? ""}`.trim();
+    const repos = [...new Set(pins.map((y) => (y.key.startsWith("draft:") ? "" : y.key.split("#")[0])))];
+    const board = !a ? p.title : a.group ? VIEW_NAME[a.group.view]?.() ?? p.title : repos.length === 1 && repos[0] ? repos[0] : VIEW_NAME[state.view]?.() ?? p.title;
+    const where = !a ? t("Whole project") : a.proposal ? `${t("Proposal {id}", { id: a.proposal.id })} · ${a.proposal.what ?? ""}` : a.part && pins[0] ? `${named(pins[0])} › ${partWord(a.part.kind)} · ${a.part.name}` : a.group ? a.label ?? t("A group") : pins.length === 1 ? named(pins[0]) : pins.map((y) => y.key).join(", ");
+    return { board: cut(String(board ?? ""), 120), where: cut(where, 120), text: cut(lastOf(x)?.text ?? "", 2000) };
+  }
+  /** Embedded: tells the host the comments that went to the agent's queue. */
+  function tellSent(threads) {
+    if (!EMBED) return;
+    const sent = threads.filter((x) => x?.sent).slice(0, 20);
+    if (sent.length) tell("commentsSent", { items: sent.map(sentItem) });
   }
   async function submit(key, how) {
     const text = (state.texts[key] ?? "").trim();
@@ -2141,11 +2296,20 @@ async function showProject(id) {
       if (key === "new") {
         state.draft = null;
         const anchor = draft ? { items: draft.items, ...(draft.part ? { part: draft.part } : {}), ...(draft.group ? { group: draft.group, label: draft.label } : {}), ...(draft.proposal ? { proposal: draft.proposal } : {}) } : null;
-        await act({ op: "new", anchor, text, send });
+        const r = await act({ op: "new", anchor, text, send });
+        if (send) tellSent([r?.thread]);
+        if (EMBED && !hostPanel) {
+          hidePanel();
+          layout();
+          renderTop();
+        }
         state.checked.clear();
         state.group = null;
         renderMain();
-      } else await act({ op: "say", id: key.slice("reply:".length), text, send });
+      } else {
+        const r = await act({ op: "say", id: key.slice("reply:".length), text, send });
+        if (send) tellSent([r?.thread]);
+      }
       if (how === "all") await sendAll();
     } catch (e) {
       state.texts[key] = text;
@@ -2158,7 +2322,7 @@ async function showProject(id) {
   async function sendAll() {
     const picks = sendableMarks(p.marks);
     if (picks.length) await sendMarks(picks);
-    if (inState("pending").length) await act({ op: "send-all" });
+    if (inState("pending").length) tellSent((await act({ op: "send-all" }))?.threads ?? []);
   }
   /** Sends marks as the person saw them (their revs); why one was not started, in the page's words. */
   async function sendMarks(picks) {
@@ -2221,7 +2385,13 @@ async function showProject(id) {
   side.addEventListener("click", async (e) => {
     if (e.target.closest(".close")) {
       state.sideOpen = false;
-      return void layout();
+      // Embedded, the side panel can be put away on a wide page too.
+      if (EMBED) {
+        hidePanel();
+        hostPanel = false;
+      }
+      layout();
+      return void (EMBED && renderTop());
     }
     const finding = e.target.closest("[data-finding]");
     if (finding) {
@@ -2286,7 +2456,9 @@ async function showProject(id) {
       sendEntry.disabled = true;
       const picks = sendableMarks(en.marks);
       if (picks.length) await sendMarks(picks);
-      for (const x of en.threads) await api.comment(id, { op: "send", id: x.id }).catch(() => {});
+      const went = [];
+      for (const x of en.threads) went.push((await api.comment(id, { op: "send", id: x.id }).catch(() => null))?.thread);
+      tellSent(went);
       return void loadComments(true);
     }
     if (e.target.closest(".apply")) return void applyChecked();
@@ -2336,7 +2508,7 @@ async function showProject(id) {
       return void renderComments();
     }
     if (e.target.closest(".resolve")) return void act({ op: "resolve", id: thread });
-    if (e.target.closest(".send")) return void act({ op: "send", id: thread });
+    if (e.target.closest(".send")) return void act({ op: "send", id: thread }).then((r) => tellSent([r?.thread]));
     if (e.target.closest(".unsend")) return void act({ op: "unsend", id: thread });
     if (e.target.closest(".unsend-all")) {
       const batch = e.target.closest(".batch").dataset.batch;
@@ -2615,7 +2787,13 @@ async function showProject(id) {
       state.open = state.sel;
       renderMain();
     } else if (k === "escape") {
+      // Embedded: the comment being written first, then the item shown alone, else the host's (escapeUnhandled).
+      if (EMBED && bubbleOpen()) {
+        e.preventDefault();
+        return void closeBubble();
+      }
       if (state.railOpen || (state.sideOpen && MID.matches)) {
+        if (EMBED && state.sideOpen) hostPanel = false;
         state.railOpen = false;
         state.sideOpen = false;
         return void layout();
@@ -2627,7 +2805,13 @@ async function showProject(id) {
         state.lit = new Set();
         state.finding = null;
         if (state.side === "review") renderReview();
-      } else return;
+      } else {
+        if (EMBED) {
+          e.preventDefault();
+          tell("escapeUnhandled");
+        }
+        return;
+      }
       renderMain();
     } else return;
     e.preventDefault();
@@ -2635,9 +2819,9 @@ async function showProject(id) {
 
   // -- keeping up --
 
-  async function loadComments(force = false) {
+  async function loadComments(force = false, signal = undefined) {
     try {
-      const r = await api.comments(id);
+      const r = await api.comments(id, signal);
       const sig = JSON.stringify(r);
       if (sig === state.seen && !force) return;
       state.seen = sig;
@@ -2651,9 +2835,9 @@ async function showProject(id) {
       // The server is away for a moment: what was last read stays.
     }
   }
-  async function refresh() {
+  async function refresh(signal = undefined) {
     try {
-      const next = await api.project(id, p.rev);
+      const next = await api.project(id, p.rev, signal);
       if (next.same) return;
       const before = items.get(state.detail?.key ?? "")?.updatedAt;
       const marksBefore = JSON.stringify(p.marks ?? []);
@@ -2682,12 +2866,56 @@ async function showProject(id) {
   renderMain();
   if (changesShown()) openChanges();
   renderSide();
+  if (EMBED) {
+    // The side panel closed until the host asks for it or a comment starts.
+    layout();
+    window.tomeEmbed = {
+      setTheme: (theme) => void applyTheme(theme),
+      closeBubble: () => void closeBubble(),
+      closeFocus: () => void closeFocus(),
+      sendAll: () => void sendAll().catch((e) => console.error(e)),
+      // Comments in the side panel; no argument: shown if it is not, else put away.
+      showPanel: (on) => {
+        const shownNow = state.side === "comments" && panelShown();
+        hostPanel = on ?? !shownNow;
+        if (hostPanel) {
+          state.side = "comments";
+          state.propFocus = false;
+          state.sideOpen = true;
+          state.railOpen = false;
+        } else hidePanel();
+        layout();
+        renderTop();
+        renderSide();
+      },
+    };
+  }
   await loadComments(true);
   if (state.sel) loadDetail(state.sel);
+  // Embedded and out of sight (the host shows something else): no request stays open and none starts; read again when shown.
+  let reading = null;
+  if (EMBED) {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) reading?.abort();
+      else refresh().then(() => loadComments());
+    });
+  }
+  const inSight = () =>
+    new Promise((go) => {
+      const on = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", on);
+        go();
+      };
+      document.addEventListener("visibilitychange", on);
+    });
   for (;;) {
     await sleep(document.hidden ? 6000 : busy() ? 700 : 2000);
-    await refresh();
-    await loadComments();
+    if (EMBED && document.hidden) await inSight();
+    // An aborted read is not an error: the loop goes on.
+    reading = EMBED ? new AbortController() : null;
+    await refresh(reading?.signal);
+    await loadComments(false, reading?.signal);
     tickRetry();
   }
 }
