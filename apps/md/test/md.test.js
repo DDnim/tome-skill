@@ -2,6 +2,7 @@
 // and the server's rules (only opened files, only its own page, comments).
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,7 +11,7 @@ import { fileURLToPath } from "node:url";
 // Its notes go to a folder of the test's own.
 process.env.TOME_MD_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-md-home-")));
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-md/scripts");
-const { Comments, Docs, handle, isDoc, threadState } = await import(path.join(scripts, "md.mjs"));
+const { Comments, Docs, handle, isDoc, shell, threadState } = await import(path.join(scripts, "md.mjs"));
 const { changedBlocks, locate, placeEdit, split } = await import(path.join(scripts, "page/doc.js"));
 
 function folder() {
@@ -31,6 +32,18 @@ function req(method, target, body, headers = {}) {
   return { method, path: decodeURIComponent(url.pathname), query: url.searchParams, headers: h, body: Buffer.from(body === undefined ? "" : JSON.stringify(body)) };
 }
 const json = (r) => JSON.parse(r.body.toString("utf8"));
+/** A request to a running page, as this machine asks it. */
+function ask(port, p) {
+  return new Promise((resolve, reject) => {
+    const r = http.request({ host: "127.0.0.1", port, path: p, headers: { host: `127.0.0.1:${port}` } }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
+    });
+    r.on("error", reject);
+    r.end();
+  });
+}
 
 test("blocks: the lines they came from, what is shown, what changed", () => {
   const text = "---\ntitle: x\n---\n# Head\n\npara one\nline two\n\n- a\n- b\n\n<script>alert(1)</script>\n\n![p](img/a.png) [l](https://x.example) [j](javascript:1)\n";
@@ -288,4 +301,53 @@ test("every word the page says has its 中文 and 日本語", () => {
     assert.deepEqual([...said].filter((s) => !keys.has(s)), [], `missing in ${name}`);
     assert.deepEqual([...keys].filter((s) => !said.has(s)), [], `unused in ${name}`);
   }
+});
+
+test("an app embeds its page and finds a file's page by the file (/__tome/use, /__tome/works)", async () => {
+  assert.equal(shell.embed, true);
+  const dir = folder();
+  const doc = new Docs().add(path.join(dir, "notes/a.md"));
+  const work = { id: doc.id, root: path.join(dir, "notes/a.md"), url: `/d/${doc.id}`, title: "a.md" };
+  assert.deepEqual((await shell.worksOf({})).find((w) => w.id === doc.id), work);
+  assert.ok(path.isAbsolute(work.root));
+  // The page server itself, in the test's own home.
+  const run = await shell.ensure(0);
+  try {
+    const use = await ask(run.port, "/__tome/use");
+    assert.equal(use.status, 200);
+    assert.equal(JSON.parse(use.text).embed, true);
+    const works = await ask(run.port, "/__tome/works");
+    assert.equal(works.status, 200);
+    assert.deepEqual(JSON.parse(works.text).works.find((w) => w.id === doc.id), work);
+  } finally {
+    await shell.stop();
+  }
+});
+
+test("without ?embed=team (and no app's host object) the page is as it was", () => {
+  // Every rule embedding adds is under `.embed`, after its own heading; none before it.
+  const css = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, (c) => (c.includes("-- embedded in an app") ? "@@EMBED@@" : ""));
+  const [before, after] = css.split("@@EMBED@@");
+  assert.ok(after, "the embed rules have their heading");
+  assert.ok(!/\.embed\b/.test(before), "no embed rule among the page's own");
+  const selectors = [...after.matchAll(/([^{}]+)\{/g)].map((m) => m[1].trim()).filter((x) => !x.startsWith("@media"));
+  assert.ok(selectors.length > 10);
+  for (const rule of selectors) for (const one of rule.split(/,(?![^(]*\))/)) assert.match(one.trim(), /^(html)?\.embed(\s|$)/, rule);
+  // The page's script: telling, the theme and `ready` do nothing unless embedded; what the app drives is set only then.
+  const src = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  const lines = src.split("\n");
+  assert.match(src, /const EMBED = new URLSearchParams\(location\.search\)\.get\("embed"\) === "team" \|\| Boolean\(host\?\.embed\);/);
+  for (const fn of ["function tell(", "function applyTheme(", "function sayReady("]) {
+    const i = lines.findIndex((l) => l.startsWith(fn));
+    assert.ok(i !== -1 && /^\s+if \(!EMBED\b/.test(lines[i + 1]), fn);
+  }
+  for (const what of ['classList.add("embed")', "window.tomeEmbed = ", 'document.addEventListener("visibilitychange", () => {']) {
+    const at = lines.map((l, i) => (l.includes(what) ? i : -1)).filter((i) => i !== -1);
+    assert.ok(at.length > 0, what);
+    for (const i of at) assert.match(lines[i - 1], /^\s*if \(EMBED\) \{$/, `${what} (line ${i + 1})`);
+  }
+  // The comment box is only on an embedded page; the comments list opens by itself only on the page as it was.
+  assert.ok(src.includes('${EMBED ? `<div class="bubble" hidden></div>` : ""}'));
+  assert.ok(src.includes("if (innerWidth >= 900 && !EMBED) page.classList.add(\"panel-open\");"));
+  assert.ok(src.includes("waiting = EMBED ? new AbortController() : null;"));
 });

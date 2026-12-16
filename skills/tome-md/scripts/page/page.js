@@ -73,6 +73,9 @@ const zh = {
   "Save via agent": "交给 Agent 保存",
   "Save to queue": "保存到队列",
   "Saved edits wait for the agent. The file has not changed yet.": "已保存的改动在等 Agent，文件还没变。",
+  "Select text to comment on it, or double-click a part to rewrite it.": "选中文字就能评论，双击一段可以直接改。",
+  "Close": "关闭",
+  "Ask, or say what to change…": "提问，或者说要怎么改…",
 };
 const ja = {
   "Markdown files": "Markdown ファイル",
@@ -139,9 +142,41 @@ const ja = {
   "Save via agent": "Agent 経由で保存",
   "Save to queue": "送信待ちに保存",
   "Saved edits wait for the agent. The file has not changed yet.": "保存した変更は Agent を待っています。ファイルはまだ変わっていません。",
+  "Select text to comment on it, or double-click a part to rewrite it.": "文章を選択するとコメント、ダブルクリックでその部分を書き換えられます。",
+  "Close": "閉じる",
+  "Ask, or say what to change…": "質問か、どう変えるかを書く…",
 };
 export const tables = { zh, ja };
-const language = navigator.language || "en";
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`, docs/EMBED.md).
+// Then the page is only the file: no bar, the comments list only when the
+// host asks, a small box to comment on selected text, the host's colours and
+// language; it tells the host what happens (`post`) and the host drives it
+// (`window.tomeEmbed`). Without either, nothing below changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `counts`, `serverLost`, `serverBack`. */
+function tell(type, more = {}) {
+  if (!EMBED || typeof host?.post !== "function") return;
+  try {
+    host.post({ type, ...more });
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--text`…) and its scheme. */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") style.setProperty("color-scheme", theme.scheme);
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+}
+const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
   let out = tables[lang]?.[text] ?? text;
@@ -152,8 +187,23 @@ function t(text, values = {}) {
 // ---- the server ----
 
 const WRITE = { "content-type": "application/json", "x-tome-md": "1" };
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tell("serverLost");
+    }
+    throw e;
+  }
+  if (lost) {
+    lost = false;
+    tell("serverBack");
+  }
   let body = null;
   try {
     body = await res.json();
@@ -188,6 +238,28 @@ const el = (html) => {
   return d.content.firstElementChild;
 };
 
+// Embedded: the host hears `ready` once the file is drawn (or after a few seconds), with what to do here.
+let toldReady = false;
+function sayReady() {
+  if (!EMBED || toldReady) return;
+  toldReady = true;
+  // After the next paint; a page drawn off screen paints no frame, so a timer too.
+  let said = false;
+  const go = () => {
+    if (said) return;
+    said = true;
+    tell("ready", { hint: t("Select text to comment on it, or double-click a part to rewrite it.") });
+  };
+  requestAnimationFrame(() => requestAnimationFrame(go));
+  setTimeout(go, 120);
+}
+if (EMBED) setTimeout(sayReady, 4000);
+/** Embedded: words in one line, at most n characters. */
+const clip = (s, n) => {
+  const one = String(s ?? "").replace(/\s+/g, " ").trim();
+  return one.length > n ? one.slice(0, n - 1) + "…" : one;
+};
+
 // ---- what a comment waits for (the same rules as the server's, the same in every tome skill) ----
 
 /** "pending" (kept, not sent), "queued" (sent, no agent took it yet), "taken" (an agent got it), "answered" (the agent spoke last). */
@@ -211,6 +283,8 @@ function keyAction(e) {
 }
 const CLOCK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.3 2.3 4.9-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const X_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const UP_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // ---- the list ----
 
@@ -236,7 +310,12 @@ async function showList() {
         )
         .join("") +
       `</div>`;
+    sayReady();
   };
+  if (EMBED) {
+    window.tomeEmbed = { setTheme: (theme) => applyTheme(theme), closeBubble: () => {} };
+    document.addEventListener("keydown", (e) => e.key === "Escape" && !e.isComposing && tell("escapeUnhandled"));
+  }
   await load();
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && load());
 }
@@ -249,6 +328,7 @@ async function showDoc(id) {
     file = await api.doc(id);
   } catch (e) {
     root.innerHTML = `<div class="center"><div>${esc(t("The file could not be opened."))} ${esc(e.message)}</div><a href="/">${esc(t("All files"))}</a></div>`;
+    sayReady();
     return;
   }
   document.title = file.name;
@@ -268,6 +348,7 @@ async function showDoc(id) {
       <main><article class="doc"></article></main>
       <aside class="panel"></aside>
       <button class="float" hidden>${esc(t("Comment"))}</button>
+      ${EMBED ? `<div class="bubble" hidden></div>` : ""}
     </div>`;
   const page = root.firstElementChild;
   const article = page.querySelector(".doc");
@@ -278,11 +359,28 @@ async function showDoc(id) {
   const pill = page.querySelector(".agent-pill");
   const sendAllButton = page.querySelector(".sendall");
   const saveButton = page.querySelector(".save-edits");
+  const bubble = page.querySelector(".bubble"); // embedded only
 
   /** What the page holds. `draft`: the anchor of the comment being written (null: the whole file); `editing`: the pending comment being rewritten. */
   // `editor`: the part being rewritten, {before, lines, heading, quote, thread (its pending edit; null: none yet), value};
   // `over`: block index → the open edit laid over it; `saving`: the list of what Save hands over is open; `skip`: the edits left out of it.
   const state = { text: file.text, rev: file.rev, blocks: [], changed: [], threads: [], listening: false, active: null, draft: null, editing: null, texts: {}, seen: "", editor: null, over: new Map(), written: new Set(), saving: false, skip: new Set(), edits: "" };
+
+  // -- embedded: what the host hears of a comment sent --
+
+  /** The file and its part (`a.md · Heading`). */
+  const boardOf = (anchor) => clip(anchor?.heading ? `${file.name} · ${anchor.heading}` : file.name, 120);
+  /** The place in words: the quoted text, or the whole file. */
+  const whereOf = (anchor, n = 120) => {
+    if (!anchor) return t("Whole file");
+    const quote = clip(anchor.quote, n - 2);
+    return lang === "en" ? `“${quote}”` : `「${quote}」`;
+  };
+  /** A thread as the host shows it; an edit: its lines and what they become. */
+  const itemOf = (x, text = x.edit ? x.edit.after.trim() || t("Deleted") : lastOf(x).text) => ({ board: boardOf(x.anchor), where: x.edit ? clip(linesText(x), 120) : whereOf(x.anchor), text: String(text).slice(0, 2000) });
+  /** Tells the host what went to the agent's queue. */
+  const told = (items) => EMBED && items.length && tell("commentsSent", { items: items.slice(0, 20) });
+  let counted = "";
 
   // -- the document --
 
@@ -406,10 +504,13 @@ async function showDoc(id) {
     const ids = edits.filter((x) => !state.skip.has(x.id)).map((x) => x.id);
     if (ids.length === 0) return;
     const note = (state.texts.save ?? "").trim();
+    // Embedded: what goes, as the host shows it.
+    const items = EMBED ? [...edits.filter((x) => ids.includes(x.id)).map((x) => itemOf(x)), ...(note ? [{ board: boardOf(null), where: t("Whole file"), text: note.slice(0, 2000) }] : [])] : [];
     state.saving = false;
     state.texts.save = "";
     try {
       await act({ op: "send-all", ids, note });
+      told(items);
     } catch (e) {
       console.error(e);
       state.texts.save = note;
@@ -460,6 +561,10 @@ async function showDoc(id) {
     const edits = pendingEdits().length;
     saveButton.hidden = edits === 0;
     saveButton.innerHTML = `${esc(t("Save"))} <span class="n">${edits}</span><kbd>${esc(KEY.save)}</kbd>`;
+    if (EMBED && counted !== `${pending}/${n}`) {
+      counted = `${pending}/${n}`;
+      tell("counts", { pending, open: n });
+    }
   }
 
   // -- the panel --
@@ -585,7 +690,12 @@ async function showDoc(id) {
         const anchor = state.draft;
         state.draft = null;
         await act({ op: "new", anchor, text, send });
-      } else await act({ op: "say", id: key.slice("reply:".length), text, send });
+        if (send) told([{ board: boardOf(anchor), where: whereOf(anchor), text: text.slice(0, 2000) }]);
+      } else {
+        const x = state.threads.find((y) => y.id === key.slice("reply:".length));
+        await act({ op: "say", id: key.slice("reply:".length), text, send });
+        if (send && x) told([itemOf(x, text)]);
+      }
       if (how === "all") await sendAll();
     } catch (e) {
       state.texts[key] = text;
@@ -597,8 +707,17 @@ async function showDoc(id) {
   /** The pending comments; the parts rewritten and not saved are not among them (Save sends those). */
   const pendingComments = () => inState("pending").filter((x) => !isDraft(x));
   async function sendAll() {
-    const ids = pendingComments().map((x) => x.id);
-    if (ids.length) await act({ op: "send-all", ids });
+    const pending = pendingComments();
+    if (!pending.length) return;
+    const items = EMBED ? pending.map((x) => itemOf(x)) : [];
+    await act({ op: "send-all", ids: pending.map((x) => x.id) });
+    told(items);
+  }
+  /** Sends one pending comment alone. */
+  async function sendOne(threadId) {
+    const x = state.threads.find((y) => y.id === threadId);
+    await act({ op: "send", id: threadId });
+    if (x) told([itemOf(x)]);
   }
 
   /** Saves a pending comment's new words. */
@@ -673,7 +792,7 @@ async function showDoc(id) {
       return void renderPanel();
     }
     if (e.target.closest(".resolve")) return void act({ op: "resolve", id: thread });
-    if (e.target.closest(".send")) return void act({ op: "send", id: thread });
+    if (e.target.closest(".send")) return void sendOne(thread);
     if (e.target.closest(".unsend")) return void act({ op: "unsend", id: thread });
     if (e.target.closest(".unsend-all")) {
       const batch = e.target.closest(".batch").dataset.batch;
@@ -827,6 +946,14 @@ async function showDoc(id) {
   float.addEventListener("click", () => {
     const anchor = selectionAnchor();
     if (!anchor) return;
+    if (EMBED) {
+      // Embedded: a small box under the selection, not the list.
+      const rects = getSelection().getRangeAt(0).getClientRects();
+      const r = rects[rects.length - 1];
+      getSelection().removeAllRanges();
+      float.hidden = true;
+      return void openBubble(anchor, { left: (r?.left ?? 0) + scrollX, top: (r?.bottom ?? 0) + scrollY + 8 });
+    }
     state.draft = anchor;
     state.active = null;
     getSelection().removeAllRanges();
@@ -835,6 +962,117 @@ async function showDoc(id) {
     renderPanel();
     panel.querySelector('.composer[data-key="new"] textarea')?.focus();
   });
+
+  // -- embedded: a small box to comment on the selected text --
+
+  /** The place's key: another place starts with an empty box, the same one keeps its words. */
+  const placeKey = (a) => `${a.lines.join("-")}|${a.quote}`;
+  const grow = (box) => {
+    if (!box) return;
+    box.style.height = "auto";
+    box.style.height = Math.min(box.scrollHeight, 120) + "px";
+  };
+  /** Opens the box for a place; `at`: where on the page (under the selection). */
+  function openBubble(anchor, at) {
+    state.bubble = { anchor, key: placeKey(anchor), at };
+    state.draft = anchor;
+    state.active = null;
+    mark();
+    renderPanel();
+    renderBubble();
+    const box = bubble.querySelector("textarea");
+    box?.focus();
+    box?.setSelectionRange(box.value.length, box.value.length);
+  }
+  let bubbleTold = false;
+  function renderBubble() {
+    if (!bubble) return;
+    const b = state.bubble;
+    if (Boolean(b) !== bubbleTold) {
+      bubbleTold = Boolean(b);
+      tell("bubble", { open: bubbleTold });
+    }
+    if (!b) {
+      bubble.hidden = true;
+      bubble.innerHTML = "";
+      delete bubble.dataset.key;
+      return;
+    }
+    if (bubble.dataset.key !== b.key) {
+      const name = whereOf(b.anchor, 40);
+      bubble.dataset.key = b.key;
+      bubble.innerHTML =
+        `<form class="pin-form"><label title="${esc(clip(b.anchor.quote, 300))}">${esc(name)}</label>` +
+        `<textarea rows="1" placeholder="${esc(t("Ask, or say what to change…"))}" aria-label="${esc(name)}">${esc(state.texts["bubble:" + b.key] ?? "")}</textarea>` +
+        `<button type="button" class="x" title="${esc(t("Close"))} (esc)" aria-label="${esc(t("Close"))}">${X_ICON}</button>` +
+        `<button type="button" class="up" title="${esc(t("Send"))} (↵)" aria-label="${esc(t("Send"))}">${UP_ICON}</button></form>`;
+    }
+    bubble.hidden = false;
+    grow(bubble.querySelector("textarea"));
+    placeBubble();
+  }
+  /** Under the selection, inside the page (left of the list when it is open beside the file). */
+  function placeBubble() {
+    const b = state.bubble;
+    if (!bubble || !b) return;
+    const right = scrollX + innerWidth - (page.classList.contains("panel-open") && innerWidth >= 900 ? 340 : 0) - 8;
+    bubble.style.left = Math.max(scrollX + 8, Math.min(b.at.left, right - bubble.offsetWidth)) + "px";
+    bubble.style.top = b.at.top + "px";
+  }
+  /** Closes the box; what was typed stays with its place. */
+  function closeBubble() {
+    if (!state.bubble) return;
+    state.bubble = null;
+    state.draft = null;
+    mark();
+    renderPanel();
+    renderBubble();
+  }
+  /** The box's words go to the agent's queue (`send`), or are kept pending (`pend`). */
+  async function sendBubble(how) {
+    const b = state.bubble;
+    if (!b) return;
+    const key = "bubble:" + b.key;
+    const text = (state.texts[key] ?? "").trim();
+    if (!text) return void bubble.querySelector("textarea")?.focus();
+    const send = how === "send";
+    delete state.texts[key];
+    closeBubble();
+    try {
+      await act({ op: "new", anchor: b.anchor, text, send });
+      if (send) told([{ board: boardOf(b.anchor), where: whereOf(b.anchor), text: text.slice(0, 2000) }]);
+    } catch (e) {
+      // Not saved: the box comes back with what was written.
+      state.texts[key] = text;
+      openBubble(b.anchor, b.at);
+      console.error(e);
+    }
+  }
+  if (bubble) {
+    bubble.addEventListener("input", (e) => {
+      if (!state.bubble || e.target.tagName !== "TEXTAREA") return;
+      state.texts["bubble:" + state.bubble.key] = e.target.value;
+      grow(e.target);
+    });
+    bubble.addEventListener("keydown", (e) => {
+      if (e.target.tagName !== "TEXTAREA" || e.isComposing || e.keyCode === 229) return;
+      // Enter sends, Shift+Enter is a new line, Alt+Enter keeps it pending.
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        return void sendBubble(e.altKey ? "pend" : "send");
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeBubble();
+      }
+    });
+    bubble.addEventListener("click", (e) => {
+      if (e.target.closest(".x")) closeBubble();
+      else if (e.target.closest(".up")) sendBubble("send");
+    });
+  }
 
   // -- keeping up --
 
@@ -863,15 +1101,56 @@ async function showDoc(id) {
 
   renderDoc();
   renderPanel();
-  if (innerWidth >= 900) page.classList.add("panel-open");
+  if (innerWidth >= 900 && !EMBED) page.classList.add("panel-open");
+  if (EMBED) {
+    window.tomeEmbed = {
+      setTheme: (theme) => applyTheme(theme),
+      closeBubble: () => void closeBubble(),
+      sendAll: () => void sendAll().catch((e) => console.error(e)),
+      showPanel: (on) => {
+        page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open"));
+        placeBubble();
+      },
+    };
+    // Esc: the box first; else the host's (the part being rewritten and the lists' boxes take theirs first).
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+      e.preventDefault();
+      if (state.bubble) closeBubble();
+      else tell("escapeUnhandled");
+    });
+    addEventListener("resize", placeBubble);
+    sayReady();
+  }
   await loadComments();
   setInterval(() => document.visibilityState === "visible" && loadComments(), 1500);
 
+  // Embedded and out of sight (the host shows something else): no request stays open.
+  let waiting = null;
+  if (EMBED) {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) waiting?.abort();
+      else loadComments();
+    });
+  }
+  const shown = () =>
+    new Promise((go) => {
+      const on = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", on);
+        go();
+      };
+      document.addEventListener("visibilitychange", on);
+    });
+
   // Follows the file: what something else wrote shows, the new and rewritten blocks marked.
   for (;;) {
+    if (EMBED && document.hidden) await shown();
     try {
-      const r = await api.wait(id, state.rev);
+      waiting = EMBED ? new AbortController() : null;
+      const r = await api.wait(id, state.rev, waiting?.signal);
       if (r.rev === null) {
+        if (EMBED) closeBubble();
         root.innerHTML = `<div class="center"><div>${esc(t("This file was removed."))}</div><a href="/">${esc(t("All files"))}</a></div>`;
         return;
       }
@@ -880,13 +1159,15 @@ async function showDoc(id) {
       const y = scrollY;
       state.rev = r.rev;
       state.text = r.text;
-      state.draft = null;
+      // Embedded: the box stays open on its place.
+      state.draft = state.bubble?.anchor ?? null;
       renderDoc();
       state.changed = changedBlocks(before, state.blocks);
       mark();
       renderPanel();
       scrollTo(0, y);
-    } catch {
+    } catch (e) {
+      if (EMBED && e?.name === "AbortError") continue;
       await sleep(2000);
     }
   }
