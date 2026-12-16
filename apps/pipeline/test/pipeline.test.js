@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -16,7 +17,7 @@ import zlib from "node:zlib";
 process.env.HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-pipeline-userhome-")));
 process.env.TOME_PIPELINE_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-pipeline-home-")));
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-pipeline/scripts");
-const { answer, checkPipeline, cleanAnchor, Comments, handle, holder, lastLine, layout, listRuns, makePipeline, makeSkill, parseDuration, parseSets, Pipelines, readPipeline, readStatus, relParts, runPipeline, runsDir, skillState, skillZip, threadState, view } = await import(path.join(scripts, "pipeline.mjs"));
+const { answer, checkPipeline, cleanAnchor, Comments, handle, holder, lastLine, layout, listRuns, makePipeline, makeSkill, parseDuration, parseSets, Pipelines, readPipeline, readStatus, relParts, runPipeline, runsDir, shell, skillState, skillZip, threadState, view } = await import(path.join(scripts, "pipeline.mjs"));
 
 /** A pipeline's folder with these steps and files; `calls.log` beside it gets a line per step that ran. */
 function folder(steps, files = {}, extra = {}) {
@@ -709,6 +710,102 @@ test("every word of the page has a Chinese and a Japanese version", async () => 
   for (const word of ["done", "failed", "waiting", "interrupted", "stopped", "running"]) used.add(word);
   const globalThisNavigator = globalThis.navigator;
   if (!globalThisNavigator) Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
-  const { tables } = await import("data:text/javascript," + encodeURIComponent(text.split("// ---- the server ----")[0]));
+  const { tables } = await import("data:text/javascript," + encodeURIComponent(text.split("// ---- embedded in an app ----")[0]));
   for (const lang of ["zh", "ja"]) for (const w of used) assert.ok(tables[lang][w], `${lang}: ${w}`);
+});
+
+/** A request to the page's server on this machine, as the app makes it. */
+function ask(port, p) {
+  return new Promise((resolve, reject) => {
+    const r = http.request({ host: "127.0.0.1", port, path: p, headers: { host: `127.0.0.1:${port}` } }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
+    });
+    r.on("error", reject);
+    r.end();
+  });
+}
+
+test("an app embeds the page and finds a pipeline's page by its folder (/__tome/use, /__tome/works)", async () => {
+  assert.equal(shell.embed, true);
+  const dir = folder([{ id: "a", kind: "sh", run: "echo > a.txt", out: ["a.txt"] }]);
+  const d = new Pipelines().add(dir);
+  const works = await shell.worksOf({});
+  assert.deepEqual(works.find((w) => w.root === dir), { id: d.id, root: dir, url: `/p/${d.id}`, title: "Test" });
+  assert.ok(works.every((w) => path.isAbsolute(w.root) && /^\/p\/[0-9a-f]{16}$/.test(w.url)));
+  // The page's server of this test's home (never this machine's own), asked as the app asks it.
+  assert.equal(shell.home, process.env.TOME_PIPELINE_HOME);
+  try {
+    const { port } = await shell.ensure(0);
+    const use = JSON.parse((await ask(port, "/__tome/use")).text);
+    assert.equal(use.embed, true);
+    const listed = await ask(port, "/__tome/works");
+    assert.equal(listed.status, 200);
+    assert.deepEqual(JSON.parse(listed.text).works.find((w) => w.root === dir), { id: d.id, root: dir, url: `/p/${d.id}`, title: "Test" });
+    assert.equal((await ask(port, `/p/${d.id}?embed=team`)).status, 200);
+  } finally {
+    await shell.stop();
+  }
+});
+
+/** Loads page.js on a stand-in for a browser: what it does to the document and tells the host. */
+async function loadPage({ search = "", host = null } = {}) {
+  const text = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  const seen = { classes: [], styles: {}, listeners: [], posted: [], root: { innerHTML: "" } };
+  const saved = Object.fromEntries(["window", "location", "document", "requestAnimationFrame", "fetch", "setTimeout"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const later = globalThis.setTimeout;
+  const put = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+  // The page's timers do not keep the test running.
+  put("setTimeout", (f, ms) => later(f, ms).unref());
+  put("window", host ? { tomeHost: { ...host, post: (m) => seen.posted.push(m) } } : {});
+  put("location", { search, pathname: "/" });
+  put("document", { title: "", hidden: false, documentElement: { classList: { add: (c) => seen.classes.push(c) }, style: { setProperty: (k, v) => (seen.styles[k] = v) } }, getElementById: () => seen.root, addEventListener: (type) => seen.listeners.push(type) });
+  put("requestAnimationFrame", (f) => later(f, 0).unref());
+  put("fetch", async () => ({ ok: true, json: async () => ({ pipelines: [] }) }));
+  try {
+    await import("data:text/javascript," + encodeURIComponent(`${text}\n// ${search} ${Math.random()}`));
+    for (let i = 0; i < 50 && !seen.root.innerHTML; i++) await new Promise((go) => later(go, 10));
+    await new Promise((go) => later(go, 200));
+    seen.tomeEmbed = globalThis.window.tomeEmbed;
+    return seen;
+  } finally {
+    for (const [k, was] of Object.entries(saved)) {
+      if (was) Object.defineProperty(globalThis, k, was);
+      else delete globalThis[k];
+    }
+  }
+}
+
+test("embedded only with ?embed=team or the app's host object: otherwise the page is as it was", async () => {
+  const plain = await loadPage();
+  assert.match(plain.root.innerHTML, /class="list"/);
+  assert.deepEqual([plain.classes, plain.styles, plain.listeners, plain.posted, plain.tomeEmbed], [[], {}, [], [], undefined]);
+
+  const inApp = await loadPage({ host: { embed: "team", lang: "zh", theme: { scheme: "dark", vars: { "--bg": "#101010", color: "red" } } } });
+  assert.deepEqual(inApp.classes, ["embed"]);
+  assert.deepEqual(inApp.styles, { "--bg": "#101010", "color-scheme": "dark" });
+  assert.match(inApp.root.innerHTML, /流水线/, "the app's language");
+  assert.deepEqual(inApp.posted, [{ type: "ready" }]);
+  assert.equal(typeof inApp.tomeEmbed.setTheme, "function");
+  assert.equal(typeof inApp.tomeEmbed.closeBubble, "function");
+  assert.ok(inApp.listeners.includes("keydown"), "Esc for the app");
+
+  // In a browser with ?embed=team: it looks embedded, with nobody to tell.
+  const browser = await loadPage({ search: "?embed=team" });
+  assert.deepEqual([browser.classes, browser.posted], [["embed"], []]);
+
+  // Every rule the page has for it is under .embed, after the rules it had.
+  const css = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8");
+  const [before, after] = css.split("/* -- embedded in an app");
+  assert.ok(after, "the embed rules are in their own part");
+  assert.doesNotMatch(before, /embed/);
+  const rules = ("/*" + after).replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]+(?=\{)/g).map((x) => x.trim());
+  assert.ok(rules.length > 10);
+  for (const rule of rules) for (const one of rule.split(",")) assert.match(one.trim(), /^(html)?\.embed\b/, rule);
+  // What the page says to the host and what the host may call: only when embedded.
+  const js = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  assert.match(js, /function tell\(type, more = \{\}\) \{\n  if \(!EMBED \|\| typeof host\?\.post !== "function"\) return;/);
+  assert.equal(js.match(/host\.post\(/g).length, 1);
+  for (const m of js.matchAll(/window\.tomeEmbed = /g)) assert.match(js.slice(js.lastIndexOf("if (EMBED", m.index), m.index), /^if \(EMBED\) \{\n[^}]*$/, "tomeEmbed only when embedded");
 });

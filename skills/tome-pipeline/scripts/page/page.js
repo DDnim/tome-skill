@@ -161,6 +161,11 @@ const zh = {
   "Installed: {place}": "装好了：{place}",
   "linked for {n} other agents' folders": "链到 {n} 个其他 agent 的文件夹",
   "Make this pipeline a skill: write skill in pipeline.json (a name, and a description in the words people say), then install it for all my sessions.": "把这条流水线做成 skill：在 pipeline.json 里写 skill（名字，和用人会说的话写的说明），再装到我的所有会话。",
+  "Ask, or say what to change…": "提问，或者说要怎么改…",
+  "Close comment": "关闭评论",
+  "Send comment": "发送评论",
+  "Write the comment first.": "先写评论。",
+  "Click a step to see its log and files, and to comment on it.": "点一个步骤，看它的日志和产出，也可以直接评论它。",
 };
 const ja = {
   "Pipelines": "パイプライン",
@@ -314,9 +319,70 @@ const ja = {
   "Installed: {place}": "インストールした：{place}",
   "linked for {n} other agents' folders": "ほかの agent のフォルダ {n} か所にリンク",
   "Make this pipeline a skill: write skill in pipeline.json (a name, and a description in the words people say), then install it for all my sessions.": "このパイプラインを skill にして：pipeline.json に skill（名前と、人が言う言葉で書いた説明）を書いて、すべてのセッション向けにインストールして。",
+  "Ask, or say what to change…": "質問、または直したい点…",
+  "Close comment": "コメントを閉じる",
+  "Send comment": "コメントを送信",
+  "Write the comment first.": "先にコメントを書いてください。",
+  "Click a step to see its log and files, and to comment on it.": "ステップをクリックすると、ログと出力が見られ、そのままコメントできます。",
 };
 export const tables = { zh, ja };
-const language = navigator.language || "en";
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`). Then the page is
+// the pipeline alone: no bar of its own around the runs, no legend, no panel
+// unless the host asks, a click on a step takes a comment, the host's colours
+// and language; it tells the host what happens (`post`) and the host drives it
+// (`window.tomeEmbed`). Without either, nothing below changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `counts`, `serverLost`, `serverBack`. */
+function tell(type, more = {}) {
+  if (!EMBED || typeof host?.post !== "function") return;
+  try {
+    host.post({ type, ...more });
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--panel`…) and its scheme. */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") style.setProperty("color-scheme", theme.scheme);
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+  // Until a pipeline is open: the theme, and no comment box to close.
+  window.tomeEmbed = { setTheme: (theme) => void applyTheme(theme), closeBubble: () => {} };
+}
+/** Embedded: the host hears `ready` once, when the page is drawn (or after a few seconds anyway). */
+let toldReady = false;
+function maybeReady(more = {}) {
+  if (!EMBED || toldReady) return;
+  toldReady = true;
+  // After the next paint; a page drawn off screen paints no frame, so a timer too.
+  let said = false;
+  const go = () => {
+    if (said) return;
+    said = true;
+    tell("ready", more);
+  };
+  requestAnimationFrame(() => requestAnimationFrame(go));
+  setTimeout(go, 120);
+}
+if (EMBED) setTimeout(() => maybeReady(), 4000);
+/** Embedded: Esc closes what the page has open (`closeOnEsc` says whether it did), else the host hears it. */
+let closeOnEsc = () => false;
+if (EMBED) {
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+    e.preventDefault();
+    if (!closeOnEsc()) tell("escapeUnhandled");
+  });
+}
+const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
   let out = tables[lang]?.[text] ?? text;
@@ -327,8 +393,23 @@ function t(text, values = {}) {
 // ---- the server ----
 
 const WRITE = { "content-type": "application/json", "x-tome-pipeline": "1" };
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tell("serverLost");
+    }
+    throw e;
+  }
+  if (lost) {
+    lost = false;
+    tell("serverBack");
+  }
   let body = null;
   try {
     body = await res.json();
@@ -345,10 +426,10 @@ async function call(url, init) {
 const q = (params) => new URLSearchParams(Object.entries(params).filter(([, v]) => v !== null && v !== undefined)).toString();
 const api = {
   pipelines: () => call("/api/pipelines"),
-  pipeline: (id, run) => call("/api/pipeline?" + q({ id, run })),
+  pipeline: (id, run, signal) => call("/api/pipeline?" + q({ id, run }), signal ? { signal } : undefined),
   step: (id, run, step) => call("/api/step?" + q({ id, run, step })),
   answer: (id, body) => call("/api/answer?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
-  comments: (id) => call("/api/comments?" + q({ id })),
+  comments: (id, signal) => call("/api/comments?" + q({ id }), signal ? { signal } : undefined),
   comment: (id, body) => call("/api/comments?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
   skill: (id, mode) => call("/api/skill?" + q({ id, mode })),
   install: (id, body) => call("/api/skill?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
@@ -365,7 +446,10 @@ const el = (html) => {
   d.innerHTML = html.trim();
   return d.content.firstElementChild;
 };
-const gone = (text) => (root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All pipelines"))}</a></div>`);
+const gone = (text) => {
+  root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All pipelines"))}</a></div>`;
+  maybeReady();
+};
 const shortRun = (r) => (r ? r.replace(/^\d{4}-(\d\d)-(\d\d)_(\d\d)(\d\d)(\d\d)(-\d+)?$/, "$1-$2 $3:$4") : "");
 const dur = (ms) => (ms >= 60000 ? `${Math.floor(ms / 60000)}m${String(Math.round((ms % 60000) / 1000)).padStart(2, "0")}s` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}s`);
 const size = (n) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
@@ -392,6 +476,20 @@ function keyAction(e) {
   return null;
 }
 const CLOCK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+/** Embedded: the comment box's close and send. */
+const X_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const UP_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+/** A box as tall as what it holds (up to its limit). */
+function growBox(box) {
+  if (!box) return;
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 120) + "px";
+}
+/** Embedded: words cut to what the host takes, on one line unless `lines`. */
+const cut = (s, n, lines = false) => {
+  const x = lines ? String(s ?? "").trim() : String(s ?? "").replace(/\s+/g, " ").trim();
+  return x.length > n ? x.slice(0, n - 1) + "…" : x;
+};
 const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.3 2.3 4.9-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // ---- the list ----
@@ -415,6 +513,7 @@ async function showList() {
           .join("")
       : `<p class="dim">${esc(t("No pipeline is open. An agent opens one with the tome-pipeline skill."))}</p>`
   }</div>`;
+  maybeReady();
 }
 
 // ---- one pipeline ----
@@ -622,6 +721,153 @@ async function showPipeline(id) {
   const $ = (s) => root.querySelector(s);
   const panel = $(".panel");
 
+  // -- embedded: a click on a step opens a comment box beside it --
+
+  /** The box's step (null: closed); whether it was sent empty. What is typed stays with its step (`cm.texts["step:<id>"]`). */
+  const eb = { step: null, empty: false };
+  const bubble = EMBED ? el(`<div class="bubble" hidden></div>`) : null;
+  if (bubble) page.append(bubble);
+  let bubbleTold = false;
+  let countsTold = "";
+  const nodeOf = (step) => root.querySelector(`.node[data-step="${CSS.escape(step)}"]`);
+  /** Embedded: what the host shows of a comment sent: which step (or the pipeline), the run in words, the words. */
+  const sentItem = (anchor, text) => ({
+    board: cut(anchor ? anchor.title ?? anchor.step : v.title, 120),
+    where: cut(!anchor ? t("Whole pipeline, not one step") : anchor.run ? t("run {run}", { run: shortRun(anchor.run) }) : anchor.step, 120),
+    text: cut(text, 2000, true),
+  });
+  const tellSent = (items) => void (items.length && tell("commentsSent", { items: items.slice(0, 20) }));
+
+  function renderBubble() {
+    if (!EMBED) return;
+    const s = eb.step ? v.steps.find((x) => x.id === eb.step) : null;
+    if (!s) eb.step = null;
+    if (Boolean(s) !== bubbleTold) {
+      bubbleTold = Boolean(s);
+      tell("bubble", { open: bubbleTold });
+    }
+    if (!s) {
+      bubble.hidden = true;
+      bubble.innerHTML = "";
+      return;
+    }
+    // The same step's box stays (what is typed, the caret).
+    if (bubble.querySelector(".pin-form")?.dataset.step !== s.id) {
+      bubble.innerHTML =
+        `<form class="pin-form" data-step="${esc(s.id)}"><label title="${esc(s.id)}">${esc(s.title)}</label>` +
+        `<textarea rows="1" placeholder="${esc(t("Ask, or say what to change…"))}" aria-label="${esc(s.title)}">${esc(cm.texts["step:" + s.id] ?? "")}</textarea>` +
+        `<button type="button" class="x" title="${esc(t("Close comment"))}" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+        `<button type="button" class="up" title="${esc(t("Send comment"))}" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>` +
+        `<div class="need" role="alert" hidden>${esc(t("Write the comment first."))}</div>`;
+      growBox(bubble.querySelector("textarea"));
+    }
+    bubble.querySelector(".need").hidden = !eb.empty;
+    placeBubble();
+  }
+
+  /** Puts the box beside its step, inside the graph's view; the step out of sight: hidden. */
+  function placeBubble() {
+    if (!EMBED || !eb.step) return;
+    const node = nodeOf(eb.step);
+    const wrap = $(".graph-wrap");
+    if (!node || !wrap || !bubble.firstChild) return void (bubble.hidden = true);
+    const r = node.getBoundingClientRect();
+    const box = wrap.getBoundingClientRect();
+    if (r.bottom < box.top || r.top > box.bottom || r.right < box.left || r.left > box.right) return void (bubble.hidden = true);
+    bubble.hidden = false;
+    const w = bubble.offsetWidth;
+    const h = bubble.offsetHeight;
+    const clamp = (x, lo, hi) => Math.min(Math.max(x, lo), hi);
+    let left = r.right + 10;
+    if (left + w > innerWidth - 8) left = r.left - w - 10;
+    left = clamp(left, 8, Math.max(8, innerWidth - w - 8));
+    // No room on either side: under the step.
+    const under = left < r.right && left + w > r.left;
+    const top = under ? r.bottom + 8 : r.top + r.height / 2 - h / 2;
+    bubble.style.left = left + "px";
+    bubble.style.top = clamp(top, 8, Math.max(8, innerHeight - h - 8)) + "px";
+  }
+
+  function openBubble(step) {
+    eb.step = step;
+    eb.empty = false;
+    renderBubble();
+    const box = bubble.querySelector(".pin-form textarea");
+    if (box) {
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    }
+  }
+
+  /** Closes the box; what was typed stays with its step. */
+  function closeBubble() {
+    eb.step = null;
+    eb.empty = false;
+    renderBubble();
+  }
+
+  /** The box's words go to the agent's queue as a comment on the step; the host hears what was sent. */
+  async function sendBubble() {
+    const s = v.steps.find((x) => x.id === eb.step);
+    if (!s) return;
+    const key = "step:" + s.id;
+    const text = (cm.texts[key] ?? "").trim();
+    if (!text) {
+      eb.empty = true;
+      renderBubble();
+      return void bubble.querySelector(".pin-form textarea")?.focus();
+    }
+    const anchor = { step: s.id, title: s.title, run: v.run?.run ?? null };
+    // At once: the box goes; taken back if the server says no.
+    cm.texts[key] = "";
+    closeBubble();
+    try {
+      await act({ op: "new", anchor: { step: anchor.step, run: anchor.run }, text, send: true });
+      tellSent([sentItem(anchor, text)]);
+    } catch (e) {
+      console.error(e);
+      cm.texts[key] = text;
+      openBubble(s.id);
+    }
+  }
+
+  if (EMBED) {
+    bubble.addEventListener("input", (e) => {
+      if (!e.target.closest(".pin-form textarea") || !eb.step) return;
+      cm.texts["step:" + eb.step] = e.target.value;
+      if (eb.empty && e.target.value.trim()) {
+        eb.empty = false;
+        bubble.querySelector(".need").hidden = true;
+      }
+      growBox(e.target);
+      placeBubble();
+    });
+    bubble.addEventListener("keydown", (e) => {
+      // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        return void sendBubble();
+      }
+      if (e.key === "Escape" && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeBubble();
+      }
+    });
+    bubble.addEventListener("click", (e) => {
+      if (e.target.closest(".pin-form .x")) return void closeBubble();
+      if (e.target.closest(".pin-form .up")) return void sendBubble();
+    });
+    bubble.addEventListener("submit", (e) => e.preventDefault());
+    closeOnEsc = () => {
+      if (!eb.step) return false;
+      closeBubble();
+      return true;
+    };
+    addEventListener("resize", placeBubble);
+    $(".graph-wrap").addEventListener("scroll", placeBubble);
+  }
+
   const renderTop = () => {
     document.title = v.title;
     $(".name").textContent = v.title;
@@ -670,6 +916,14 @@ async function showPipeline(id) {
     const sx = wrap.scrollLeft;
     wrap.innerHTML = graphHtml(v, sel, pins);
     wrap.scrollLeft = sx;
+    if (EMBED) {
+      // The host's toolbar: Send all n, Comments n.
+      if (`${pending}/${n}` !== countsTold) {
+        countsTold = `${pending}/${n}`;
+        tell("counts", { pending, open: n });
+      }
+      renderBubble();
+    }
   };
 
   const renderLower = async (force) => {
@@ -838,12 +1092,22 @@ async function showPipeline(id) {
   });
   const select = (step) => {
     sel = step;
-    history.replaceState(null, "", `?step=${encodeURIComponent(sel)}`);
+    if (EMBED) {
+      // Embedded: the address keeps `embed=team`.
+      const p = new URLSearchParams(location.search);
+      p.set("step", sel);
+      history.replaceState(null, "", `?${p}`);
+    } else history.replaceState(null, "", `?step=${encodeURIComponent(sel)}`);
     renderTop();
     renderLower(true);
   };
   root.addEventListener("click", (e) => {
     const node = e.target.closest(".node");
+    if (node && EMBED) {
+      // Embedded: a click on a step is a comment on it, no mode to switch on first.
+      select(node.dataset.step);
+      return void openBubble(node.dataset.step);
+    }
     if (node) return void select(node.dataset.step);
     if (e.target.closest(".skill-chip")) {
       if (v.skill) return void select(SKILL);
@@ -876,6 +1140,7 @@ async function showPipeline(id) {
       return void panel.querySelector('.composer[data-key="new"] textarea')?.focus();
     }
     const s = e.target.closest(".comment-here") && v.steps.find((x) => x.id === sel);
+    if (s && EMBED) return void openBubble(s.id);
     if (s) {
       cm.draft = { step: s.id, title: s.title, run: v.run?.run ?? null };
       page.classList.add("panel-open");
@@ -983,7 +1248,13 @@ async function showPipeline(id) {
       if (key === "new") {
         cm.draft = null;
         await act({ op: "new", anchor: draft ? { step: draft.step, run: draft.run } : null, text, send });
-      } else await act({ op: "say", id: key.slice("reply:".length), text, send });
+        // Embedded: a comment sent (not one kept pending) is what the host hears.
+        if (EMBED && send) tellSent([sentItem(draft, text)]);
+      } else {
+        const onto = cm.threads.find((x) => x.id === key.slice("reply:".length));
+        await act({ op: "say", id: key.slice("reply:".length), text, send });
+        if (EMBED && send) tellSent([sentItem(onto?.anchor ?? null, text)]);
+      }
       if (how === "all") await sendAll();
     } catch (e) {
       cm.texts[key] = text;
@@ -994,7 +1265,18 @@ async function showPipeline(id) {
   }
 
   async function sendAll() {
-    if (inState("pending").length) await act({ op: "send-all" });
+    if (!inState("pending").length) return;
+    // Embedded: what goes, as the host shows it.
+    const items = EMBED ? inState("pending").sort(byQueue).map((x) => sentItem(x.anchor, lastOf(x).text)) : null;
+    await act({ op: "send-all" });
+    if (items) tellSent(items);
+  }
+
+  /** One pending comment sent alone. */
+  async function sendOne(threadId) {
+    const x = cm.threads.find((y) => y.id === threadId);
+    await act({ op: "send", id: threadId });
+    if (EMBED && x) tellSent([sentItem(x.anchor, lastOf(x).text)]);
   }
 
   /** Saves a pending comment's new words. */
@@ -1046,7 +1328,7 @@ async function showPipeline(id) {
       return void renderPanel();
     }
     if (e.target.closest(".resolve")) return void act({ op: "resolve", id: thread });
-    if (e.target.closest(".send")) return void act({ op: "send", id: thread });
+    if (e.target.closest(".send")) return void (EMBED ? sendOne(thread) : act({ op: "send", id: thread }));
     if (e.target.closest(".unsend")) return void act({ op: "unsend", id: thread });
     if (e.target.closest(".unsend-all")) {
       const batch = e.target.closest(".batch").dataset.batch;
@@ -1082,9 +1364,9 @@ async function showPipeline(id) {
     sendAll();
   });
 
-  async function loadComments() {
+  async function loadComments(signal) {
     try {
-      const r = await api.comments(id);
+      const r = await api.comments(id, signal);
       const sig = JSON.stringify(r);
       if (sig === cm.seen) return;
       cm.seen = sig;
@@ -1100,9 +1382,9 @@ async function showPipeline(id) {
   }
 
   let lastRev = "";
-  const refresh = async (force) => {
+  const refresh = async (force, signal) => {
     try {
-      v = await api.pipeline(id, chosenRun);
+      v = await api.pipeline(id, chosenRun, signal);
     } catch (e) {
       if (e.code === "NotFound") return gone(t("This pipeline was removed."));
       return;
@@ -1115,13 +1397,49 @@ async function showPipeline(id) {
     }
   };
   if (!sel) sel = v.steps.find((s) => ["failed", "waiting", "running", "interrupted"].includes(v.run?.steps?.[s.id]?.state))?.id ?? v.steps[0]?.id ?? null;
-  if (innerWidth >= 1500) page.classList.add("panel-open");
+  if (innerWidth >= 1500 && !EMBED) page.classList.add("panel-open");
   renderPanel();
   await Promise.all([refresh(true), loadComments()]);
+  if (EMBED) {
+    window.tomeEmbed = {
+      setTheme: (theme) => void applyTheme(theme),
+      closeBubble: () => void closeBubble(),
+      sendAll: () => void sendAll().catch((e) => console.error(e)),
+      showPanel: (on) => void page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open")),
+      focusBoard: (step) => {
+        if (!v.steps.some((x) => x.id === step)) return;
+        select(step);
+        nodeOf(step)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      },
+    };
+    maybeReady({ boards: v.steps.length, hint: t("Click a step to see its log and files, and to comment on it.") });
+  }
+
+  // Embedded and out of sight (the host shows something else): no request stays open, none starts; shown, read again.
+  let polling = null;
+  if (EMBED) {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) polling?.abort();
+      else {
+        refresh(false);
+        loadComments();
+      }
+    });
+  }
+  const shown = () => new Promise((go) => {
+    const on = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", on);
+      go();
+    };
+    document.addEventListener("visibilitychange", on);
+  });
   for (;;) {
     await sleep(document.hidden ? 4000 : 1500);
-    await refresh(false);
-    await loadComments();
+    if (EMBED && document.hidden) await shown();
+    polling = EMBED ? new AbortController() : null;
+    await refresh(false, polling?.signal);
+    await loadComments(polling?.signal);
   }
 }
 
