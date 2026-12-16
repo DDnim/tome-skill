@@ -11,6 +11,8 @@
   const query = new URLSearchParams(location.search);
   let picking = false;
   let presenting = false;
+  // Embedded in an app (the page says so): its colours, and a field's own words for what it is.
+  let embed = false;
   // In the page a slide is a frame of its own size: what is larger is cut, not scrolled.
   const css = document.createElement("style");
   css.setAttribute("data-tome-probe", "");
@@ -59,7 +61,13 @@
     return [r.left + scrollX, r.top + scrollY, r.width, r.height];
   };
   const textOf = (el) => (el.innerText ?? el.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TEXT);
-  const describe = (el, html) => ({ path: cssPath(el), tag: el.tagName.toLowerCase(), text: textOf(el) || el.getAttribute("aria-label") || el.getAttribute("alt") || "", ...(html ? { html: el.outerHTML.slice(0, MAX_HTML) } : {}) });
+  const describe = (el, html) => ({
+    path: cssPath(el),
+    tag: el.tagName.toLowerCase(),
+    text: textOf(el) || el.getAttribute("aria-label") || el.getAttribute("alt") || "",
+    ...(html ? { html: el.outerHTML.slice(0, MAX_HTML) } : {}),
+    ...(embed ? { label: el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("value") || "" } : {}),
+  });
 
   // -- what the person points at --
   const box = document.createElement("div");
@@ -198,6 +206,13 @@
     if (m.type === "step") showSteps(Number.isFinite(m.at) ? m.at : null);
     if (m.type === "pick") {
       picking = Boolean(m.on);
+      if (m.embed) {
+        embed = true;
+        const look = m.look ?? {};
+        if (look.line) box.style.borderColor = look.line;
+        if (look.wash) box.style.background = look.wash;
+        box.style.borderRadius = "0";
+      }
       start = null;
       document.documentElement.style.cursor = picking ? "crosshair" : "";
       if (!picking) hide();
