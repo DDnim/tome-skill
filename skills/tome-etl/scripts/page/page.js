@@ -5,6 +5,7 @@
 // its files, columns, tests with their last result, and its SQL. On the
 // right the comments, on a model or one of its columns, which an agent
 // answers. It reads what dbt wrote and follows it: a new `dbt parse` shows.
+// An app can embed it (`?embed=team`, docs/EMBED.md): see "embedded in an app".
 
 // ---- words ----
 
@@ -133,6 +134,11 @@ const zh = {
   "Whole project, not one model": "整个项目",
   "Drop this place": "不针对这里",
   "No comments yet. Select a model and press Comment.": "还没有评论。选一个模型，按「评论」。",
+  "Pick a model; press Comment on it, or + on one of its columns, to tell the agent what to change.": "选一个模型，按「评论」或某一列的 +，告诉 agent 要怎么改。",
+  "column {name}": "列 {name}",
+  "What about this column? Ask, or say what to change.": "这一列怎么了？提问，或者说要怎么改。",
+  "Close comment": "关闭评论",
+  "Send comment": "发送评论",
 };
 const ja = {
   "Projects": "プロジェクト",
@@ -259,9 +265,52 @@ const ja = {
   "Whole project, not one model": "プロジェクト全体",
   "Drop this place": "ここに限らない",
   "No comments yet. Select a model and press Comment.": "コメントはまだありません。モデルを選んで「コメント」を押します。",
+  "Pick a model; press Comment on it, or + on one of its columns, to tell the agent what to change.": "モデルを選び、「コメント」か列の + を押して、直したい点を agent に伝えます。",
+  "column {name}": "列 {name}",
+  "What about this column? Ask, or say what to change.": "この列について質問するか、直したい点を書いてください。",
+  "Close comment": "コメントを閉じる",
+  "Send comment": "コメントを送信",
 };
 export const tables = { zh, ja };
-const language = navigator.language || "en";
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`). Then the page is
+// the project alone: no bar, a comment box at the model or the column, the
+// host's colours and language; it tells the host what happens (`post`) and
+// the host drives it (`window.tomeEmbed`). Without either, nothing below
+// changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `counts`, `serverLost`, `serverBack`. */
+function tell(type, more = {}) {
+  if (!EMBED || typeof host?.post !== "function") return;
+  try {
+    host.post({ type, ...more });
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** Embedded: comments that went to the agent's queue, as the host shows them ({board, where, text}, cut to its sizes). */
+function tellSent(items) {
+  if (!EMBED || !items.length) return;
+  const cut = (s, n) => String(s ?? "").slice(0, n);
+  tell("commentsSent", { items: items.slice(0, 20).map((x) => ({ board: cut(x.board, 120), where: cut(x.where, 120), text: cut(x.text, 2000) })) });
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--panel`…) and its scheme (also as `data-scheme`, for this page's own colours). */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") {
+    style.setProperty("color-scheme", theme.scheme);
+    document.documentElement.dataset.scheme = theme.scheme;
+  }
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+}
+const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
   let out = tables[lang]?.[text] ?? text;
@@ -269,11 +318,44 @@ function t(text, values = {}) {
   return out;
 }
 
+// Embedded: the host hears `ready` once the project is drawn (or after a few seconds), with its number of models.
+let toldReady = false;
+let readyModels = null;
+function maybeReady() {
+  if (!EMBED || toldReady) return;
+  toldReady = true;
+  // After the next paint; a page drawn off screen paints no frame, so a timer too.
+  let said = false;
+  const go = () => {
+    if (said) return;
+    said = true;
+    tell("ready", { ...(readyModels === null ? {} : { boards: readyModels }), hint: t("Pick a model; press Comment on it, or + on one of its columns, to tell the agent what to change.") });
+  };
+  requestAnimationFrame(() => requestAnimationFrame(go));
+  setTimeout(go, 120);
+}
+if (EMBED) setTimeout(maybeReady, 4000);
+
 // ---- the server ----
 
 const WRITE = { "content-type": "application/json", "x-tome-etl": "1" };
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tell("serverLost");
+    }
+    throw e;
+  }
+  if (EMBED && lost) {
+    lost = false;
+    tell("serverBack");
+  }
   let body = null;
   try {
     body = await res.json();
@@ -290,7 +372,7 @@ async function call(url, init) {
 const q = (params) => new URLSearchParams(Object.entries(params).filter(([, v]) => v !== null && v !== undefined)).toString();
 const api = {
   projects: () => call("/api/projects"),
-  project: (id, rev) => call("/api/project?" + q({ id, rev })),
+  project: (id, rev, signal) => call("/api/project?" + q({ id, rev }), signal ? { signal } : undefined),
   graph: (id, params) => call("/api/graph?" + q({ id, ...params })),
   node: (id, node) => call("/api/node?" + q({ id, node })),
   comments: (id) => call("/api/comments?" + q({ id })),
@@ -302,7 +384,10 @@ const api = {
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const root = document.getElementById("root");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-const gone = (text) => (root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All projects"))}</a></div>`);
+const gone = (text) => {
+  root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All projects"))}</a></div>`;
+  maybeReady();
+};
 const pad = (n) => String(n).padStart(2, "0");
 const when = (iso) => {
   const d = new Date(iso);
@@ -367,6 +452,8 @@ function keyAction(e) {
 }
 const CLOCK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.3 2.3 4.9-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const X_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const UP_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // ---- the list ----
 
@@ -388,6 +475,7 @@ async function showList() {
           .join("")
       : `<p class="dim">${esc(t("No project is open. An agent opens one with the tome-etl skill."))}</p>`
   }</div>`;
+  maybeReady();
 }
 
 // ---- one project ----
@@ -498,6 +586,8 @@ async function showProject(id) {
     draft: null, // the place of the comment being written: {node, name, column} or null (the whole project)
     editing: null, // the pending comment being rewritten
     texts: {},
+    bubble: null, // embedded: the place the comment box is open at, {node, name, column, key}, or null
+    counts: "", // embedded: the counts the host heard last
   };
 
   root.innerHTML = `<div class="etl">
@@ -524,6 +614,8 @@ async function showProject(id) {
   const page = root.querySelector(".etl");
   const $ = (s) => root.querySelector(s);
   const panel = $(".panel");
+  // Embedded: the bar is the host's; what it warned of stays, beside the graph's tools.
+  if (EMBED) $(".legend").before($(".stale"), $(".warn"));
   const byId = () => new Map(p.nodes.map((n) => [n.id, n]));
   const openThreads = () => state.threads.filter((x) => !x.resolved);
   const inState = (st) => openThreads().filter((x) => commentState(x) === st);
@@ -548,6 +640,10 @@ async function showProject(id) {
     const pending = inState("pending").length;
     $(".sendall").disabled = pending === 0;
     $(".sendall").innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span>` + (pending ? `<kbd>${esc(KEY.all)}</kbd>` : "");
+    if (EMBED && state.counts !== `${pending} ${n}`) {
+      state.counts = `${pending} ${n}`;
+      tell("counts", { pending, open: n });
+    }
     for (const b of root.querySelectorAll(".side-tabs button")) {
       b.classList.toggle("on", b.dataset.side === state.side);
       b.textContent = b.dataset.side === "models" ? `${t("Models")} ${p.nodes.length}` : `${t("Review")} ${p.findings.length}`;
@@ -709,6 +805,7 @@ async function showProject(id) {
       content = text ? `<pre class="sql">${sqlHtml(text)}</pre>` : `<p class="empty">${esc(state.tab === "compiled" ? t("Not compiled: dbt compile writes it.") : d.type === "plan" ? t("not written yet") : t("No SQL."))}</p>`;
     }
     right.innerHTML = `<div class="tabs node-tabs">${tabs.map(([k, label]) => `<button data-tab="${k}" class="${k === state.tab ? "on" : ""}">${esc(label)}</button>`).join("")}</div>${content}`;
+    if (EMBED) placeBubble();
   }
 
   // -- choosing --
@@ -716,7 +813,13 @@ async function showProject(id) {
   async function select(nodeId, { refocus = true } = {}) {
     if (!byId().has(nodeId)) return;
     state.sel = nodeId;
-    history.replaceState(null, "", `?node=${encodeURIComponent(nodeId)}`);
+    if (EMBED) {
+      // The address keeps `embed=team`; the box of another model's place closes (its words are kept).
+      const params = new URLSearchParams(location.search);
+      params.set("node", nodeId);
+      history.replaceState(null, "", `?${params}`);
+      if (state.bubble && state.bubble.node !== nodeId) closeBubble();
+    } else history.replaceState(null, "", `?node=${encodeURIComponent(nodeId)}`);
     renderRows();
     // A model that is not on the drawing: the drawing moves to it.
     if (state.mode === "all" && state.graph?.nodes && !state.graph.nodes.some((n) => n.id === nodeId)) state.mode = "focus";
@@ -756,6 +859,7 @@ async function showProject(id) {
     if (e.target.closest(".sendall")) return void sendAll();
     const here = e.target.closest(".comment-here, .col-comment");
     if (here && state.node) {
+      if (EMBED) return void openBubble({ node: state.node.id, name: state.node.name, column: here.dataset.column ?? null });
       state.draft = { node: state.node.id, name: state.node.name, column: here.dataset.column ?? null };
       page.classList.add("panel-open");
       renderPanel();
@@ -880,7 +984,12 @@ async function showProject(id) {
       if (key === "new") {
         state.draft = null;
         await act({ op: "new", anchor: draft ? { node: draft.node, column: draft.column } : null, text, send });
-      } else await act({ op: "say", id: key.slice("reply:".length), text, send });
+        if (EMBED && send) tellSent([itemOf(draft, text)]);
+      } else {
+        const onto = state.threads.find((x) => x.id === key.slice("reply:".length));
+        await act({ op: "say", id: key.slice("reply:".length), text, send });
+        if (EMBED && send) tellSent([itemOf(onto?.anchor, text)]);
+      }
       if (how === "all") await sendAll();
     } catch (e) {
       state.texts[key] = text;
@@ -891,8 +1000,23 @@ async function showProject(id) {
   }
 
   async function sendAll() {
-    if (inState("pending").length) await act({ op: "send-all" });
+    const pending = inState("pending");
+    if (!pending.length) return;
+    // Embedded: what goes, as the host shows it.
+    const items = EMBED ? pending.sort(byQueue).map((x) => itemOf(x.anchor, lastOf(x).text)) : null;
+    await act({ op: "send-all" });
+    if (EMBED) tellSent(items);
   }
+
+  /** Embedded: one pending comment sent alone; the host hears it. */
+  async function sendOne(threadId) {
+    const x = state.threads.find((y) => y.id === threadId);
+    await act({ op: "send", id: threadId });
+    if (x) tellSent([itemOf(x.anchor, lastOf(x).text)]);
+  }
+
+  /** Embedded: what a comment is about, in words: the model, and the column or the whole model. */
+  const itemOf = (a, text) => ({ board: a?.name ?? "", where: !a ? t("Whole project") : a.column ? t("column {name}", { name: a.column }) : t("whole model"), text });
 
   /** Saves a pending comment's new words. */
   async function saveEdit(threadId) {
@@ -943,7 +1067,7 @@ async function showProject(id) {
       return void renderPanel();
     }
     if (e.target.closest(".resolve")) return void act({ op: "resolve", id: thread });
-    if (e.target.closest(".send")) return void act({ op: "send", id: thread });
+    if (e.target.closest(".send")) return void (EMBED ? sendOne(thread) : act({ op: "send", id: thread }));
     if (e.target.closest(".unsend")) return void act({ op: "unsend", id: thread });
     if (e.target.closest(".unsend-all")) {
       const batch = e.target.closest(".batch").dataset.batch;
@@ -979,6 +1103,146 @@ async function showProject(id) {
     sendAll();
   });
 
+  // -- embedded: the comment box at a model or a column --
+  // Comment (or a column's +) opens it there at once; Enter sends it to the agent's queue, Alt+Enter keeps it
+  // pending, Esc closes it (what was typed stays with its place).
+
+  const bubble = EMBED ? page.appendChild(document.createElement("div")) : null;
+  if (EMBED) {
+    bubble.className = "bubble";
+    bubble.hidden = true;
+  }
+  let bubbleTold = false;
+
+  /** Embedded: the button the box belongs to, while its model is the one shown. */
+  const bubbleAt = (a) => (state.node?.id !== a.node ? null : a.column ? [...root.querySelectorAll(".col-comment")].find((b) => b.dataset.column === a.column) : $(".comment-here"));
+
+  /** Embedded: puts the box under its button (above it near the bottom), inside the window. */
+  function placeBubble() {
+    const at = state.bubble && bubbleAt(state.bubble);
+    if (!at) return;
+    const r = at.getBoundingClientRect();
+    const w = bubble.offsetWidth;
+    const h = bubble.offsetHeight;
+    let top = r.bottom + 6;
+    if (top + h > innerHeight - 8) top = r.top - h - 6;
+    bubble.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
+    bubble.style.top = `${Math.max(8, Math.min(top, innerHeight - h - 8))}px`;
+  }
+
+  function openBubble(a) {
+    const key = `at:${a.node}|${a.column ?? ""}`;
+    if (state.bubble?.key !== key) {
+      state.bubble = { ...a, key };
+      const name = a.column ? `${a.name} · ${a.column}` : a.name;
+      const hint = a.column ? t("What about this column? Ask, or say what to change.") : t("What about this model? Ask, or say what to change.");
+      bubble.innerHTML =
+        `<form class="pin-form"><label title="${esc(name)}">${esc(name)}</label>` +
+        `<textarea rows="1" placeholder="${esc(hint)}" aria-label="${esc(name)}">${esc(state.texts[key] ?? "")}</textarea>` +
+        `<button type="button" class="x" title="${esc(t("Close comment"))} (esc)" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+        `<button type="button" class="up" title="${esc(t("Send comment"))} (↵)" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>`;
+    }
+    bubble.hidden = false;
+    grow(bubble.querySelector("textarea"));
+    bubbleAt(a)?.scrollIntoView({ block: "nearest" });
+    placeBubble();
+    if (!bubbleTold) {
+      bubbleTold = true;
+      tell("bubble", { open: true });
+    }
+    bubble.querySelector("textarea").focus();
+  }
+
+  function closeBubble() {
+    if (!state.bubble) return;
+    state.bubble = null;
+    bubble.hidden = true;
+    bubble.innerHTML = "";
+    if (bubbleTold) {
+      bubbleTold = false;
+      tell("bubble", { open: false });
+    }
+  }
+
+  /** The box grows with what is typed, up to a few lines. */
+  function grow(box) {
+    box.style.height = "auto";
+    box.style.height = `${Math.min(120, box.scrollHeight)}px`;
+  }
+
+  /** Embedded: the box's words as a comment on its place. `how`: "send" (to the queue now), "pend" (kept), "all" (kept, then everything pending sent). */
+  async function sendBubble(how) {
+    const a = state.bubble;
+    if (!a) return;
+    const text = (state.texts[a.key] ?? "").trim();
+    if (!text) {
+      if (how !== "all") return void bubble.querySelector("textarea")?.focus();
+      closeBubble();
+      return void sendAll();
+    }
+    delete state.texts[a.key];
+    closeBubble();
+    try {
+      await act({ op: "new", anchor: { node: a.node, column: a.column }, text, send: how === "send" });
+      if (how === "send") tellSent([itemOf(a, text)]);
+      if (how === "all") await sendAll();
+    } catch (e) {
+      // Not saved: the words wait in the box of that place.
+      state.texts[a.key] = text;
+      console.error(e);
+    }
+  }
+
+  if (EMBED) {
+    bubble.addEventListener("input", (e) => {
+      if (!state.bubble || e.target.tagName !== "TEXTAREA") return;
+      state.texts[state.bubble.key] = e.target.value;
+      grow(e.target);
+      placeBubble();
+    });
+    bubble.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        return void closeBubble();
+      }
+      // Enter sends, Shift+Enter is a new line.
+      const how = e.key === "Enter" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey ? "send" : keyAction(e);
+      if (!how) return;
+      e.preventDefault();
+      e.stopPropagation();
+      sendBubble(how);
+    });
+    bubble.addEventListener("submit", (e) => e.preventDefault());
+    bubble.addEventListener("click", (e) => {
+      if (e.target.closest(".x")) closeBubble();
+      else if (e.target.closest(".up")) sendBubble("send");
+    });
+    // The box follows its button when the model's pane scrolls or the window changes size.
+    root.addEventListener("scroll", placeBubble, true);
+    addEventListener("resize", placeBubble);
+    // Esc: the comment box first; nothing of the page's own left to close, the host's.
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+      if (state.bubble) closeBubble();
+      else if (e.target.matches?.("input[type=search]") && e.target.value) return; // the field empties itself
+      else tell("escapeUnhandled");
+      e.preventDefault();
+    });
+    window.tomeEmbed = {
+      setTheme: (theme) => void applyTheme(theme),
+      closeBubble: () => void closeBubble(),
+      sendAll: () => void sendAll(),
+      showPanel: (on) => void page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open")),
+      // A model by its id or its name.
+      focusBoard: (model) => {
+        const n = p.nodes.find((x) => x.id === model) ?? p.nodes.find((x) => x.name === model);
+        if (n) select(n.id);
+      },
+    };
+  }
+
   async function loadComments() {
     try {
       const r = await api.comments(id);
@@ -999,17 +1263,36 @@ async function showProject(id) {
   // -- keeping up --
 
   if (!state.sel && p.nodes.length <= p.maxDraw) state.sel = (p.nodes.find((n) => n.failing) ?? p.nodes.find((n) => n.type === "plan"))?.id ?? null;
-  if (innerWidth >= 1700) page.classList.add("panel-open");
+  if (innerWidth >= 1700 && !EMBED) page.classList.add("panel-open");
   renderBar();
   renderFilters();
   renderRows();
   renderPanel();
   await Promise.all([loadGraph(true), loadNode(true), loadComments()]);
   reveal();
+  if (EMBED) {
+    readyModels = p.nodes.filter((n) => n.type === "model").length;
+    maybeReady();
+  }
+
+  // Embedded and out of sight (the host shows something else): no request stays open, none starts; read again when shown.
+  let waiting = null;
+  if (EMBED) document.addEventListener("visibilitychange", () => document.hidden && waiting?.abort());
+  const shown = () =>
+    new Promise((go) => {
+      const on = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", on);
+        go();
+      };
+      document.addEventListener("visibilitychange", on);
+    });
   for (;;) {
-    await sleep(document.hidden ? 4000 : 1500);
+    await sleep(document.hidden && !EMBED ? 4000 : 1500);
+    if (EMBED && document.hidden) await shown();
     try {
-      const next = await api.project(id, p.rev);
+      waiting = EMBED ? new AbortController() : null;
+      const next = await api.project(id, p.rev, waiting?.signal);
       if (!next.same) {
         p = next;
         if (state.sel && !byId().has(state.sel)) {
@@ -1023,8 +1306,10 @@ async function showProject(id) {
         await Promise.all([loadGraph(false), loadNode(false)]);
       }
     } catch (e) {
+      if (EMBED && e?.name === "AbortError") continue;
       if (e.code === "NotFound") return gone(t("This project was removed."));
     }
+    if (EMBED && document.hidden) continue;
     await loadComments();
   }
 }
@@ -1032,3 +1317,5 @@ async function showProject(id) {
 const m = location.pathname.match(/^\/p\/([0-9a-f]{16})\/?$/);
 if (m) showProject(m[1]);
 else showList();
+// Embedded on the list: Esc closes nothing here, it is the host's.
+if (EMBED && !m) document.addEventListener("keydown", (e) => e.key === "Escape" && !e.isComposing && tell("escapeUnhandled"));

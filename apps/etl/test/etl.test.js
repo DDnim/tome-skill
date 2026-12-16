@@ -5,6 +5,7 @@
 // only its own page, comments on a model an agent takes).
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -14,7 +15,7 @@ process.env.TOME_ETL_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir()
 delete process.env.TOME_ETL_DBT;
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const scripts = path.join(dir, "../../../skills/tome-etl/scripts");
-const { cleanAnchor, Comments, dbtCommand, dbtParse, detail, drawing, findNode, fromDbt, handle, layout, loadProject, MAX_DRAW, neighbourhood, parseAge, parseSelect, Projects, readPlans, relParts, reviewGraph, rootOf, scaffold, scaffoldFiles, staleness, summary, threadState, yaml } = await import(path.join(scripts, "etl.mjs"));
+const { cleanAnchor, Comments, dbtCommand, dbtParse, detail, drawing, findNode, fromDbt, handle, layout, loadProject, MAX_DRAW, neighbourhood, parseAge, parseSelect, Projects, readPlans, relParts, reviewGraph, rootOf, scaffold, scaffoldFiles, shell, staleness, summary, threadState, yaml } = await import(path.join(scripts, "etl.mjs"));
 
 const fixture = (v) => JSON.parse(fs.readFileSync(path.join(dir, "fixtures", `manifest-dbt-${v}.json`), "utf8"));
 const M = "model.jaffle_shop.";
@@ -528,4 +529,92 @@ test("every word the page says has its 中文 and 日本語", () => {
     assert.deepEqual([...said].filter((s) => !keys.has(s)), [], `missing in ${name}`);
     assert.deepEqual([...keys].filter((s) => !said.has(s)), [], `unused in ${name}`);
   }
+});
+
+/** A request to a running page server, as this machine's page asks. */
+function ask(port, p) {
+  return new Promise((resolve, reject) => {
+    const r = http.request({ host: "127.0.0.1", port, method: "GET", path: p, headers: { host: `127.0.0.1:${port}` } }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+    });
+    r.on("error", reject);
+    r.end();
+  });
+}
+
+test("an app embeds its page and finds a project's page by its folder (/__tome/use, /__tome/works)", async () => {
+  assert.equal(shell.embed, true);
+  const root = project();
+  const ctx = {};
+  const d = new Projects().add(root);
+  const works = await shell.worksOf(ctx);
+  assert.deepEqual(works.find((w) => w.root === root), { id: d.id, root, url: `/p/${d.id}`, title: "jaffle_shop" });
+  assert.ok(path.isAbsolute(root));
+  assert.ok(json(await handle(ctx, req("GET", "/api/projects"))).projects.some((x) => x.id === d.id), "/api/projects is as it was");
+
+  // The running page answers the app.
+  assert.equal(process.env.TOME_ETL_HOME.startsWith(fs.realpathSync(os.tmpdir())), true, "a home of the test's own");
+  const state = await shell.ensure(0);
+  try {
+    const use = await ask(state.port, "/__tome/use");
+    assert.equal(use.status, 200);
+    assert.equal(use.body.embed, true);
+    const listed = await ask(state.port, "/__tome/works");
+    assert.equal(listed.status, 200);
+    assert.deepEqual(listed.body.works.find((w) => w.root === root), { id: d.id, root, url: `/p/${d.id}`, title: "jaffle_shop" });
+  } finally {
+    await shell.stop();
+  }
+});
+
+test("without ?embed=team or the app's host object, the page is as it was", () => {
+  // Every rule the embed mode adds is under `.embed` / `html.embed`, at the end of the stylesheet.
+  const css = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const at = css.indexOf("html.embed {");
+  assert.ok(at > 0);
+  assert.doesNotMatch(css.slice(0, at), /embed/);
+  const rest = css.slice(at);
+  assert.doesNotMatch(rest, /@media|@supports/);
+  const selectors = [...rest.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap((m) => m[1].split(",").map((x) => x.trim()));
+  assert.ok(selectors.length > 10);
+  for (const s of selectors) assert.match(s, /^(html\.embed\b|\.embed )/, s);
+
+  // The page.js side: the embed mode comes only from the address or the host, and each way out to the host checks it.
+  const src = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  assert.match(src, /const EMBED = new URLSearchParams\(location\.search\)\.get\("embed"\) === "team" \|\| Boolean\(host\?\.embed\);/);
+  const body = (name) => src.slice(src.indexOf(`function ${name}(`)).split("\n").slice(1, 2)[0];
+  for (const f of ["tell", "tellSent", "applyTheme", "maybeReady"]) assert.match(body(f), /^\s*if \(!EMBED\b/, f);
+  // Lines that change the page or talk to the host are behind EMBED: on the line itself, in an `if (EMBED…)`
+  // block around it, or in a function only the embed mode calls (each of which checks EMBED or is called so).
+  const embedOnly = new Set(["tell", "tellSent", "applyTheme", "maybeReady", "openBubble", "closeBubble", "placeBubble", "sendBubble", "sendOne", "grow", "itemOf", "bubbleAt", "go", "shown"]);
+  const lines = src.split("\n");
+  const indent = (line) => line.match(/^\s*/)[0].length;
+  const guarded = (i) => {
+    if (/EMBED/.test(lines[i])) return true;
+    let level = indent(lines[i]);
+    for (let j = i - 1; j >= 0 && level > 0; j--) {
+      if (!lines[j].trim() || indent(lines[j]) >= level) continue;
+      level = indent(lines[j]);
+      if (/\bif \(EMBED\b/.test(lines[j])) return true;
+      const fn = lines[j].match(/^\s*(?:async )?(?:function (\w+)\(|const (\w+) = )/);
+      if (fn && embedOnly.has(fn[1] ?? fn[2])) return true;
+    }
+    return false;
+  };
+  let checked = 0;
+  for (const [i, line] of lines.entries()) {
+    if (/^\s*(\/\/|\*|\/\*\*)/.test(line) || /^\s*(async )?function \w+\(/.test(line)) continue;
+    if (!/window\.tomeEmbed =|classList\.add\("embed"\)|\btell\("|tellSent\(|openBubble\(|sendOne\(|new AbortController|visibilitychange|addEventListener\("resize"/.test(line)) continue;
+    checked++;
+    assert.ok(guarded(i), `line ${i + 1} is not behind EMBED: ${line.trim()}`);
+  }
+  assert.ok(checked > 10);
+  // The hint the app's footer shows: one line, at most 120 characters, in every language.
+  const hint = "Pick a model; press Comment on it, or + on one of its columns, to tell the agent what to change.";
+  assert.ok(src.includes(`t(${JSON.stringify(hint)})`));
+  const said = [...src.matchAll(new RegExp(`^\\s*${JSON.stringify(hint).replace(/[.+?()[\]]/g, "\\$&")}: (".*"),$`, "gm"))].map((m) => JSON.parse(m[1]));
+  assert.equal(said.length, 2);
+  for (const text of [hint, ...said]) assert.ok(text.length <= 120 && !text.includes("\n"), text);
 });

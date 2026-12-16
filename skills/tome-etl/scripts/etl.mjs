@@ -1584,7 +1584,16 @@ function ownBuild() {
   return files.map((f) => Math.floor(fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36)).join("-");
 }
 
-const shell = new PageServer({ name: "tome-etl", kind: "etl", script: ME, home: homeDir, build: ownBuild });
+export const shell = new PageServer({
+  name: "tome-etl",
+  kind: "etl",
+  script: ME,
+  home: homeDir,
+  build: ownBuild,
+  // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a project's page by its folder.
+  embed: true,
+  works: (ctx) => (ctx.projects ??= new Projects()).list().map((d) => ({ id: d.id, root: d.root, url: `/p/${d.id}`, title: d.title })),
+});
 
 export function serve(firstPort = DEFAULT_PORT) {
   return shell.serve(firstPort, { handle, csp: PAGE_CSP, maxBody: MAX_BODY });
