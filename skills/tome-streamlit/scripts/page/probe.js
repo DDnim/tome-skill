@@ -323,6 +323,13 @@
     const m = e.data;
     if (m.type === "pick") {
       picking = Boolean(m.on);
+      if (m.embed) {
+        // The page is embedded in an app: the outlines take the app's colours.
+        const look = m.look ?? {};
+        if (look.line) box.style.borderColor = look.line;
+        if (look.wash) box.style.background = spot.style.background = look.wash;
+        if (look.sel) spot.style.borderColor = look.sel;
+      }
       start = null;
       document.documentElement.style.cursor = picking ? "crosshair" : "";
       if (!picking) hide(box);

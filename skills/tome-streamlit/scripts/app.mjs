@@ -870,7 +870,16 @@ function ownBuild() {
   return files.map((f) => Math.floor(fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36)).join("-");
 }
 
-const shell = new PageServer({ name: "tome-streamlit", kind: "streamlit", script: path.join(here, "app.mjs"), home: homeDir, build: ownBuild });
+export const shell = new PageServer({
+  name: "tome-streamlit",
+  kind: "streamlit",
+  script: path.join(here, "app.mjs"),
+  home: homeDir,
+  build: ownBuild,
+  // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds an app's page by its .py file.
+  embed: true,
+  works: (ctx) => (ctx.apps ??= new Apps()).list().map((a) => ({ id: a.id, root: a.file, url: `/d/${a.id}`, title: a.title })),
+});
 
 /** Serves until the process ends: the page, and on the next free port the apps (noted as `proxy`). */
 export async function serve(firstPort = DEFAULT_PORT) {
