@@ -323,3 +323,59 @@ table.grid tr.working td { background: var(--work-wash); }
 @media (prefers-reduced-motion: reduce) {
   .dots i, .steps li.now::before, .agent-pill.working i { animation: none; }
 }
+
+/* -- embedded in an app (`html.embed`, `?embed=team` or the app's host object): the work alone, in the app's colours.
+   The app sets the variables of :root and the ones below (docs/EMBED.md); without it none of this applies. -- */
+html.embed {
+  --canvas: var(--bg); --dot: transparent; --soft: var(--wash); --hover: var(--wash); --strip: var(--dim);
+  --inner-line: var(--line); --frame: var(--line); --sel-line: var(--sel); --hover-line: var(--sel);
+  --accent-text: #ffffff; --accent-hover: var(--accent); --new-text: var(--new);
+  --shadow: rgba(0, 0, 0, 0.12); --shadow-pop: rgba(0, 0, 0, 0.22);
+  --radius-frame: 10px; --radius-box: 12px; --radius-button: 8px;
+  --font: -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", "Hiragino Sans", sans-serif;
+}
+.embed body { font-family: var(--font); background: var(--bg); }
+.embed input, .embed textarea { color: var(--text); }
+/* No bar of the page's own: a line shows only what just changed, to undo it. */
+.embed .studio { grid-template-rows: auto minmax(0, 1fr); grid-template-columns: 168px minmax(0, 1fr) 320px; }
+.embed .studio.panel-off { grid-template-columns: 168px minmax(0, 1fr); }
+.embed .studio.panel-off .panel { display: none; }
+.embed .top { height: auto; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.embed .top:empty { padding: 0; border: 0; }
+.embed .rail { background: var(--bg); border-color: var(--line); }
+.embed .rail .find { background: var(--panel); border-radius: var(--radius-button); }
+.embed .rail .v:hover, .embed .rail .found .hit:hover { background: var(--hover); }
+.embed .stage { background: var(--canvas); }
+.embed .docpane, .embed .panel { background: var(--panel); border-color: var(--line); }
+.embed .docpane header, .embed .composer.main { background: var(--panel); }
+/* What is pointed at, what is chosen, what is new: the app's colours. */
+.embed .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.embed .primary:hover { background: var(--accent-hover); }
+.embed .composer .actions button.primary kbd { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent-text) 45%, transparent); opacity: 0.8; }
+.embed .composer textarea { border-radius: var(--radius-button); }
+.embed .composer textarea:focus { outline: 2px solid var(--sel-wash); border-color: var(--hover-line); }
+.embed .field.pointed .fl { background: var(--sel); color: var(--accent-text); }
+.embed .thread { border-radius: var(--radius-box); }
+.embed .thread.pending, .embed .proposal-bar, .embed .tp .dashed { background: var(--pin-wash); }
+.embed .thread.pending { border-color: color-mix(in srgb, var(--pin) 45%, transparent); }
+.embed .opt, .embed .kind { background: color-mix(in srgb, var(--c, #888) 16%, transparent); }
+.embed .card { border-radius: var(--radius-frame); }
+.embed .card:hover { border-color: var(--hover-line); }
+.embed .col { border-radius: var(--radius-box); }
+.embed .move { border-radius: var(--radius-button); }
+.embed .move:disabled { color: var(--dim); opacity: 0.6; }
+/* The views drew light fills of their own: the app's panel under each kind's colour. */
+.embed .node rect { fill: var(--panel) !important; }
+.embed .edge .line { stroke: var(--dim); }
+.embed .tl-span { background: color-mix(in srgb, var(--c) 14%, var(--panel)) !important; }
+.embed .tl-span.open { background: linear-gradient(90deg, color-mix(in srgb, var(--c) 14%, var(--panel)) 60%, transparent) !important; }
+.embed .tl-item { border-radius: var(--radius-button); }
+.embed .toast { background: var(--panel); color: var(--text); border: 1px solid var(--line); box-shadow: 0 6px 28px var(--shadow-pop); }
+/* The comment box beside its place. */
+.embed .bubble { border-radius: var(--radius-box); border-color: var(--line); box-shadow: 0 6px 28px var(--shadow-pop); }
+@media (max-width: 759px) {
+  .embed .studio { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  .embed .studio.panel-off { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
+  .embed .rail { border-right: 0; border-bottom: 1px solid var(--line); max-height: 120px; }
+  .embed .panel { border-left: 0; border-top: 1px solid var(--line); max-height: 45vh; }
+}

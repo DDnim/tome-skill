@@ -6,8 +6,11 @@
 // runtime a studio keeps in its scripts/.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import net from "node:net";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -388,4 +391,76 @@ test("the server: its own page only; a work; a comment the agent takes; a move; 
   assert.equal((await call("GET", `/api/file?id=${w.id}&path=media/码头.png`)).status, 200);
   assert.equal((await call("GET", `/api/file?id=${w.id}&path=../x.md`)).status, 400);
   assert.equal((await call("GET", `/api/file?id=${w.id}&path=.studio/comments.json`)).status, 400);
+});
+
+// ---- embedded in an app (docs/EMBED.md) ----
+
+const repo = path.resolve(here, "../../..");
+
+test("the works an app asks for: each opened work's folder and its address on the page", () => {
+  const ctx = {};
+  const dir = work();
+  const w = new copy.Works(process.env.TOME_TEST_HOME).add(dir);
+  const listed = copy.openWorks(ctx);
+  assert.deepEqual(listed.find((x) => x.root === dir), { id: w.id, root: dir, url: `/w/${w.id}`, title: path.basename(dir) });
+  for (const x of listed) assert.ok(path.isAbsolute(x.root) && /^\/w\/[0-9a-f]{16}$/.test(x.url), JSON.stringify(x));
+  assert.ok(ctx.works, "the same list the page's own calls use");
+});
+
+/** A free port of this machine. */
+const freePort = () =>
+  new Promise((done, fail) => {
+    const s = net.createServer();
+    s.once("error", fail);
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => done(port));
+    });
+  });
+
+test("the page served from a studio's copy says it can be embedded, lists its works, and takes the embed mode", async (t) => {
+  // Its own home (no page of this machine is touched) and its own port.
+  const home = tmp("tome-studio-embed-home-");
+  const dir = work();
+  const w = new copy.Works(home).add(dir);
+  const port = await freePort();
+  const child = spawn(process.execPath, [path.join(studioDir, "scripts/studio.mjs"), "serve", "--port", String(port)], { env: { ...process.env, TOME_TEST_HOME: home, TOME_PAGE_TRIAL: "" }, stdio: ["ignore", "ignore", "pipe"] });
+  t.after(() => child.kill("SIGTERM"));
+  let err = "";
+  child.stderr.on("data", (c) => (err += c));
+  const base = `http://127.0.0.1:${port}`;
+  let use = null;
+  for (let i = 0; i < 100 && !use; i++) {
+    use = await fetch(`${base}/__tome/use`).then((r) => (r.ok ? r.json() : null), () => null);
+    if (!use) await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.ok(use, `it started: ${err}`);
+  assert.equal(use.embed, true);
+  assert.equal(use.pid, child.pid);
+
+  const works = await fetch(`${base}/__tome/works`).then((r) => r.json());
+  assert.deepEqual(works.works, [{ id: w.id, root: dir, url: `/w/${w.id}`, title: path.basename(dir) }]);
+  const foreign = await new Promise((done, fail) => http.get({ host: "127.0.0.1", port, path: "/__tome/works", headers: { host: "evil.example:1" } }, (r) => (r.resume(), done(r.statusCode))).on("error", fail));
+  assert.equal(foreign, 403, "only this machine by name");
+
+  // The work's address with ?embed=team is the page; no bar of a newer version is put in it by the server for the app.
+  const html = await fetch(`${base}${works.works[0].url}?embed=team`).then((r) => r.text());
+  assert.match(html, /<script type="module" src="\/page\.js"><\/script>/);
+  const js = await fetch(`${base}/page.js`).then((r) => r.text());
+  for (const s of ['get("embed") === "team"', "window.tomeHost", "window.tomeEmbed", '"ready"', '"commentsSent"', '"escapeUnhandled"', '"bubble"', '"counts"', '"serverLost"', '"serverBack"', "AbortController"]) assert.ok(js.includes(s), s);
+  const css = await fetch(`${base}/page.css`).then((r) => r.text());
+  assert.match(css, /html\.embed \{/);
+  // The page of one work answers as before.
+  const d = await fetch(`${base}/api/work?id=${w.id}`).then((r) => r.json());
+  assert.equal(d.work.dir, dir);
+});
+
+test("every studio in this repo holds the runtime as it is, the shared page server included", () => {
+  const runtime = path.join(repo, "skills/tome-studio-abstract/scripts");
+  assert.ok(fs.readFileSync(path.join(runtime, "page-server.mjs")).equals(fs.readFileSync(path.join(repo, "shared/page-server.mjs"))), "the runtime's page server is the shared one");
+  const studios = fs.readdirSync(path.join(repo, "skills")).filter((d) => d !== "tome-studio-abstract" && fs.existsSync(path.join(repo, "skills", d, "studio.json")));
+  assert.ok(studios.includes("tome-novel"));
+  for (const s of studios) assert.deepEqual(syncInto(path.join(repo, "skills", s), { check: true }), [], `${s}: run studio.mjs sync skills/${s}`);
+  // A copy made now is the runtime, byte for byte.
+  for (const f of JSON.parse(fs.readFileSync(path.join(studioDir, "scripts/.runtime.json"), "utf8")).files.filter((f) => f !== "model.mjs")) assert.ok(fs.readFileSync(path.join(studioDir, "scripts", f)).equals(fs.readFileSync(path.join(runtime, f))), f);
 });

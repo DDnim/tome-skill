@@ -443,6 +443,15 @@ export async function handle(ctx, req) {
   }
 }
 
+/**
+ * The works the page has open, as an app that embeds it asks (`/__tome/works`,
+ * docs/EMBED.md): each work's folder and its address on the page, `/w/<id>`.
+ */
+export function openWorks(ctx) {
+  const works = (ctx.works ??= new Works(homeDir(grammar().name)));
+  return works.list().map((w) => ({ id: w.id, root: w.dir, url: `/w/${w.id}`, title: w.title }));
+}
+
 /** The files of this copy of the runtime (what `sync` copies, and what a build is made of). */
 export function runtimeFiles(dir = here) {
   const manifest = readJson(path.join(dir, ".runtime.json"));
@@ -600,7 +609,7 @@ async function main(argv) {
     port ??= g.port ?? DEFAULT_PORT;
     const me = path.join(here, "studio.mjs");
     const home = () => homeDir(g.name);
-    const shell = new PageServer({ name: g.name, kind: kindOf(g.name), script: me, home, build: ownBuild });
+    const shell = new PageServer({ name: g.name, kind: kindOf(g.name), script: me, home, build: ownBuild, embed: true, works: openWorks });
     const works = new Works(home());
     const opened = (dir) => works.byDir(dir) ?? fail(`not an opened work: ${dir} (open it first)`);
     const urlOf = (state, w) => (state ? `${state.url}w/${w.id}` : null);

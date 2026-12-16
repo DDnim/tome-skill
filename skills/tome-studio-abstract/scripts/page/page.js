@@ -84,6 +84,10 @@ const zh = {
   "The studio's grammar has problems": "studio.json 有问题",
   "The work's files": "作品里的",
   "{n} things": "{n} 个",
+  "the whole thing": "整个",
+  "the whole file": "整个文件",
+  "Click a thing, a line or a field, or select a passage, to comment. Moves and checks are on the right.": "点一个东西、一条关系或一个字段，或选中一段文字，就能评论；动作和检查在右边。",
+  "Pick a work.": "选一个作品。",
 };
 const ja = {
   "Works": "作品",
@@ -158,8 +162,61 @@ const ja = {
   "The studio's grammar has problems": "studio.json に問題があります",
   "The work's files": "作品のファイル",
   "{n} things": "{n} 件",
+  "the whole thing": "全体",
+  "the whole file": "ファイル全体",
+  "Click a thing, a line or a field, or select a passage, to comment. Moves and checks are on the right.": "もの・線・フィールドをクリックするか、文章を選ぶとコメントできます。アクションとチェックは右側。",
+  "Pick a work.": "作品を選んでください。",
 };
-const language = navigator.language || "en";
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`, docs/EMBED.md).
+// Then the page is the work alone: no bar of its own, the app's colours and
+// language, a click on a thing, a line, a field or a passage starts a
+// comment; it tells the host what happens (`post`) and the host drives it
+// (`window.tomeEmbed`). Without either, nothing below changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `board`, `counts`, `serverLost`, `serverBack`. */
+function tell(type, more = {}) {
+  if (!EMBED || typeof host?.post !== "function") return;
+  try {
+    host.post({ type, ...more });
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--panel`…) and its scheme. */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") style.setProperty("color-scheme", theme.scheme);
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+}
+/** A path of the page, embedded still when this one is. */
+const here = (p) => (EMBED ? `${p}?embed=team` : p);
+/** Embedded: `ready` once the work is drawn, after the next paint or a short timer (a page off screen paints no frame). */
+let toldReady = false;
+function sayReady(hint) {
+  if (!EMBED || toldReady) return;
+  toldReady = true;
+  let said = false;
+  const go = () => {
+    if (said) return;
+    said = true;
+    tell("ready", { hint });
+  };
+  requestAnimationFrame(() => requestAnimationFrame(go));
+  setTimeout(go, 120);
+}
+/** Embedded: what the host may call; the work's page adds to it. */
+const driven = { setTheme: (theme) => applyTheme(theme) };
+if (EMBED) window.tomeEmbed = driven;
+
+const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 export const tables = { zh, ja };
 function t(text, values = {}) {
@@ -171,8 +228,23 @@ function t(text, values = {}) {
 // ---- the server ----
 
 const WRITE = { "content-type": "application/json", "x-tome-studio": "1" };
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tell("serverLost");
+    }
+    throw e;
+  }
+  if (lost) {
+    lost = false;
+    tell("serverBack");
+  }
   let body = null;
   try {
     body = await res.json();
@@ -233,14 +305,16 @@ async function showList() {
     got = await api.works();
   } catch (e) {
     root.innerHTML = `<div class="center">${esc(e.message)}</div>`;
+    sayReady();
     return;
   }
   document.title = got.studio.title;
   root.innerHTML =
     `<div class="list"><h1>${esc(got.studio.title)} <span class="dim mono">${esc(got.studio.name)}</span></h1>` +
     (got.works.length === 0 ? `<p class="dim">${esc(t("No work is open. An agent opens one with this studio's skill."))}</p>` : "") +
-    got.works.map((w) => `<a class="list-row" href="/w/${esc(w.id)}"><b>${esc(w.title)}</b><span class="dim mono">${esc(w.dir)}</span>${w.open ? `<span class="count">${esc(t("{n} open comments", { n: w.open }))}</span>` : ""}</a>`).join("") +
+    got.works.map((w) => `<a class="list-row" href="${esc(here(`/w/${w.id}`))}"><b>${esc(w.title)}</b><span class="dim mono">${esc(w.dir)}</span>${w.open ? `<span class="count">${esc(t("{n} open comments", { n: w.open }))}</span>` : ""}</a>`).join("") +
     `</div>`;
+  sayReady(t("Pick a work."));
 }
 
 // ---- one work ----
@@ -275,6 +349,14 @@ async function showWork(id) {
     toast: null,
     old: new Map(),
     writing: false,
+    // Embedded: the graph was panned or zoomed by hand (the host's fit leaves it).
+    moved: false,
+    // Embedded: the last press was on the work (the view, the thing in hand), not on the rail or the panel.
+    downOnWork: false,
+    // Embedded: what the host was last told.
+    toldAlone: false,
+    toldBubble: false,
+    toldCounts: null,
   };
   root.innerHTML = `
     <div class="studio">
@@ -298,7 +380,8 @@ async function showWork(id) {
   try {
     state.data = await api.work(id);
   } catch (e) {
-    root.innerHTML = `<div class="center"><div>${esc(e.message)}</div><a href="/">${esc(t("Works"))}</a></div>`;
+    root.innerHTML = `<div class="center"><div>${esc(e.message)}</div><a href="${esc(here("/"))}">${esc(t("Works"))}</a></div>`;
+    sayReady();
     return;
   }
 
@@ -331,6 +414,22 @@ async function showWork(id) {
     if (a.quote) return `${base} · “${a.quote.slice(0, 24)}${a.quote.length > 24 ? "…" : ""}”`;
     return base;
   };
+  /** Embedded: a comment as the host hears it: which part of the work (`board`), the place on it (`where`), the words. */
+  const sentItem = (a, text, where = null) => {
+    const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+    const x = a?.thing ? thing(a.thing) : null;
+    let board = state.data.work.title;
+    let at = t("the whole work");
+    if (a?.link) {
+      board = `${state.w.name(thing(a.link.from))} — ${state.w.name(thing(a.link.to))}`;
+      at = a.link.label ?? a.link.field;
+    } else if (x || a?.file) {
+      board = x ? `${x.kind} · ${state.w.name(x)}` : a.file;
+      at = a.field ? a.field : a.quote ? `“${cut(a.quote, 60)}”` : t(x ? "the whole thing" : "the whole file");
+    }
+    return { board: cut(board, 120), where: cut(where ?? at, 120), text: cut(text, 2000) };
+  };
+  const tellSent = (items) => items.length && tell("commentsSent", { items: items.slice(0, 20) });
 
   // -- drawing --
 
@@ -351,6 +450,15 @@ async function showWork(id) {
     const byScript = turn?.why?.move && !turn.why.threads;
     const queued = inState("queued").length;
     const n = d.checks.reduce((s, c) => s + (c.hits?.length ?? 0), 0);
+    if (EMBED) {
+      // Embedded: no bar of the page's own (the host has its toolbar); only what just changed, to undo it.
+      top.innerHTML = fresh
+        ? `<span class="changed-bar">${turn.changes.length ? esc(t(byScript ? "A script changed {n} files" : "The agent changed {n} files", { n: turn.changes.length })) : ""}${turn.proposals.length ? `${turn.changes.length ? " · " : ""}${esc(t("{n} new things wait for you", { n: turn.proposals.length }))}` : ""}` +
+          (undoable()?.id === turn.id ? `<button class="link undo">${esc(t("Undo"))} <kbd>${KEY.undo}</kbd></button>` : "") +
+          `<button class="link dismiss" title="×">×</button></span>`
+        : "";
+      return;
+    }
     top.innerHTML =
       `<a class="back" href="/" title="${esc(t("Works"))}">‹</a><b class="name">${esc(d.work.title)}</b>` +
       `<span class="studio-name">${esc(d.studio.name)}</span><button class="path mono" title="${esc(t("Copy path"))}">${esc(d.work.dir)}</button><span class="grow"></span>` +
@@ -395,7 +503,7 @@ async function showWork(id) {
       (d.studio.outputs.length
         ? `<h4>${esc(t("Outputs"))}</h4>` + d.studio.outputs.map((o) => `<button class="v out${files.has(o.file) ? "" : " missing"}${state.file === o.file ? " on" : ""}" data-file="${esc(o.file)}">${esc(o.file)}${files.has(o.file) ? "" : `<span class="n">${esc(t("not written yet"))}</span>`}</button>`).join("")
         : "") +
-      (d.others.length ? `<h4>${esc(t("Other works"))}</h4>` + d.others.map((o) => `<a class="v" href="/w/${esc(o.id)}">${esc(o.title)}</a>`).join("") : "");
+      (d.others.length && !EMBED ? `<h4>${esc(t("Other works"))}</h4>` + d.others.map((o) => `<a class="v" href="/w/${esc(o.id)}">${esc(o.title)}</a>`).join("") : "");
     if (focused) {
       const f = rail.querySelector(".find");
       f.focus();
@@ -466,6 +574,12 @@ async function showWork(id) {
       stage.querySelector(`[data-edge="${i}"]`)?.classList.add("pointed");
     }
     if (p?.field) docpane.querySelector(`.field[data-field="${CSS.escape(p.field)}"]`)?.classList.add("pointed");
+    // Embedded: the thing in hand is the part shown alone (Esc closes it before the host's own).
+    const alone = !docpane.hidden && Boolean(state.selected || state.file);
+    if (EMBED && alone !== state.toldAlone) {
+      state.toldAlone = alone;
+      tell("board", { open: alone });
+    }
     const pointing = panel.querySelector(".pointing b");
     if (pointing) pointing.textContent = label(state.pointer);
     panel.querySelector(".pointing .unpoint")?.toggleAttribute("hidden", !state.pointer);
@@ -516,10 +630,15 @@ async function showWork(id) {
     const s = bubbleSubject();
     const key = s ? (s.draft ? "new" : `t:${s.thread.id}`) : "";
     const sig = s ? JSON.stringify([key, s.draft ? label(s.a) : s.thread, state.texts]) : "";
+    if (EMBED && Boolean(s) !== Boolean(state.toldBubble)) {
+      state.toldBubble = Boolean(s);
+      tell("bubble", { open: state.toldBubble });
+    }
     if (!s) {
       bubble.hidden = true;
       bubble.innerHTML = "";
       bubble.dataset.sig = "";
+      bubble.dataset.key = "";
       return;
     }
     if (bubble.dataset.sig !== sig) {
@@ -532,7 +651,11 @@ async function showWork(id) {
           `<div class="actions"><button class="pend">${esc(t("Keep"))} <kbd>${KEY.pend}</kbd></button><button class="primary submit">${esc(t("Send"))} <kbd>${KEY.send}</kbd></button></div></div>` +
           `<div class="bubble-foot">${esc(t("Point at the next one to go on: this one is kept pending."))}</div></div>`
         : card(s.thread, true);
+      const opened = bubble.dataset.key !== key;
       bubble.dataset.sig = sig;
+      bubble.dataset.key = key;
+      // Embedded: a new place takes the words at once.
+      if (EMBED && s.draft && opened && !focused) requestAnimationFrame(() => bubble.querySelector('.composer[data-key="new"] textarea')?.focus());
       if (focused) {
         const box = bubble.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
         if (box) {
@@ -549,7 +672,14 @@ async function showWork(id) {
     const s = bubble.firstChild ? bubbleSubject() : null;
     const el = s ? placesOf(s.a)[0] : null;
     if (!el) return void (bubble.hidden = true);
-    const r = el.getBoundingClientRect();
+    let r = el.getBoundingClientRect();
+    // Embedded: a field's row has no box of its own (display: contents): the box of its name and value.
+    if (EMBED && !r.width && !r.height && el.children.length) {
+      const rs = [...el.children].map((c) => c.getBoundingClientRect());
+      const [left, top] = [Math.min(...rs.map((x) => x.left)), Math.min(...rs.map((x) => x.top))];
+      const [right, bottom] = [Math.max(...rs.map((x) => x.right)), Math.max(...rs.map((x) => x.bottom))];
+      r = { left, top, right, bottom };
+    }
     const box = page.querySelector(".middle").getBoundingClientRect();
     if (r.bottom < box.top || r.top > box.bottom || r.right < box.left || r.left > box.right) return void (bubble.hidden = true);
     bubble.hidden = false;
@@ -627,6 +757,7 @@ async function showWork(id) {
         const s = Math.max(box[2] / r.width, box[3] / r.height);
         box = [drag.box[0] - (e.clientX - drag.cx) * s, drag.box[1] - (e.clientY - drag.cy) * s, box[2], box[3]];
         drag.moved = drag.moved || Math.abs(e.clientX - drag.cx) + Math.abs(e.clientY - drag.cy) > 3;
+        if (drag.moved) state.moved = true;
         return setBox();
       }
       const [x, y] = toSvg(e);
@@ -688,6 +819,7 @@ async function showWork(id) {
         const [x, y] = toSvg(e);
         const f = Math.exp(e.deltaY * 0.0015);
         box = [x - (x - box[0]) * f, y - (y - box[1]) * f, box[2] * f, box[3] * f];
+        state.moved = true;
         setBox();
       },
       { passive: false },
@@ -817,6 +949,11 @@ async function showWork(id) {
     const okRules = d.checks.filter((c) => !c.ask && !c.error && c.hits.length === 0).map((c) => c.id);
     const pending = threads().filter((x) => stateOf(x) === "pending").sort(byQueue);
     const queued = inState("queued").sort(byQueue);
+    const counts = `${pending.length}/${threads().length}`;
+    if (EMBED && counts !== state.toldCounts) {
+      state.toldCounts = counts;
+      tell("counts", { pending: pending.length, open: threads().length });
+    }
     const rest = threads()
       .filter((x) => ["taken", "answered", "running"].includes(stateOf(x)))
       .sort((a, b) => cmp(lastOf(b)?.at ?? "", lastOf(a)?.at ?? "") || b.n - a.n);
@@ -918,6 +1055,15 @@ async function showWork(id) {
     await reload();
   }
 
+  /** Embedded: pointing at a place starts a comment there, in the box beside it (no key first). */
+  function writeHere() {
+    if (!EMBED || !state.downOnWork || !state.pointer || !placesOf(state.pointer).length) return false;
+    state.writing = true;
+    state.active = null;
+    renderPanel();
+    return true;
+  }
+
   function select(tid, { point = true } = {}) {
     state.selected = tid;
     state.file = null;
@@ -929,14 +1075,14 @@ async function showWork(id) {
     }
     renderDoc();
     docpane.hidden = currentView().type === "doc" ? true : false;
-    mark();
+    if (!(point && writeHere())) mark();
   }
 
   function pointAt(anchor) {
     const before = state.pointer;
     state.pointer = anchor;
     repointed(before);
-    mark();
+    if (!writeHere()) mark();
   }
 
   function openFile(file) {
@@ -952,6 +1098,7 @@ async function showWork(id) {
 
   function setView(v, adhoc = null) {
     state.adhoc = adhoc;
+    state.moved = false;
     if (!adhoc) {
       state.view = v;
       saved("view", v);
@@ -976,13 +1123,32 @@ async function showWork(id) {
     state.texts[key] = "";
     if (key === "new") {
       const anchor = state.pointer ? { ...state.pointer, label: label(state.pointer) } : null;
-      await act(() => api.comment(id, { op: "new", anchor, text, send }));
-    } else if (key.startsWith("reply:")) await act(() => api.comment(id, { op: "say", id: key.slice(6), text, send }));
+      // Embedded: the words went with their place; the box beside it closes.
+      if (EMBED && bubbleOn(null)) state.writing = false;
+      await act(async () => {
+        await api.comment(id, { op: "new", anchor, text, send });
+        if (send) tellSent([sentItem(anchor, text)]);
+      });
+    } else if (key.startsWith("reply:")) {
+      await act(async () => {
+        await api.comment(id, { op: "say", id: key.slice(6), text, send });
+        if (send) tellSent([sentItem(onto?.anchor ?? null, text)]);
+      });
+    }
+  }
+
+  /** Sends one kept comment (or every one), and tells the host what went. */
+  async function sendKept(only = null) {
+    const kept = threads().filter((x) => stateOf(x) === "pending" && (only === null || x.id === only));
+    await act(async () => {
+      await api.comment(id, only === null ? { op: "send-all" } : { op: "send", id: only });
+      tellSent(kept.sort(byQueue).map((x) => sentItem(x.anchor, lastOf(x)?.text ?? "")));
+    });
   }
 
   async function sendAll() {
     if (boxText("new")) await submit("new", "pend");
-    await act(() => api.comment(id, { op: "send-all" }));
+    await sendKept();
   }
 
   async function undoLast() {
@@ -1022,6 +1188,8 @@ async function showWork(id) {
   );
 
   // -- events --
+
+  if (EMBED) page.addEventListener("pointerdown", (e) => (state.downOnWork = stage.contains(e.target) || docpane.contains(e.target)), true);
 
   top.addEventListener("click", (e) => {
     if (e.target.closest(".undo")) return void undoLast();
@@ -1131,13 +1299,23 @@ async function showWork(id) {
     if (m && !m.disabled) {
       const text = boxText("new");
       state.texts.new = "";
-      return act(() => api.move(id, { move: m.dataset.move, on: state.pointer?.thing ?? state.selected, text, keep: e.altKey }));
+      const on = state.pointer?.thing ?? state.selected;
+      const move = state.data.studio.moves.find((x) => x.id === m.dataset.move);
+      return act(async () => {
+        await api.move(id, { move: m.dataset.move, on, text, keep: e.altKey });
+        // An agent's move goes to its queue like a comment; a script's runs here.
+        if (move && !move.run && !e.altKey) tellSent([sentItem(move.on && on ? { thing: on } : null, text || move.say || move.id, `${t("Move")} · ${move.id}`)]);
+      });
     }
     const ask = e.target.closest(".ask-btn");
     if (ask) {
       const text = boxText("new");
       state.texts.new = "";
-      return act(() => api.comment(id, { op: "new", anchor: null, text, check: ask.dataset.check, send: true }));
+      const check = state.data.checks.find((c) => c.id === ask.dataset.check);
+      return act(async () => {
+        await api.comment(id, { op: "new", anchor: null, text, check: ask.dataset.check, send: true });
+        tellSent([sentItem(null, text || check?.ask || ask.dataset.check, `${t("Check")} · ${ask.dataset.check}`)]);
+      });
     }
     const many = e.target.closest("[data-many]");
     if (many) return setView(null, { id: `#${many.dataset.many}←`, type: "table", things: [many.dataset.many], ids: many.dataset.ids.split("\n") });
@@ -1163,7 +1341,7 @@ async function showWork(id) {
     const tid = th.dataset.thread;
     if (e.target.closest(".resolve")) return act(() => api.comment(id, { op: "resolve", id: tid, resolved: true }));
     if (e.target.closest(".unsend")) return act(() => api.comment(id, { op: "unsend", id: tid }));
-    if (e.target.closest(".send")) return act(() => api.comment(id, { op: "send", id: tid }));
+    if (e.target.closest(".send")) return sendKept(tid);
     if (e.target.closest(".drop-it")) return act(() => api.comment(id, { op: "drop", id: tid }));
     if (e.target.closest(".composer")) return;
     state.active = state.active === tid ? null : tid;
@@ -1208,7 +1386,7 @@ async function showWork(id) {
     if (!tid) return;
     if (e.target.closest(".resolve")) return act(() => api.comment(id, { op: "resolve", id: tid, resolved: true }));
     if (e.target.closest(".unsend")) return act(() => api.comment(id, { op: "unsend", id: tid }));
-    if (e.target.closest(".send")) return act(() => api.comment(id, { op: "send", id: tid }));
+    if (e.target.closest(".send")) return sendKept(tid);
     if (e.target.closest(".drop-it")) return act(() => api.comment(id, { op: "drop", id: tid }));
   });
 
@@ -1236,6 +1414,12 @@ async function showWork(id) {
     }
     if (e.key === "Escape") {
       if (bubbleSubject()) return closeBubble();
+      if (EMBED) {
+        // Embedded: the box, then the thing in hand; else the host closes its own.
+        e.preventDefault();
+        if (state.pointer || state.selected || state.file) return closeFocus();
+        return tell("escapeUnhandled");
+      }
       if (state.pointer) return pointAt(null);
       state.selected = null;
       state.file = null;
@@ -1244,26 +1428,82 @@ async function showWork(id) {
     }
   });
 
+  /** Puts down what is in hand: the place pointed at, and the thing or file shown below the view. */
+  function closeFocus() {
+    const before = state.pointer;
+    state.pointer = null;
+    repointed(before);
+    state.selected = null;
+    state.file = null;
+    docpane.hidden = true;
+    mark();
+  }
+
   // -- following the files --
 
   async function reload() {
     try {
       state.data = await api.work(id);
     } catch (e) {
-      toast(e.message);
+      // Embedded, with the server away: the host says so over the page.
+      if (!(EMBED && lost)) toast(e.message);
       return;
     }
     render();
   }
 
   render();
+  if (EMBED) {
+    // The list of comments, moves and checks beside the work when there is room; the host shows and hides it.
+    if (innerWidth < 760) page.classList.add("panel-off");
+    Object.assign(driven, {
+      setTheme: (theme) => applyTheme(theme),
+      closeBubble: () => void (bubbleSubject() && closeBubble()),
+      sendAll: () => void sendAll(),
+      showPanel: (on) => {
+        page.classList.toggle("panel-off", on === undefined ? !page.classList.contains("panel-off") : !on);
+        placeBubble();
+      },
+      fit: () => {
+        if (currentView().type === "graph" && !state.moved) renderStage();
+        placeBubble();
+      },
+      closeFocus: () => closeFocus(),
+      focusBoard: (tid) => void (thing(tid) && select(tid, { point: false })),
+    });
+    sayReady(t("Click a thing, a line or a field, or select a passage, to comment. Moves and checks are on the right."));
+    setTimeout(() => sayReady(), 4000);
+  }
+
+  // Embedded and out of sight (the host shows something else): no request stays open.
+  let waiting = null;
+  if (EMBED) {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) waiting?.abort();
+      else void reload();
+    });
+  }
+  const shown = () =>
+    new Promise((go) => {
+      const on = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", on);
+        go();
+      };
+      document.addEventListener("visibilitychange", on);
+    });
   (async () => {
     for (;;) {
+      if (EMBED && document.hidden) await shown();
       try {
-        const r = await api.wait(id, state.data.rev, state.data.listening);
+        waiting = EMBED ? new AbortController() : null;
+        const r = await api.wait(id, state.data.rev, state.data.listening, waiting?.signal);
         if (r.changed) await reload();
-      } catch {
+      } catch (e) {
+        if (EMBED && e?.name === "AbortError") continue;
         await sleep(2000);
+        // Embedded: once the server answers again, the host hears it now, not after a long poll.
+        if (EMBED && lost) await reload();
       }
     }
   })();
