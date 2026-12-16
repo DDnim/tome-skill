@@ -202,3 +202,58 @@ button.small { font-size: 12px; padding: 1px 8px; }
   .side { border-top: 1px solid var(--line); }
   .top .path, .agent-pill { display: none; }
 }
+
+/* -- embedded in an app (`html.embed`, `?embed=team` or the app's host object): the sheet and its tabs alone, in the app's colours.
+   The app sets the variables below and those of :root; without it none of this applies. -- */
+html.embed {
+  --inner-line: var(--grid); --hover: var(--wash); --hover-line: var(--sel); --accent-hover: var(--accent); --shadow-pop: rgba(0, 0, 0, 0.18);
+  --radius-box: 12px; --radius-button: 8px; --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans", sans-serif;
+}
+/* This page's own colours follow the app's scheme, not the system's (the app's variables, set on the element, still win). */
+html.embed[data-scheme="light"] {
+  --bg: #fbfbfa; --panel: #ffffff; --line: #e3e2de; --grid: #e8e7e3; --text: #1f1f1d; --dim: #77756f; --wash: #f1f0ed;
+  --sel: #2f6fd6; --sel-wash: rgba(47, 111, 214, 0.09);
+  --accent: #2f7d5b; --accent-text: #ffffff; --pin: #e0892b; --pin-wash: rgba(224, 137, 43, 0.14); --pin-text: #98520e; --pending-line: #e6b07a;
+  --new: #3fb57a; --new-wash: rgba(63, 181, 122, 0.14); --new-text: #22694a; --replied-text: #22694a;
+  --bad: #c9463d; --bad-wash: rgba(201, 70, 61, 0.1); --warn: #b7791f; --warn-wash: rgba(214, 158, 46, 0.18);
+  --queue: #2f6db0; --queue-text: #245a94; --queue-wash: rgba(47, 109, 176, 0.09); --formula: #3b4a8a;
+}
+html.embed[data-scheme="dark"] {
+  --bg: #171716; --panel: #1d1d1c; --line: #333230; --grid: #2c2c2a; --text: #ecebe7; --dim: #9a9892; --wash: #262624; --sel: #6fa3e0; --sel-wash: rgba(111, 163, 224, 0.14);
+  --accent: #4fb98a; --accent-text: #10130f; --pin: #e0892b; --pin-wash: rgba(224, 137, 43, 0.2); --pin-text: #f0a65a; --pending-line: #9a6a3a;
+  --new: #3fb57a; --new-wash: rgba(63, 181, 122, 0.18); --new-text: #6fd0a2; --replied-text: #6fd0a2;
+  --bad: #f08b84; --bad-wash: rgba(240, 139, 132, 0.14); --warn: #e0b35a; --warn-wash: rgba(224, 179, 90, 0.16);
+  --queue: #6fa3e0; --queue-text: #8db8ea; --queue-wash: rgba(111, 163, 224, 0.14); --formula: #9fb0f0;
+}
+.embed body { font-family: var(--font); }
+/* No bar of its own; the panel only when the app asks for it, without its own composer, hints and who listens. */
+.embed .app { grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
+.embed .app > .top, .embed .side { display: none; }
+.embed .app:not(.panel-open) .main { border-right: 0; }
+.embed .app.panel-open { grid-template-columns: minmax(0, 1fr) min(360px, 45vw); }
+.embed .app.panel-open .side { display: flex; border-top: 0; }
+.embed .side .new, .embed .side .keys, .embed .agent-line { display: none; }
+.embed .side.whole .new { display: block; }
+/* Check and Changes, at the formula bar's right end: a toggle each, with its count. */
+.embed .fx .views { flex: none; display: flex; align-items: center; gap: 4px; height: 100%; padding: 0 6px 0 8px; border-left: 1px solid var(--line); font-family: var(--font); }
+.embed .fx .mode { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius-button); background: var(--panel); color: var(--dim); font: 12px var(--font); white-space: nowrap; }
+.embed .fx .mode:hover { background: var(--hover); color: var(--text); }
+.embed .fx .mode.on { background: var(--text); color: var(--panel); border-color: var(--text); }
+.embed .fx .mode .n { font: 11px var(--mono); padding: 0 6px; border-radius: 9px; background: var(--wash); color: var(--text); }
+.embed .fx .mode .n.bad { background: var(--bad-wash); color: var(--bad); }
+.embed .fx .mode .n.new { background: var(--new-wash); color: var(--new-text); }
+.embed .c { border-right-color: var(--inner-line); border-bottom-color: var(--inner-line); }
+/* The comment box beside the selection: what it is about, the words, close and send. */
+.embed .ask { position: fixed; z-index: 20; width: min(420px, calc(100vw - 32px)); }
+.embed .ask-form { display: flex; align-items: center; gap: 4px; padding: 4px 5px 4px 14px; border: 1px solid var(--line); border-radius: var(--radius-box); background: var(--panel); box-shadow: 0 6px 28px var(--shadow-pop); }
+.embed .ask-form:focus-within { border-color: var(--hover-line); }
+.embed .ask-form label { flex: 0 1 auto; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 6px; color: var(--sel); font: 13px/20px var(--mono); }
+.embed .ask-form textarea { flex: 1 1 auto; min-width: 140px; max-height: 120px; margin: 0; padding: 8px 0; border: 0; outline: none; resize: none; background: transparent; color: var(--text); font: inherit; font-size: 14px; line-height: 20px; }
+.embed .ask-form textarea::placeholder { color: var(--dim); opacity: 1; }
+.embed .ask-form button { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: var(--radius-button); background: transparent; color: var(--dim); }
+.embed .ask-form button:hover { background: var(--hover); color: var(--text); }
+.embed .ask-form button:focus-visible { outline: 2px solid var(--hover-line); outline-offset: 1px; }
+.embed .ask-form .up { background: var(--accent); color: var(--accent-text); }
+.embed .ask-form .up:hover { background: var(--accent-hover); color: var(--accent-text); }
+.embed .ask-form button:active { transform: scale(0.94); }
+.embed .ask .need { margin-top: 6px; padding: 5px 12px; border-radius: var(--radius-button); background: var(--panel); color: var(--pin-text); font-size: 12px; box-shadow: 0 2px 10px var(--shadow-pop); }
