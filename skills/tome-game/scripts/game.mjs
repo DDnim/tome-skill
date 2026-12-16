@@ -819,7 +819,16 @@ function ownBuild() {
   return shortHash(files.map((f) => Math.floor(fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36)).join("-"));
 }
 
-const shell = new PageServer({ name: "tome-game", kind: "game", script: path.join(here, "game.mjs"), home: homeDir, build: ownBuild });
+export const shell = new PageServer({
+  name: "tome-game",
+  kind: "game",
+  script: path.join(here, "game.mjs"),
+  home: homeDir,
+  build: ownBuild,
+  // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a game's page by its folder.
+  embed: true,
+  works: (ctx) => (ctx.games ??= new Games()).list().map((d) => ({ id: d.id, root: d.root, url: `/g/${d.id}`, title: d.title })),
+});
 
 /** Serves until the process ends: the page at the port, the games' own files and code at the next free one. */
 export function serve(firstPort = DEFAULT_PORT) {
