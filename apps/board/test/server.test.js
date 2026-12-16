@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { emptyText } from "../src/format.js";
-import { Boards, Comments, EMPTY_TEXT, boardFileStem, handle, isBoard, pngPath, threadState } from "../../../skills/tome-board/scripts/board.mjs";
+import { Boards, Comments, EMPTY_TEXT, boardFileStem, handle, isBoard, pngPath, shellOf, threadState } from "../../../skills/tome-board/scripts/board.mjs";
+import { worksOf } from "../../../skills/tome-board/scripts/page-server.mjs";
 
 // Comments and process notes go to a folder of the test's own.
 process.env.TOME_BOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "tome-board-home-"));
@@ -154,6 +155,27 @@ test("serves the page", async () => {
   assert.equal((await handle(ctx, req("GET", "/assets/a.js"))).body.toString(), "js");
   for (const missing of ["/.secret", "/assets/../.secret", "/nothing.js", "/assets"]) assert.equal((await handle(ctx, req("GET", missing))).status, 404, missing);
   assert.equal((await handle({ ...ctx, web: null }, req("GET", "/"))).status, 404);
+});
+
+test("an app embeds its page and finds a drawing's page by its file (/__tome/use, /__tome/works)", async () => {
+  const { dir, ctx } = vault();
+  const shell = shellOf(dir);
+  assert.equal(shell.embed, true);
+  assert.deepEqual(await shell.worksOf(ctx), []);
+  await handle(ctx, req("POST", "/api/boards", { title: "流程", text: "v1" }));
+  fs.mkdirSync(path.join(dir, "Excalidraw/sub"));
+  fs.writeFileSync(path.join(dir, "Excalidraw/sub/a b.excalidraw"), "{}");
+  const works = worksOf(await shell.worksOf(ctx));
+  const byId = Object.fromEntries(works.map((w) => [w.id, w]));
+  assert.deepEqual(byId["Excalidraw/流程.excalidraw.md"], { id: "Excalidraw/流程.excalidraw.md", root: path.join(dir, "Excalidraw/流程.excalidraw.md"), url: "/b/%E6%B5%81%E7%A8%8B", title: "流程" });
+  assert.deepEqual(byId["Excalidraw/sub/a b.excalidraw"], { id: "Excalidraw/sub/a b.excalidraw", root: path.join(dir, "Excalidraw/sub/a b.excalidraw"), url: "/b/sub/a%20b", title: "a b" });
+  // Every one as the app takes it: an absolute file, a path of this page.
+  assert.equal(works.length, 2);
+  // The url opens that drawing.
+  const opened = json(await handle(ctx, req("GET", "/api/board?name=" + encodeURIComponent("sub/a b"))));
+  assert.equal(opened.path, "Excalidraw/sub/a b.excalidraw");
+  // Without the boards in hand (another ctx), the vault's are read.
+  assert.equal((await shell.worksOf({})).length, 2);
 });
 
 test("the queue Agent Tome reads: drawings with comments, by their file in the vault", async () => {

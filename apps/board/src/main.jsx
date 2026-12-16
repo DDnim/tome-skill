@@ -22,6 +22,7 @@ import {
 import "@excalidraw/excalidraw/index.css";
 import { api, boardUrl } from "./api.js";
 import { Comments, KEY, inState, selectionDraft, useComments } from "./comments.jsx";
+import { EMBED, applyTheme, host, hostScheme, maybeReady, shown, tell } from "./embed.js";
 import { emptyText, parseFile, sceneSignature, sceneToSave, serializeFile } from "./format.js";
 import { excalidrawLang, t } from "./i18n.js";
 import { Library } from "./library.jsx";
@@ -75,6 +76,8 @@ async function pngBase64(elements, appState, files) {
 }
 
 function savedTheme() {
+  // Embedded: the app's.
+  if (EMBED && hostScheme(host?.theme)) return hostScheme(host.theme);
   try {
     const saved = localStorage.getItem(THEME_KEY);
     if (saved === "dark" || saved === "light") return saved;
@@ -82,6 +85,24 @@ function savedTheme() {
     // No storage (a private window): the system's.
   }
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+/** Embedded: the words for the app's footer (what to do on this page). */
+const embedHint = () => t("Draw on the board; select shapes (click or drag a box) to write how to change them");
+if (EMBED) setTimeout(() => maybeReady(embedHint()), 4000);
+
+/**
+ * Embedded: whether Excalidraw takes an Esc itself (a selection to drop, text or a line being edited, a shape being
+ * drawn, a tool to put down, a menu, a popup, a dialog or a sidebar to close).
+ */
+function drawingTakesEscape(a) {
+  if (!a) return false;
+  const s = a.getAppState();
+  if (Object.values(s.selectedElementIds || {}).some(Boolean)) return true;
+  if (s.editingTextElement || s.editingLinearElement || s.newElement || s.multiElement || s.croppingElementId) return true;
+  if (s.openMenu || s.openPopup || s.openDialog || s.openSidebar || s.contextMenu || s.showHyperlinkPopup) return true;
+  if (s.activeTool && !["selection", "lasso"].includes(s.activeTool.type)) return true;
+  return Boolean(document.querySelector(".excalidraw .dropdown-menu, .excalidraw .popover, .excalidraw .context-menu, .excalidraw-eye-dropper-preview, .excalidraw .Modal"));
 }
 
 /** Over the canvas: green frames around the elements changed from outside. */
@@ -109,9 +130,16 @@ function Board({ name, file }) {
   const [changed, setChanged] = useState([]);
   const [status, setStatus] = useState({ kind: "saved" });
   const [gone, setGone] = useState(false);
-  const comments = useComments(file.path);
+  const boardName = name.split("/").pop();
+  const comments = useComments(file.path, boardName);
   const [commentUi, setCommentUi] = useState({ open: false, picking: false, draft: null, active: null });
   const [theme, setTheme] = useState(savedTheme);
+  // Embedded: the scheme the app asks for (Excalidraw follows it).
+  const [hostTheme, setHostTheme] = useState(() => (EMBED ? savedTheme() : null));
+  const uiRef = useRef(commentUi);
+  uiRef.current = commentUi;
+  /** Embedded: the tool a pointer went down with (a selection, or a shape being drawn). */
+  const downTool = useRef(null);
   const [opened, setOpened] = useState(() => ({ parsed: parseFile(file.text, file.path), key: 1 }));
   const apiRef = useRef(null);
   apiRef.current = api_;
@@ -197,25 +225,37 @@ function Board({ name, file }) {
     return saving.current;
   }, [file.path]);
 
-  // Waits for the file to change under the page.
+  // Waits for the file to change under the page. Embedded and out of sight (the app shows something else), no
+  // request stays open: the wait is called off, and asked again (from the rev in hand) once the page shows.
   useEffect(() => {
     const stop = new AbortController();
+    let waiting = null;
+    const hide = () => document.hidden && waiting?.abort();
+    if (EMBED) document.addEventListener("visibilitychange", hide);
+    stop.signal.addEventListener("abort", () => waiting?.abort());
     (async () => {
       while (!stop.signal.aborted) {
+        if (EMBED && document.hidden) await shown();
+        if (stop.signal.aborted) return;
+        waiting = EMBED ? new AbortController() : null;
         try {
-          const r = await api.wait(file.path, revRef.current, stop.signal);
+          const r = await api.wait(file.path, revRef.current, waiting?.signal ?? stop.signal);
           if (stop.signal.aborted) return;
           if (r.rev === null) return setGone(true);
           if (r.rev === revRef.current) continue;
           if (r.text === sentRef.current) revRef.current = r.rev;
           else takeOutside(r.text, r.rev);
-        } catch {
+        } catch (e) {
           if (stop.signal.aborted) return;
+          if (EMBED && e?.name === "AbortError") continue;
           await new Promise((done) => setTimeout(done, 2000));
         }
       }
     })();
-    return () => stop.abort();
+    return () => {
+      stop.abort();
+      document.removeEventListener("visibilitychange", hide);
+    };
   }, [file.path, takeOutside]);
 
   useEffect(() => {
@@ -233,6 +273,76 @@ function Board({ name, file }) {
   }, [name, save]);
   useEffect(() => overlayBus.emit(), [changed, comments.threads, commentUi]);
 
+  // ---- embedded in an app ----
+  const closeBubble = useCallback(() => setCommentUi((u) => ({ ...u, draft: null, active: null })), []);
+  const bubbleOpen = Boolean(commentUi.draft) || Boolean(commentUi.open && commentUi.active);
+  useEffect(() => {
+    if (EMBED) tell("bubble", { open: bubbleOpen });
+  }, [bubbleOpen]);
+  const openCount = comments.threads.filter((x) => !x.resolved).length;
+  const pendingNow = inState(comments.threads, "pending").length;
+  useEffect(() => {
+    if (EMBED) tell("counts", { pending: pendingNow, open: openCount });
+  }, [pendingNow, openCount]);
+  const sendAllRef = useRef(comments.sendAll);
+  sendAllRef.current = comments.sendAll;
+  const reloadRef = useRef(comments.reload);
+  reloadRef.current = comments.reload;
+  useEffect(() => {
+    if (!EMBED) return;
+    window.tomeEmbed = {
+      setTheme: (theme) => {
+        applyTheme(theme);
+        if (hostScheme(theme)) setHostTheme(hostScheme(theme));
+      },
+      closeBubble,
+      sendAll: () => void sendAllRef.current(),
+      showPanel: (on) => setCommentUi((u) => ({ ...u, open: on ?? !u.open, active: (on ?? !u.open) ? u.active : null })),
+    };
+    // Shown again: the comments now (the drawing's wait asks again by itself).
+    const back = () => !document.hidden && reloadRef.current();
+    document.addEventListener("visibilitychange", back);
+    // Esc, in order: the comment box (or a thread), the list of comments, what Excalidraw takes itself; else the app's.
+    const key = (e) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      const el = e.target;
+      // A box of the list being written in takes its own Esc.
+      if (el?.closest?.(".board-comments") && el.closest("textarea, input")) return;
+      const u = uiRef.current;
+      if (u.draft || (u.open && u.active)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return closeBubble();
+      }
+      if (u.open) {
+        e.preventDefault();
+        e.stopPropagation();
+        return setCommentUi((v) => ({ ...v, open: false }));
+      }
+      if (el?.closest?.("textarea, input, select, [contenteditable='true']")) return;
+      if (drawingTakesEscape(apiRef.current)) return;
+      tell("escapeUnhandled");
+    };
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [closeBubble]);
+
+  /** Embedded: a selection made with the pointer (a click, or a box dragged) takes the comment box; nothing selected, an empty box goes. */
+  const selectionSettled = () => {
+    const a = apiRef.current;
+    const tool = downTool.current;
+    downTool.current = null;
+    if (!a || !tool || !["selection", "lasso"].includes(tool.type)) return;
+    const s = a.getAppState();
+    if (s.editingTextElement || s.editingLinearElement || s.newElement || s.multiElement) return;
+    const draft = selectionDraft(a);
+    if (!draft) return setCommentUi((u) => ({ ...u, draft: null }));
+    const key = [...draft.ids].sort().join(",");
+    setCommentUi((u) => (u.draft?.key === key ? u : { ...u, draft: { ...draft, key }, active: null }));
+  };
   /** A comment on what is selected; nothing selected: on the area dragged next. */
   const startComment = () => {
     const draft = apiRef.current ? selectionDraft(apiRef.current) : null;
@@ -266,27 +376,43 @@ function Board({ name, file }) {
         excalidrawAPI={(a) => {
           setApi(a);
           apiRef.current = a;
+          // Embedded: the app hears the drawing is up (after its first paint, or a moment).
+          if (EMBED) setTimeout(() => maybeReady(embedHint()), 0);
           // What was opened counts as saved.
           setTimeout(() => {
             savedSig.current = sceneSignature(a.getSceneElementsIncludingDeleted(), a.getFiles());
           }, 0);
         }}
         langCode={excalidrawLang}
+        {...(EMBED ? { theme: hostTheme, onPointerDown: (tool) => void (downTool.current = tool), onPointerUp: () => void setTimeout(selectionSettled, 0) } : {})}
         onScrollChange={() => overlayBus.emit()}
         onChange={(elements, appState, files) => {
           overlayBus.emit();
           setTheme(appState.theme);
-          try {
-            localStorage.setItem(THEME_KEY, appState.theme);
-          } catch {
-            // No storage: not remembered.
+          // Embedded, the scheme is the app's: not remembered as the person's choice.
+          if (!EMBED) {
+            try {
+              localStorage.setItem(THEME_KEY, appState.theme);
+            } catch {
+              // No storage: not remembered.
+            }
           }
           if (sceneSignature(elements, files) === savedSig.current) return;
           clearTimeout(timer.current);
           timer.current = setTimeout(save, SAVE_DELAY);
         }}
-        UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: true, saveAsImage: true } }}
-        renderTopRightUI={() => (
+        UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: !EMBED, saveAsImage: !EMBED } }}
+        renderTopRightUI={() => EMBED ? (
+          // Embedded: the app has the name, the agent and the comments; only what is wrong with the file shows here.
+          (status.kind === "error" || changed.length > 0) && (
+            <div className="board-status">
+              {status.kind === "error" && <span className="bad" title={status.message}>{t("Not saved")}</span>}
+              {changed.length > 0 && (
+                <button onClick={() => setChanged([])} title={t("Clear")}>{t("{n} changed from outside", { n: changed.length })} ×</button>
+              )}
+            </div>
+          )
+        ) : (
           <div className="board-status">
             <b>{name.split("/").pop()}</b>
             {status.note ? <span>{status.note}</span>
@@ -310,29 +436,41 @@ function Board({ name, file }) {
           </div>
         )}
       >
-        <MainMenu>
-          <MainMenu.ItemLink href="/">{t("All boards")}</MainMenu.ItemLink>
-          <MainMenu.Item onSelect={() => copy(file.png)}>{t("Copy picture path")}</MainMenu.Item>
-          <MainMenu.Item onSelect={() => copy(file.file)}>{t("Copy file path")}</MainMenu.Item>
-          <MainMenu.Separator />
-          <MainMenu.DefaultItems.SaveAsImage />
-          <MainMenu.DefaultItems.SearchMenu />
-          <MainMenu.DefaultItems.ClearCanvas />
-          <MainMenu.DefaultItems.Help />
-          <MainMenu.Separator />
-          <MainMenu.DefaultItems.ToggleTheme />
-          <MainMenu.DefaultItems.ChangeCanvasBackground />
-        </MainMenu>
+        {EMBED ? (
+          // Embedded: the drawing alone (no other boards, no paths of this machine, the app's scheme).
+          <MainMenu>
+            <MainMenu.DefaultItems.SearchMenu />
+            <MainMenu.DefaultItems.ClearCanvas />
+            <MainMenu.DefaultItems.Help />
+            <MainMenu.Separator />
+            <MainMenu.DefaultItems.ChangeCanvasBackground />
+          </MainMenu>
+        ) : (
+          <MainMenu>
+            <MainMenu.ItemLink href="/">{t("All boards")}</MainMenu.ItemLink>
+            <MainMenu.Item onSelect={() => copy(file.png)}>{t("Copy picture path")}</MainMenu.Item>
+            <MainMenu.Item onSelect={() => copy(file.file)}>{t("Copy file path")}</MainMenu.Item>
+            <MainMenu.Separator />
+            <MainMenu.DefaultItems.SaveAsImage />
+            <MainMenu.DefaultItems.SearchMenu />
+            <MainMenu.DefaultItems.ClearCanvas />
+            <MainMenu.DefaultItems.Help />
+            <MainMenu.Separator />
+            <MainMenu.DefaultItems.ToggleTheme />
+            <MainMenu.DefaultItems.ChangeCanvasBackground />
+          </MainMenu>
+        )}
         <WelcomeScreen>
           <WelcomeScreen.Hints.ToolbarHint />
-          <WelcomeScreen.Hints.MenuHint />
-          <WelcomeScreen.Hints.HelpHint />
+          {!EMBED && <WelcomeScreen.Hints.MenuHint />}
+          {!EMBED && <WelcomeScreen.Hints.HelpHint />}
         </WelcomeScreen>
       </Excalidraw>
       <Overlay apiRef={apiRef} changed={changed} />
       <Comments
         apiRef={apiRef}
         path={file.path}
+        board={boardName}
         theme={theme}
         comments={comments}
         ui={commentUi}
@@ -365,6 +503,7 @@ function BoardRoute({ name }) {
     );
   }, [name]);
   if (state.kind === "loading") return null;
+  if (state.kind !== "open" && EMBED) maybeReady(embedHint());
   if (state.kind === "open") return <Board name={name} file={state.file} />;
   if (state.kind === "error") return <Missing message={`${t("The board could not be opened.")} ${state.message}`} />;
   const create = async () => {
@@ -388,4 +527,6 @@ function nameFromPath(pathname) {
 }
 
 const name = nameFromPath(location.pathname);
+// Embedded on the list of boards (or a drawing that is not there): ready at once.
+if (EMBED && !name) maybeReady(embedHint());
 createRoot(document.getElementById("root")).render(name ? <BoardRoute name={name} /> : <Library />);

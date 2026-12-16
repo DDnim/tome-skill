@@ -1,10 +1,19 @@
 // The calls to the board's server (skills/tome-board/scripts/board.mjs). Errors carry a
 // code (`NotFound`, `Conflict`, …) as `code`.
+import { serverAnswered } from "./embed.js";
 
 const WRITE = { "content-type": "application/json", "x-tome-board": "1" };
 
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    // Embedded, the host hears that the server is away (not for a wait the page called off).
+    if (e?.name !== "AbortError") serverAnswered(false);
+    throw e;
+  }
+  serverAnswered(true);
   let body = null;
   try {
     body = await res.json();

@@ -6,7 +6,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getCommonBounds, sceneCoordsToViewportCoords, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
 import { api } from "./api.js";
-import { t } from "./i18n.js";
+import { EMBED, tell } from "./embed.js";
+import { lang, t } from "./i18n.js";
 import { useRedraw } from "./overlay.js";
 import { inRegion } from "./regions.js";
 
@@ -38,10 +39,12 @@ export function keyAction(e) {
 /** The open threads in one state. */
 export const inState = (threads, st) => threads.filter((x) => !x.resolved && stateOf(x) === st);
 
-/** A drawing's threads and whether an agent is listening, asked again every moment the tab shows. */
-export function useComments(path) {
+/** A drawing's threads and whether an agent is listening, asked again every moment the tab shows. `board`: its name (what an app is told). */
+export function useComments(path, board = "") {
   const [state, setState] = useState({ threads: [], listening: false });
   const seen = useRef("");
+  const threadsRef = useRef(state.threads);
+  threadsRef.current = state.threads;
   const load = useCallback(async () => {
     try {
       const r = await api.comments(path);
@@ -60,17 +63,44 @@ export function useComments(path) {
   }, [load]);
   /** Sends every pending comment of the drawing together, as one batch. */
   const sendAll = useCallback(async () => {
+    // Embedded: what goes, as the app shows it.
+    const items = EMBED ? inState(threadsRef.current, "pending").sort(byQueue).map((x) => sentItem(board, x)) : [];
     try {
       await api.comment(path, { op: "send-all" });
+      if (items.length) tell("commentsSent", { items: items.slice(0, 20) });
     } catch (e) {
       console.error(e);
     }
     await load();
-  }, [path, load]);
+  }, [path, board, load]);
   return { ...state, reload: load, sendAll };
 }
 
 const bounds = (e) => getCommonBounds([e]);
+
+/** What a shape is, in a person's words. */
+const kindOf = (type) =>
+  ({ rectangle: t("Rectangle"), ellipse: t("Ellipse"), diamond: t("Diamond"), arrow: t("Arrow"), line: t("Line"), freedraw: t("Drawing"), text: t("Text"), image: t("Image"), frame: t("Frame"), magicframe: t("Frame") })[type] ?? t("Element");
+/**
+ * What a comment is about, in a person's words (`Rectangle “Login”`, `Text “…”`, `3 elements`, `Area`), from its
+ * elements ({type, text?}, a shape's own text beside it).
+ */
+export function placeName(elements = []) {
+  const named = (kind, words) => {
+    const w = String(words ?? "").replace(/\s+/g, " ").trim();
+    if (!w) return kind;
+    const short = w.length > 18 ? w.slice(0, 18) + "…" : w;
+    return lang === "en" ? `${kind} “${short}”` : `${kind}「${short}」`;
+  };
+  if (elements.length === 0) return t("Area");
+  const shapes = elements.filter((e) => e.type !== "text");
+  const texts = elements.filter((e) => e.type === "text");
+  if (shapes.length === 0 && texts.length === 1) return named(t("Text"), texts[0].text);
+  if (shapes.length === 1 && texts.length <= 1) return named(kindOf(shapes[0].type), texts[0]?.text ?? shapes[0].name);
+  return t("{n} elements", { n: elements.length });
+}
+/** A comment as an app is told it was sent: {board, where, text}. */
+const sentItem = (board, x) => ({ board: String(board).slice(0, 120), where: placeName(x.elements).slice(0, 120), text: String(lastOf(x)?.text ?? "").slice(0, 2000) });
 const brief = (e) => ({ id: e.id, type: e.type, ...(e.type === "text" && e.text ? { text: e.text } : {}) });
 const rectOf = (elements) => {
   const [x1, y1, x2, y2] = getCommonBounds(elements);
@@ -235,6 +265,71 @@ function Composer({ placeholder, initial = "", edit = false, onSubmit, onSendAll
   );
 }
 
+const X_ICON = (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+);
+const UP_ICON = (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+);
+/** A box as tall as what it holds (up to its limit). */
+function growBox(box) {
+  if (!box) return;
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 120) + "px";
+}
+
+/**
+ * Embedded: the comment box beside what is selected, in the app's colours: what it is about, the words, close and
+ * send. Not focused until clicked (the keys stay the drawing's); Enter sends, Shift+Enter is a new line.
+ */
+function EmbedBox({ apiRef, draft, text, need, onText, onSend, onClose }) {
+  useRedraw();
+  const area = useRef(null);
+  useEffect(() => growBox(area.current), [text]);
+  useEffect(() => {
+    if (need) area.current?.focus();
+  }, [need]);
+  const a = apiRef.current;
+  if (!a) return null;
+  const appState = a.getAppState();
+  const live = new Map(a.getSceneElements().map((e) => [e.id, e]));
+  const elements = draft.ids.map((id) => live.get(id)).filter(Boolean);
+  // Where the selection is now (it may have been moved).
+  const p = place(elements.length ? rectOf(elements) : draft.rect, appState);
+  const w = Math.min(440, innerWidth - 32);
+  const h = 60;
+  const left = Math.max(16, Math.min(p.left + p.width / 2 - w / 2, innerWidth - w - 16));
+  let top = p.top + p.height + 14;
+  if (top + h > innerHeight - 16) top = p.top - h - 14;
+  top = Math.max(16, Math.min(top, innerHeight - h - 16));
+  const name = placeName(elements.map(brief));
+  return (
+    <div className="board-embed-box" style={{ left, top, width: w }}>
+      <form className="board-pin-form" onSubmit={(e) => e.preventDefault()}>
+        <label>{name}</label>
+        <textarea
+          ref={area}
+          rows={1}
+          value={text}
+          placeholder={t("Say how to change it…")}
+          aria-label={name}
+          onChange={(e) => onText(e.target.value)}
+          onKeyDown={(e) => {
+            // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
+            if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+              e.preventDefault();
+              onSend();
+            }
+          }}
+        />
+        <button type="button" className="x" title={t("Close comment")} aria-label={t("Close comment")} onClick={onClose}>{X_ICON}</button>
+        <button type="button" className="up" title={t("Send comment")} aria-label={t("Send comment")} onClick={onSend}>{UP_ICON}</button>
+      </form>
+      {need && <div className="need" role="alert">{t("Write how to change it first.")}</div>}
+    </div>
+  );
+}
+
 const CLOCK_ICON = (
   <svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
 );
@@ -252,12 +347,15 @@ function Chip({ x }) {
 }
 
 /**
- * The comments of one drawing: the pins, the picker, and the panel.
- * `ui`: {open, picking, draft, active}; `picture(elements)`: a png (base64) of them.
+ * The comments of one drawing: the pins, the picker, and the panel (embedded: the box beside what is selected).
+ * `ui`: {open, picking, draft, active}; `picture(elements)`: a png (base64) of them; `board`: the drawing's name.
  */
-export function Comments({ apiRef, path, theme, comments, ui, setUi, picture }) {
+export function Comments({ apiRef, path, board = "", theme, comments, ui, setUi, picture }) {
   const { threads, listening, reload, sendAll } = comments;
   const [editing, setEditing] = useState(null);
+  // Embedded: the words in the box and the selection they are for (another selection starts empty).
+  const [typed, setTyped] = useState({ key: "", text: "", need: false });
+  const boxText = ui.draft && typed.key === ui.draft.key ? typed.text : "";
   const open = threads.filter((x) => !x.resolved);
   const act = async (body) => {
     try {
@@ -300,6 +398,44 @@ export function Comments({ apiRef, path, theme, comments, ui, setUi, picture }) 
     await act({ op: "new", rect: ui.draft.rect, elements: elements.map(brief), text, png, send: how === "send" });
     setUi((u) => ({ ...u, draft: null, open: true }));
     if (how === "all") await sendAll();
+  };
+  /** Embedded: the box's words go to the agent's queue at once; the app hears what was sent. */
+  const sendBox = async () => {
+    const anchor = ui.draft;
+    if (!anchor) return;
+    const text = boxText.trim();
+    if (!text) return void setTyped({ key: anchor.key, text: boxText, need: true });
+    // At once: the box goes; taken back if the server says no.
+    setUi((u) => ({ ...u, draft: null }));
+    setTyped({ key: "", text: "", need: false });
+    const a = apiRef.current;
+    const live = new Map(a.getSceneElements().map((e) => [e.id, e]));
+    const elements = anchor.ids.map((id) => live.get(id)).filter(Boolean);
+    let png = "";
+    try {
+      png = elements.length ? await picture(elements) : "";
+    } catch (e) {
+      console.error("region png", e);
+    }
+    try {
+      await api.comment(path, { op: "new", rect: elements.length ? rectOf(elements) : anchor.rect, elements: elements.map(brief), text, png, send: true });
+      tell("commentsSent", { items: [{ board: board.slice(0, 120), where: placeName(elements.map(brief)).slice(0, 120), text: text.slice(0, 2000) }] });
+    } catch (e) {
+      console.error(e);
+      setUi((u) => ({ ...u, draft: u.draft ?? anchor }));
+      setTyped({ key: anchor.key, text, need: false });
+    }
+    await reload();
+  };
+  /** A pending comment sent alone (embedded, the app hears it). */
+  const sendOne = async (x) => {
+    try {
+      await api.comment(path, { op: "send", id: x.id });
+      tell("commentsSent", { items: [sentItem(board, x)] });
+    } catch (e) {
+      console.error(e);
+    }
+    await reload();
   };
   const reply = (id) => async (text, how) => {
     await act({ op: "say", id, text, send: how === "send" });
@@ -359,7 +495,7 @@ export function Comments({ apiRef, path, theme, comments, ui, setUi, picture }) 
             <button className="link" onClick={stop(() => setEditing(x.id))}>{t("Edit")}</button>
             <button className="link" onClick={stop(() => act({ op: "drop", id: x.id }))}>{t("Delete")}</button>
             <span className="grow" />
-            <button className="small" onClick={stop(() => act({ op: "send", id: x.id }))}>{t("Send this one")}</button>
+            <button className="small" onClick={stop(() => sendOne(x))}>{t("Send this one")}</button>
           </div>
         ) : on ? (
           <Composer key={"reply:" + x.id} placeholder={t("Reply")} onSubmit={reply(x.id)} onSendAll={sendAll} />
@@ -403,7 +539,19 @@ export function Comments({ apiRef, path, theme, comments, ui, setUi, picture }) 
 
   return (
     <>
-      <Pins apiRef={apiRef} threads={open} active={ui.active} draft={ui.draft} onOpen={show} />
+      {/* Embedded, Excalidraw's own selection shows what the box is about. */}
+      <Pins apiRef={apiRef} threads={open} active={ui.active} draft={EMBED ? null : ui.draft} onOpen={show} />
+      {EMBED && ui.draft && (
+        <EmbedBox
+          apiRef={apiRef}
+          draft={ui.draft}
+          text={boxText}
+          need={typed.need && typed.key === ui.draft.key}
+          onText={(text) => setTyped({ key: ui.draft.key, text, need: false })}
+          onSend={sendBox}
+          onClose={() => setUi((u) => ({ ...u, draft: null }))}
+        />
+      )}
       {ui.picking && (
         <Picker apiRef={apiRef} onCancel={() => setUi((u) => ({ ...u, picking: false }))} onPick={(draft) => setUi((u) => ({ ...u, picking: false, draft, open: true, active: null }))} />
       )}
@@ -417,13 +565,13 @@ export function Comments({ apiRef, path, theme, comments, ui, setUi, picture }) 
             <span className="dot" aria-hidden="true" />
             <span>{listening ? t("An agent is listening. What you send goes to it now.") : t("No agent is listening. What you send waits in line, and it takes them in order next time.")}</span>
           </div>
-          {ui.draft && (
+          {ui.draft && !EMBED && (
             <div className="board-thread on">
               <div className="board-thread-head">{t("New comment")}{ui.draft.ids.length > 0 && <span className="dim"> · {t("{n} elements", { n: ui.draft.ids.length })}</span>}</div>
               <Composer autoFocus placeholder={t("What should change here? Or ask.")} onSubmit={create} onSendAll={sendAll} onCancel={() => setUi((u) => ({ ...u, draft: null }))} />
             </div>
           )}
-          {open.length === 0 && !ui.draft && <div className="board-comments-empty">{t("No comments yet.")}</div>}
+          {open.length === 0 && (!ui.draft || EMBED) && <div className="board-comments-empty">{t("No comments yet.")}</div>}
           {pending.length > 0 && (
             <>
               <div className="board-sec"><b>{t("Pending")}</b><span className="n">{pending.length}</span><span>· {t("only you can see these; {key} sends them together", { key: KEY.all })}</span></div>

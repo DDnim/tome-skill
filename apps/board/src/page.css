@@ -122,3 +122,50 @@ body.drawing, body.drawing #root { overflow: hidden; }
 .board-batch { margin-top: 8px; padding-left: 9px; border-left: 2px solid var(--c-queue); }
 .board-batch-head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--c-queue-text); }
 .board-batch .board-thread { margin-top: 6px; }
+
+/* -- embedded in an app (`html.embed`, `?embed=team` or the app's host object): the drawing alone, in the app's colours.
+   The app sets the variables below (its theme); these are what shows without it. Without embed none of this applies. -- */
+html.embed {
+  --wash: rgba(128, 128, 128, 0.1); --hover: rgba(128, 128, 128, 0.12); --hover-line: #a8c4ff;
+  --sel: #5b8def; --sel-line: #98bfff; --sel-wash: rgba(48, 73, 115, 0.13); --accent-hover: var(--accent);
+  --pin: #e0892b; --pin-text: #98520e; --pin-wash: rgba(224, 137, 43, 0.12);
+  --queue: #2f6db0; --queue-text: #245a94; --queue-wash: rgba(47, 109, 176, 0.09);
+  --new: #3fb57a; --new-wash: rgba(63, 181, 122, 0.1); --replied-text: #22694a; --pending-line: #e6b07a;
+  --shadow: rgba(0, 0, 0, 0.2); --shadow-pop: rgba(0, 0, 0, 0.28);
+  --radius-box: 12px; --radius-button: 8px; --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  html.embed { --pin-text: #f0a65a; --pin-wash: rgba(224, 137, 43, 0.18); --queue: #6fa3e0; --queue-text: #8db8ea; --queue-wash: rgba(111, 163, 224, 0.14); --replied-text: #6fd0a2; --pending-line: #9a6a3a; --shadow-pop: rgba(0, 0, 0, 0.45); }
+}
+.embed body { font-family: var(--font); }
+/* The comment box beside what is selected: what it is about, the words, close and send. */
+.embed .board-embed-box { position: fixed; z-index: 8; font-family: var(--font); }
+.embed .board-pin-form { display: flex; align-items: center; gap: 6px; margin: 0; padding: 7px 8px 7px 16px; border: 1px solid var(--line); border-radius: var(--radius-box); background: var(--panel); box-shadow: 0 6px 28px var(--shadow-pop); }
+.embed .board-pin-form:focus-within { border-color: var(--hover-line); }
+.embed .board-pin-form label { flex: 0 1 auto; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 4px; color: var(--sel); font-size: 14px; line-height: 20px; }
+.embed .board-pin-form textarea { flex: 1 1 auto; min-width: 120px; max-height: 120px; margin: 0; padding: 12px 0; border: 0; outline: none; resize: none; background: transparent; color: var(--text); font: inherit; font-size: 14px; line-height: 20px; }
+.embed .board-pin-form textarea::placeholder { color: var(--dim); opacity: 1; }
+.embed .board-pin-form button { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--radius-button); background: transparent; color: var(--dim); cursor: pointer; }
+.embed .board-pin-form button:hover { background: var(--hover); color: var(--text); }
+.embed .board-pin-form button:focus-visible { outline: 2px solid var(--hover-line); outline-offset: 1px; }
+.embed .board-pin-form .up { border-radius: var(--radius-box); background: var(--accent); color: var(--accent-text); }
+.embed .board-pin-form .up:hover { background: var(--accent-hover); color: var(--accent-text); }
+.embed .board-pin-form .up svg { width: 22px; height: 22px; }
+.embed .board-pin-form button:active { transform: scale(0.94); }
+.embed .board-embed-box .need { display: inline-block; margin-top: 6px; padding: 5px 12px; border-radius: var(--radius-button); background: var(--panel); color: var(--pin-text); font-size: 12px; box-shadow: 0 2px 10px var(--shadow); }
+/* The marks and the list of comments (the app asks for it) in the app's colours; who listens is the app's to say. */
+.embed .board-pin { background: var(--pin); border-color: var(--panel); }
+.embed .board-pin.on { background: var(--sel); }
+.embed .board-pin.pending { background: var(--panel); color: var(--pin-text); border-color: var(--pin); }
+.embed .board-pin.replied { background: var(--accent); color: var(--accent-text); }
+.embed .board-region { border: 2px solid var(--sel-line); border-radius: 0; background: var(--sel-wash); }
+.embed .board-comments, .embed .board-comments.dark {
+  --c-bg: var(--panel); --c-line: var(--line); --c-text: var(--text); --c-dim: var(--dim); --c-wash: var(--wash);
+  --c-pin-text: var(--pin-text); --c-pin-wash: var(--pin-wash); --c-queue: var(--queue); --c-queue-text: var(--queue-text); --c-queue-wash: var(--queue-wash);
+  --c-new-wash: var(--new-wash); --c-replied: var(--replied-text); --c-pending-line: var(--pending-line);
+  border-radius: var(--radius-box); font-family: var(--font); box-shadow: 0 6px 28px var(--shadow-pop);
+}
+.embed .board-comments button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.embed .board-comments .board-composer textarea:focus { outline-color: var(--hover-line); }
+.embed .board-thread.on, .embed .board-thread.pending.on { border-color: var(--sel-line); }
+.embed .board-agent-line { display: none; }
