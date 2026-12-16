@@ -88,6 +88,28 @@ const zh = {
   "Show that moment": "回到那一刻",
   "what you did and the picture go with it": "你的操作和这一刻的画面会一起带上",
   "The picture of that moment": "那一刻的画面",
+  "Say how to change it…": "说说怎么改…",
+  "Close comment": "关闭批注",
+  "Send comment": "发送批注",
+  "Write how to change it first.": "先写上要怎么改。",
+  "No comments yet. Click a thing on a board, or drag over an area.": "还没有批注。点选板子上的东西或拖出区域，直接提修改。",
+  "Play, switch boards, move the numbers; click a thing on a board to say what to change (stop a running scene first).": "试玩、切板、调参数；点选画面里的东西写修改意见（游戏运行时先暂停）。",
+  "Thing": "物体",
+  "Tile": "格子",
+  "Area": "区域",
+  "Spot": "位置",
+  "Pixels": "像素",
+  "Frame": "帧",
+  "Animation": "动画",
+  "Colour swap": "换色",
+  "Colour": "颜色",
+  "Picture": "图片",
+  "Number": "数值",
+  "Legend": "图例",
+  "Line": "行",
+  "Row": "行",
+  "Cell": "单元格",
+  "Result": "结果",
 };
 const ja = {
   "Games": "ゲーム",
@@ -167,9 +189,61 @@ const ja = {
   "Show that moment": "その瞬間に戻る",
   "what you did and the picture go with it": "操作とこの瞬間の画面も一緒に届きます",
   "The picture of that moment": "その瞬間の画面",
+  "Say how to change it…": "どう直すか書く…",
+  "Close comment": "コメントを閉じる",
+  "Send comment": "コメントを送信",
+  "Write how to change it first.": "先にどう直すかを書いてください。",
+  "No comments yet. Click a thing on a board, or drag over an area.": "コメントはまだありません。ボードの物をクリックするか範囲をドラッグして、直してほしいことを書きます。",
+  "Play, switch boards, move the numbers; click a thing on a board to say what to change (stop a running scene first).": "遊ぶ・ボードを切り替える・数値を動かす。画面の物をクリックして直してほしいことを書く（プレイ中は先に止める）。",
+  "Thing": "物",
+  "Tile": "タイル",
+  "Area": "範囲",
+  "Spot": "位置",
+  "Pixels": "ピクセル",
+  "Frame": "フレーム",
+  "Animation": "アニメーション",
+  "Colour swap": "色替え",
+  "Colour": "色",
+  "Picture": "画像",
+  "Number": "数値",
+  "Legend": "凡例",
+  "Line": "行",
+  "Row": "行",
+  "Cell": "セル",
+  "Result": "結果",
 };
 export const tables = { zh, ja };
-const language = navigator.language || "en";
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`). Then the page is
+// only the game: no bar, no panel unless the host asks, always taking a
+// comment (a scene shown alone takes them while it is stopped: running, its keys
+// and clicks are the game's), the host's colours and language; it tells the host
+// what happens (`post`) and the host drives it (`window.tomeEmbed`). Without
+// either, nothing below changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `board`, `counts`, `serverLost`, `serverBack`. */
+function tellHost(type, more = {}) {
+  if (!EMBED || typeof host?.post !== "function") return;
+  try {
+    host.post({ type, ...more });
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--canvas`…) and its scheme. */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") style.setProperty("color-scheme", theme.scheme);
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+}
+const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
   let out = tables[lang]?.[text] ?? text;
@@ -180,8 +254,23 @@ function t(text, values = {}) {
 // ---- the server ----
 
 const WRITE = { "content-type": "application/json", "x-tome-game": "1" };
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tellHost("serverLost");
+    }
+    throw e;
+  }
+  if (lost) {
+    lost = false;
+    tellHost("serverBack");
+  }
   let body = null;
   try {
     body = await res.json();
@@ -199,7 +288,7 @@ const q = (params) => new URLSearchParams(params).toString();
 const api = {
   games: () => call("/api/games"),
   game: (id) => call("/api/game?" + q({ id })),
-  wait: (id, rev) => call("/api/wait?" + q({ id, rev })),
+  wait: (id, rev, signal) => call("/api/wait?" + q({ id, rev }), signal ? { signal } : undefined),
   comments: (id) => call("/api/comments?" + q({ id })),
   comment: (id, body) => call("/api/comments?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
   tuning: (id, values) => call("/api/tuning?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify({ values }) }),
@@ -248,6 +337,16 @@ function keyAction(e) {
   return null;
 }
 const CLOCK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const X_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const UP_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+/** A box as tall as what it holds (up to its limit). */
+function growBox(box) {
+  if (!box) return;
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 120) + "px";
+}
+/** Embedded: what to do on the page, in the host's footer. */
+const HINT = () => t("Play, switch boards, move the numbers; click a thing on a board to say what to change (stop a running scene first).");
 const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.3 2.3 4.9-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // ---- the list ----
@@ -276,6 +375,7 @@ async function showList() {
       `</div>`;
   };
   await load();
+  tellHost("ready", { boards: 0, hint: HINT() });
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && load());
 }
 
@@ -351,6 +451,13 @@ async function showGame(id) {
     moved: {},
     // Where the bubble's place is on its board, in the board's own px ({board, at: [x, y]}); null: beside the board.
     place: null,
+    // Embedded: the person moved or zoomed the canvas (a new size then keeps their view, not a fit).
+    viewMoved: false,
+    // Embedded: the words being written and the place they are for ("": none); another place starts empty.
+    draftKey: "",
+    draftText: "",
+    // Embedded: the empty box was sent (it says what it needs).
+    draftEmpty: false,
   };
   const boardOf = (bid) => state.game.boards.find((b) => b.id === bid) ?? null;
   const boardName = (b) => (b ? t(b.title) : "");
@@ -362,7 +469,7 @@ async function showGame(id) {
   const playOrigin = () => `${location.protocol}//${location.hostname}:${state.game.play}`;
   // A table is told the kept results of runs, to say beside a row what the runs said of it (! before one counted before the last change).
   const runsOf = () => state.game.boards.filter((x) => x.kind === "sim").map((x) => `${x.stale ? "!" : ""}${x.file}`).join(",");
-  const frameSrc = (b, mode) => `${playOrigin()}/b/board.html?` + q({ id, board: b.id, mode, from: location.origin, lang, r: b.rev, ...(b.stale ? { stale: 1 } : {}), ...(b.kind === "table" && runsOf() ? { runs: runsOf() } : {}) });
+  const frameSrc = (b, mode) => `${playOrigin()}/b/board.html?` + q({ id, board: b.id, mode, from: location.origin, lang, r: b.rev, ...(b.stale ? { stale: 1 } : {}), ...(b.kind === "table" && runsOf() ? { runs: runsOf() } : {}), ...(EMBED ? { embed: 1 } : {}) });
   const iframes = () => [...page.querySelectorAll(".screen iframe, .focus-fill iframe")];
   /** Says something to a board that has said it is there (before that its frame is not the board's yet). */
   const tell = (frame, msg) => frame.dataset.ready && frame.contentWindow?.postMessage({ tome: 1, ...msg }, playOrigin());
@@ -387,6 +494,7 @@ async function showGame(id) {
 
   // -- the bar --
 
+  let countsTold = "";
   function renderBar() {
     const d = state.game;
     document.title = d.title;
@@ -413,6 +521,12 @@ async function showGame(id) {
       pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent Online")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent Offline"))}` : esc(t("Agent Offline")));
     }
     const pending = inState("pending").length;
+    // Embedded: the host hears the counts when they change.
+    const counts = `${pending}/${openThreads().length}`;
+    if (counts !== countsTold) {
+      countsTold = counts;
+      tellHost("counts", { pending, open: openThreads().length });
+    }
     sendAllButton.disabled = pending === 0;
     sendAllButton.innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span>` + (pending ? `<kbd>${esc(KEY.all)}</kbd>` : "");
   }
@@ -445,9 +559,10 @@ async function showGame(id) {
     const b = bounds();
     const r = stage.getBoundingClientRect();
     if (!b || r.width === 0) return;
-    const pad = 48;
+    const pad = EMBED ? 32 : 48;
     const s = clamp(Math.min((r.width - pad * 2) / b.w, (r.height - pad * 2) / b.h), 0.05, 1);
     state.view = { s, x: (r.width - b.w * s) / 2 - b.x * s, y: (r.height - b.h * s) / 2 - b.y * s };
+    state.viewMoved = false;
     applyView();
   }
 
@@ -456,6 +571,7 @@ async function showGame(id) {
     const { x, y, s } = state.view;
     const ns = clamp(s * k, 0.05, 4);
     state.view = { s: ns, x: px - ((px - x) * ns) / s, y: py - ((py - y) * ns) / s };
+    state.viewMoved = true;
     applyView();
   }
   const zoomMid = (k) => {
@@ -551,6 +667,7 @@ async function showGame(id) {
       else {
         state.view.x -= e.deltaX;
         state.view.y -= e.deltaY;
+        state.viewMoved = true;
         applyView();
       }
     },
@@ -571,6 +688,7 @@ async function showGame(id) {
     stage.classList.add("panning");
     state.view.x = drag.vx + dx;
     state.view.y = drag.vy + dy;
+    state.viewMoved = true;
     applyView();
   });
   let lastClick = { board: null, at: 0 };
@@ -606,6 +724,7 @@ async function showGame(id) {
   function openFocus(bid) {
     const b = boardOf(bid);
     if (!b) return;
+    if (!state.focus) tellHost("board", { open: true });
     state.focus = bid;
     state.selected = bid;
     page.classList.add("focused");
@@ -625,6 +744,7 @@ async function showGame(id) {
     history.replaceState(null, "", url);
     renderWorld();
     setPicking(state.picking);
+    tellHost("board", { open: false });
   }
 
   function step(by) {
@@ -679,7 +799,7 @@ async function showGame(id) {
     stage.classList.toggle("picking", on && !state.focus);
     page.querySelector(".focus")?.classList.toggle("picking", on);
     tellAll({ type: "pick", on });
-    hint.hidden = !on;
+    hint.hidden = !on || EMBED;
     hint.textContent = t("Click a thing, a tile, a pixel or a number, or drag over an area, then the next one. Esc to stop.");
     const focus = page.querySelector(".focus");
     if (on && focus) focus.append(hint);
@@ -694,6 +814,119 @@ async function showGame(id) {
     if (!state.draft) return;
     state.draft = null;
     tellAll({ type: "draft", on: false }, but);
+  }
+
+  // -- embedded: the comment box by the place, and what the host hears --
+
+  // The host hears `ready` once every board drew (or after a few seconds).
+  const readyBoards = new Set();
+  let toldReady = false;
+  function maybeReady(late = false) {
+    if (!EMBED || toldReady) return;
+    const want = state.game.boards.filter((b) => b.exists).map((b) => b.id);
+    if (!late && !want.every((bid) => readyBoards.has(bid))) return;
+    toldReady = true;
+    // After the next paint; a page drawn off screen paints no frame, so a timer too.
+    let said = false;
+    const go = () => {
+      if (said) return;
+      said = true;
+      tellHost("ready", { boards: want.length, hint: HINT() });
+    };
+    requestAnimationFrame(() => requestAnimationFrame(go));
+    setTimeout(go, 120);
+  }
+
+  /** A place's key (another place starts with an empty box). */
+  const placeKey = (a) => `${a.board}|${a.key ?? JSON.stringify(a.rect ?? a.at ?? null)}`;
+  /** What a place is, in a person's words (`Thing “hero”`, `Tile “#”`, `Number “gravity”`, `Area`). */
+  function placeName(a) {
+    const key = String(a.key ?? "");
+    const kind = key.slice(0, key.indexOf(":") + 1 || key.length);
+    const rest = key.slice(kind.length);
+    const named = (word, name) => {
+      const words = String(name ?? "").replace(/\s+/g, " ").trim();
+      if (!words) return word;
+      const shown = words.length > 24 ? words.slice(0, 24) + "…" : words;
+      return lang === "en" ? `${word} “${shown}”` : `${word}「${shown}」`;
+    };
+    let out;
+    if (a.thing) out = named(t("Thing"), a.thing.id);
+    else if (kind === "tile:" || (a.place?.ch && !kind)) out = named(t("Tile"), a.place?.ch);
+    else if (kind === "px:") out = named(t("Pixels"), rest.split(":")[0]);
+    else if (kind === "frame:") out = named(t("Frame"), rest);
+    else if (kind === "anim:") out = named(t("Animation"), rest);
+    else if (kind === "swap:") out = named(t("Colour swap"), rest);
+    else if (kind === "colour:") out = named(t("Colour"), rest);
+    else if (kind === "tweak:") out = named(t("Number"), rest);
+    else if (kind === "legend:") out = named(t("Legend"), rest);
+    else if (kind === "line:") out = named(t("Line"), a.place?.text ?? rest);
+    else if (kind === "row:" || kind === "key:") out = named(t("Row"), rest);
+    else if (kind === "cell:") out = named(t("Cell"), rest.replace(":", "."));
+    else if (key === "image") out = t("Picture");
+    else if (["target:", "stage:", "end:", "with:", "score:"].includes(kind) || key === "won") out = named(t("Result"), rest || key);
+    else if (a.area || a.rect) out = t("Area") + (a.things?.length ? " · " + t("{n} things", { n: a.things.length }) : "");
+    else out = t("Spot");
+    if (Number.isInteger(a.tick)) out += " · " + t("tick {n}", { n: a.tick });
+    return out.slice(0, 120);
+  }
+
+  /** The keys go back to a scene shown alone, once the box is gone. */
+  const backToBoard = () => state.focus && !bubbleSubject() && page.querySelector(".focus-fill iframe")?.focus();
+
+  /** The place pointed at takes the box; another place than before starts empty, the same one keeps its words. */
+  function takePlace(anchor, attach, at, source) {
+    if (state.draft) dropDraft(source);
+    const key = placeKey(anchor);
+    if (key !== state.draftKey) {
+      state.draftKey = key;
+      state.draftText = "";
+    }
+    if (Object.keys(state.moved).length) anchor.tweaks = { ...state.moved };
+    else delete anchor.tweaks;
+    state.draft = { anchor, attach };
+    state.draftEmpty = false;
+    state.active = null;
+    state.place = at ? { board: anchor.board, at } : null;
+    renderMarks();
+    renderPanel();
+    const box = bubble.querySelector(".pin-form textarea");
+    if (box) {
+      box.focus();
+      box.select();
+    }
+  }
+
+  /** The box's words go to the agent's queue as a comment of their own; the host hears what was sent. */
+  async function sendDraft() {
+    const draft = state.draft;
+    if (!draft) return;
+    const text = state.draftText.trim();
+    if (!text) {
+      state.draftEmpty = true;
+      renderBubble();
+      return void bubble.querySelector(".pin-form textarea")?.focus();
+    }
+    const item = { board: boardName(boardOf(draft.anchor.board)).slice(0, 120), where: placeName(draft.anchor), text: text.slice(0, 2000) };
+    // At once: the box goes; taken back if the server says no.
+    dropDraft();
+    state.draftKey = "";
+    state.draftText = "";
+    renderMarks();
+    renderPanel();
+    backToBoard();
+    try {
+      await act({ op: "new", anchor: draft.anchor, attach: draft.attach ?? null, text, send: true });
+      if (draft.anchor.tweaks) state.moved = {};
+      tellHost("commentsSent", { items: [item] });
+    } catch (e) {
+      state.draft = draft;
+      state.draftKey = placeKey(draft.anchor);
+      state.draftText = text;
+      renderMarks();
+      renderPanel();
+      console.error(e);
+    }
   }
 
   // -- the numbers: a slider of a board writes the game's tuning file --
@@ -750,11 +983,22 @@ async function showGame(id) {
     if (m.type === "ready") {
       frame.dataset.ready = "1";
       tell(frame, { type: "hello", threads: threadsOn(bid), active: state.active, picking: state.picking, session: alone ? (state.sessions[bid] ?? null) : null });
+      readyBoards.add(bid);
+      maybeReady();
+    } else if (m.type === "open" && EMBED && !alone) {
+      // A double-click on a board of the canvas: that board alone (the place its first click took goes, when nothing was written).
+      if (state.draft && !state.draftText.trim()) {
+        dropDraft();
+        renderMarks();
+        renderPanel();
+      }
+      if (boardOf(bid).exists) openFocus(bid);
     } else if (m.type === "pick" && state.picking && m.anchor && typeof m.anchor === "object") {
       // Interacting stays on: the next place takes the one in hand, whose words are kept pending (none: it goes).
       const anchor = { ...m.anchor, board: bid };
       const attach = m.attach && typeof m.attach === "object" ? m.attach : null;
       const at = pointOf(m.at);
+      if (EMBED) return void takePlace(anchor, attach, at, e.source);
       void (async () => {
         await keepDraft(e.source);
         if (Object.keys(state.moved).length) anchor.tweaks = { ...state.moved };
@@ -894,13 +1138,37 @@ async function showGame(id) {
     return threadId === null ? Boolean(s?.draft) : s?.thread?.id === threadId;
   };
 
+  let bubbleTold = false;
   function renderBubble() {
     const s = bubbleSubject();
+    if (EMBED && Boolean(s) !== bubbleTold) {
+      bubbleTold = Boolean(s);
+      tellHost("bubble", { open: bubbleTold });
+    }
     if (!s) {
       bubble.hidden = true;
       bubble.innerHTML = "";
+      bubble.classList.remove("pin-bubble");
       return;
     }
+    if (EMBED && s.draft) {
+      // The same place's box stays (what is typed, the caret); only what it says changes.
+      const form = bubble.querySelector(".pin-form");
+      if (!form || form.dataset.key !== state.draftKey) {
+        const name = placeName(s.a);
+        bubble.innerHTML =
+          `<form class="pin-form" data-key="${esc(state.draftKey)}"><label title="${esc(boardName(boardOf(s.a.board)))}">${esc(name)}</label>` +
+          `<textarea rows="1" placeholder="${esc(t("Say how to change it…"))}" aria-label="${esc(name)}" required>${esc(state.draftText)}</textarea>` +
+          `<button type="button" class="x" title="${esc(t("Close comment"))}" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+          `<button type="button" class="up" title="${esc(t("Send comment"))}" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>` +
+          `<div class="need" role="alert" hidden>${esc(t("Write how to change it first."))}</div>`;
+        bubble.classList.add("pin-bubble");
+        growBox(bubble.querySelector("textarea"));
+      }
+      bubble.querySelector(".need").hidden = !state.draftEmpty;
+      return void placeBubble();
+    }
+    bubble.classList.remove("pin-bubble");
     const d = state.draft;
     const kept = d?.attach?.replay ? `<div class="dim with">${esc(t("what you did and the picture go with it"))}</div>` : "";
     bubble.innerHTML = s.draft
@@ -948,6 +1216,8 @@ async function showGame(id) {
   async function keepDraft(but = null) {
     const before = state.draft;
     if (!before) return;
+    // Embedded, the box's words stay with their place (`draftText`) and go only when sent.
+    if (EMBED) return void dropDraft(but);
     const text = (state.texts.new ?? "").trim();
     dropDraft(but);
     if (!text) return;
@@ -969,6 +1239,7 @@ async function showGame(id) {
     state.place = null;
     renderMarks();
     renderPanel();
+    if (EMBED) backToBoard();
   }
 
   function renderPanel() {
@@ -1002,7 +1273,7 @@ async function showGame(id) {
           (bubbleOn(null) ? `<p class="dim writing">${esc(t("Writing next to it on the board."))}</p>` : composer("new", t("What about this? Ask, or say what to change.")))
         : composer("new", t("Ask about this game, or say what to change."))) +
       `</div>` +
-      (openThreads().length === 0 ? `<p class="dim empty">${esc(t("No comments yet. Press Comment, then click on a board."))}</p>` : "") +
+      (openThreads().length === 0 ? `<p class="dim empty">${esc(EMBED ? t("No comments yet. Click a thing on a board, or drag over an area.") : t("No comments yet. Press Comment, then click on a board."))}</p>` : "") +
       (pending.length ? `<div class="sec"><b>${esc(t("Pending"))}</b><span class="n">${pending.length}</span><span>· ${esc(t("only you can see these; {key} sends them together", { key: KEY.all }))}</span></div>` + pending.map((x) => card(x)).join("") : "") +
       (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
       (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map((x) => card(x)).join("") : "");
@@ -1035,6 +1306,8 @@ async function showGame(id) {
         await act({ op: "new", anchor: draft?.anchor ?? null, attach: draft?.attach ?? null, text, send });
         // The numbers moved were said: the next comment says what moves from here.
         if (draft?.anchor?.tweaks) state.moved = {};
+        // Embedded: a new comment sent (not a reply, not one kept pending) is what the host hears.
+        if (send) tellHost("commentsSent", { items: [itemOf(draft?.anchor ?? null, text)] });
       } else await act({ op: "say", id: key.slice("reply:".length), text, send });
       if (how === "all") await sendAll();
     } catch (e) {
@@ -1046,8 +1319,16 @@ async function showGame(id) {
     renderMarks();
   }
 
+  /** A comment as the host shows what was sent: its board, its place in words, its text. */
+  const itemOf = (anchor, text) => ({ board: anchor ? boardName(boardOf(anchor.board)).slice(0, 120) : "", where: anchor ? placeName(anchor) : t("Whole game"), text: String(text).slice(0, 2000) });
+
   async function sendAll() {
-    if (inState("pending").length) await act({ op: "send-all" });
+    const pending = inState("pending");
+    if (!pending.length) return;
+    // Embedded: what goes, as the host shows it.
+    const items = EMBED ? pending.sort(byQueue).slice(0, 20).map((x) => itemOf(x.anchor, lastOf(x).text)) : null;
+    await act({ op: "send-all" });
+    if (items) tellHost("commentsSent", { items });
   }
 
   /** Saves a pending comment's new words. */
@@ -1070,7 +1351,8 @@ async function showGame(id) {
     if (state.draft) void keepDraft().then(() => (renderMarks(), renderPanel()));
     state.active = threadId;
     state.place = place;
-    page.classList.add("panel-open");
+    // Embedded, the panel is the host's to show: the thread opens in the bubble by its place.
+    if (!EMBED) page.classList.add("panel-open");
     const x = state.threads.find((th) => th.id === threadId);
     const b = x?.anchor ? boardOf(x.anchor.board) : null;
     if (b && state.focus && state.focus !== b.id) openFocus(b.id);
@@ -1104,10 +1386,31 @@ async function showGame(id) {
   }
 
   const onInput = (e) => {
+    if (EMBED && e.target.closest(".pin-form")) {
+      state.draftText = e.target.value;
+      if (state.draftEmpty && e.target.value.trim()) {
+        state.draftEmpty = false;
+        bubble.querySelector(".need").hidden = true;
+      }
+      return void growBox(e.target);
+    }
     const k = e.target.closest(".composer")?.dataset.key;
     if (k) state.texts[k] = e.target.value;
   };
   const onKeydown = (e) => {
+    if (EMBED && e.target.closest(".pin-form")) {
+      // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        return void sendDraft();
+      }
+      if (e.key === "Escape" && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        return void closeBubble();
+      }
+      return;
+    }
     const key = e.target.closest(".composer")?.dataset.key;
     if (!key) return;
     if (e.key === "Escape" && !key.startsWith("edit:") && e.currentTarget === bubble) {
@@ -1136,6 +1439,8 @@ async function showGame(id) {
     submit(key, how);
   };
   const onClick = (e) => {
+    if (EMBED && e.target.closest(".pin-form .x")) return void closeBubble();
+    if (EMBED && e.target.closest(".pin-form .up")) return void sendDraft();
     const thread = e.target.closest(".thread")?.dataset.thread;
     if (e.target.closest(".close")) return void closeBubble();
     if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
@@ -1147,7 +1452,10 @@ async function showGame(id) {
     }
     if (e.target.closest(".moment")) return void showMoment(thread);
     if (e.target.closest(".resolve")) return void act({ op: "resolve", id: thread });
-    if (e.target.closest(".send")) return void act({ op: "send", id: thread });
+    if (e.target.closest(".send")) {
+      const x = state.threads.find((th) => th.id === thread);
+      return void act({ op: "send", id: thread }).then(() => x && tellHost("commentsSent", { items: [itemOf(x.anchor, lastOf(x).text)] }), console.error);
+    }
     if (e.target.closest(".unsend")) return void act({ op: "unsend", id: thread });
     if (e.target.closest(".unsend-all")) {
       const batch = e.target.closest(".batch").dataset.batch;
@@ -1214,6 +1522,16 @@ async function showGame(id) {
   function key(e) {
     if (typing(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (EMBED) {
+      // Comments are always taken here: Esc closes the box, then the board alone, then it is the host's.
+      if (e.key === "Escape") {
+        if (bubbleSubject()) closeBubble();
+        else if (state.focus) closeFocus();
+        else tellHost("escapeUnhandled");
+        return void e.preventDefault();
+      }
+      if (e.key === "c" || e.key === "C") return;
+    }
     if (e.key === "Escape") {
       if (bubbleSubject()) closeBubble();
       else if (state.picking) setPicking(false);
@@ -1297,13 +1615,38 @@ async function showGame(id) {
   renderWorld();
   renderPanel();
   // The panel first: the canvas fits into what is left beside it.
-  if (innerWidth >= 1100) page.classList.add("panel-open");
+  if (innerWidth >= 1100 && !EMBED) page.classList.add("panel-open");
   fit();
+  if (EMBED) {
+    setPicking(true);
+    window.tomeEmbed = {
+      closeBubble: () => void closeBubble(),
+      fit: () => void (!state.focus && fit()),
+      setTheme: (theme) => void applyTheme(theme),
+      // A board shown on the canvas, selected (as tome-design's); a double-click or Enter shows it alone.
+      focusBoard: (bid) => {
+        const b = boardOf(bid);
+        if (!b) return;
+        if (state.focus) closeFocus();
+        state.selected = bid;
+        renderWorld();
+        reveal(b);
+      },
+      showPanel: (on) => {
+        page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open"));
+        placeBubble();
+      },
+      closeFocus: () => void closeFocus(),
+      sendAll: () => void sendAll(),
+    };
+    if (!state.game.boards.some((b) => b.exists)) maybeReady(true);
+    setTimeout(() => maybeReady(true), 4000);
+  }
   const asked = new URL(location.href).searchParams.get("b");
   if (asked && boardOf(asked)?.exists) openFocus(asked);
   await loadComments();
   setInterval(() => document.visibilityState === "visible" && loadComments(), 1500);
-  addEventListener("resize", () => (!state.focus ? applyView() : placeBubble()));
+  addEventListener("resize", () => (!state.focus ? (EMBED && !state.viewMoved ? fit() : applyView()) : placeBubble()));
   // An agent that stops speaking of a comment for a while no longer shows as working on it.
   setInterval(() => {
     if (!state.threads.some((x) => stateOf(x) === "taken")) return;
@@ -1311,17 +1654,38 @@ async function showGame(id) {
     renderBar();
   }, 60000);
 
+  // Embedded and out of sight (the host shows something else): no request stays open.
+  let waiting = null;
+  if (EMBED) {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) waiting?.abort();
+      else loadComments();
+    });
+  }
+  const shown = () =>
+    new Promise((go) => {
+      const on = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", on);
+        go();
+      };
+      document.addEventListener("visibilitychange", on);
+    });
+
   // Follows the game's files: a board whose files something rewrote is drawn again, marked;
   // numbers something else wrote into the tuning file go to the boards as they are.
   for (;;) {
+    if (EMBED && document.hidden) await shown();
     try {
-      const r = await api.wait(id, state.game.rev);
+      waiting = EMBED ? new AbortController() : null;
+      const r = await api.wait(id, state.game.rev, waiting?.signal);
       if (r.rev === null) {
         root.innerHTML = `<div class="center"><div>${esc(t("This game was removed."))}</div><a href="/">${esc(t("All games"))}</a></div>`;
         return;
       }
       adopt(r, brush.busy ? brush.board : null);
-    } catch {
+    } catch (e) {
+      if (EMBED && e?.name === "AbortError") continue;
       await sleep(2000);
     }
   }

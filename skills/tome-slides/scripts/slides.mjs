@@ -885,7 +885,16 @@ function ownBuild() {
   return files.map((f) => Math.floor(fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0).toString(36)).join("-");
 }
 
-const shell = new PageServer({ name: "tome-slides", kind: "slides", script: path.join(here, "slides.mjs"), home: homeDir, build: ownBuild });
+export const shell = new PageServer({
+  name: "tome-slides",
+  kind: "slides",
+  script: path.join(here, "slides.mjs"),
+  home: homeDir,
+  build: ownBuild,
+  // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a deck's page by its folder.
+  embed: true,
+  works: (ctx) => (ctx.decks ??= new Decks()).list().map((d) => ({ id: d.id, root: d.root, url: `/d/${d.id}`, title: d.title })),
+});
 
 /** Serves until the process ends. */
 export function serve(firstPort = DEFAULT_PORT) {

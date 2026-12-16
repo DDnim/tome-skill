@@ -3,7 +3,7 @@
 // and column of the sheet's file where that character is. A sheet shown alone is painted
 // too: one frame large, the palette's colours, a pencil, an eraser, a fill. A stroke is
 // shown at once and goes to the page, which has it written into the sheet's file.
-import { BOARD, MODE, clamp, el, esc, fileUrl, forwardKeys, host, pickables, pinEl, readText, t } from "/b/board.mjs";
+import { BOARD, EMBED, MODE, clamp, el, esc, fileUrl, forwardKeys, host, pickables, pinEl, readText, t } from "/b/board.mjs";
 import { paintSprite, parsePalette, parseSprite, swapped } from "/lib/formats.mjs";
 
 const grounds = new Map();
@@ -97,6 +97,11 @@ export async function art({ root, game, kind, arg }) {
 
 /** The brush's tools: what each is called, and its key. */
 const TOOLS = [["pencil", t("Pencil"), "B"], ["eraser", t("Eraser"), "E"], ["fill", t("Fill"), "G"], ["pick", t("Take a colour"), "I"]];
+/**
+ * Embedded in an app the page always takes comments, so a sheet being painted holds them off,
+ * and one tool more takes a comment on the pixels pointed at instead of painting them.
+ */
+const KIT = EMBED ? [...TOOLS, ["comment", t("Comment"), "C"]] : TOOLS;
 
 function showSheet(root, arg, palette, first) {
   let text = first;
@@ -356,7 +361,7 @@ function showSheet(root, arg, palette, first) {
             <div class="pad"><canvas class="big"></canvas></div>
             <div class="kit">
               <div class="tools">
-                ${TOOLS.map(([tool, name, key]) => `<button data-tool="${tool}"${tool === "eraser" && clear === null ? " disabled" : ""}>${esc(name)}<kbd>${key}</kbd></button>`).join("")}
+                ${KIT.map(([tool, name, key]) => `<button data-tool="${tool}"${tool === "eraser" && clear === null ? " disabled" : ""}>${esc(name)}<kbd>${key}</kbd></button>`).join("")}
                 <button data-do="undo">${esc(t("Undo"))}<kbd>${mod}Z</kbd></button>
                 <button data-do="redo">${esc(t("Redo"))}<kbd>⇧${mod}Z</kbd></button>
               </div>
@@ -421,7 +426,7 @@ function showSheet(root, arg, palette, first) {
       for (const b of board.querySelectorAll(".ink"))
         b.addEventListener("click", () => {
           ed.ink = b.dataset.ch;
-          if (ed.tool === "eraser" || ed.tool === "pick") ed.tool = "pencil";
+          if (ed.tool === "eraser" || ed.tool === "pick" || ed.tool === "comment") ed.tool = "pencil";
           keep();
           refresh();
         });
@@ -449,6 +454,7 @@ function showSheet(root, arg, palette, first) {
       paint(s.canvas, swapped(sheet, palette, s.name)[sheet.order[0]], sheet.w, sheet.h, Math.max(1, Math.floor(z() / 2)));
       picks.mark(s.cell, { key: `swap:${s.name}`, place: { file: arg, line: sheet.swaps[s.name].line, what: `swap ${s.name}` } });
     }
+    if (EMBED) host.hold(Boolean(big) && ed.tool !== "comment");
     if (!big) return;
     drawBig();
     const f = sheet.frames[ed.frame];
@@ -528,8 +534,8 @@ function showSheet(root, arg, palette, first) {
     refresh();
   });
   forwardKeys((e) => {
-    if (!big || host.picking) return false;
-    const tool = TOOLS.find(([, , key]) => key === e.key.toUpperCase());
+    if (!big || (host.picking && !EMBED)) return false;
+    const tool = KIT.find(([, , key]) => key === e.key.toUpperCase());
     if (!tool || (tool[0] === "eraser" && clear === null)) return false;
     setTool(tool[0]);
     return true;

@@ -88,6 +88,23 @@ const zh = {
   "Waiting for the presentation…": "等演示开始……",
   "The presentation window is closed.": "演示窗口已经关了。",
   "{n} steps": "{n} 步",
+  "No comments yet. Click an element or drag over an area of a slide.": "还没有批注。点幻灯片上的元素或拖出区域，直接提修改。",
+  "Click an element on the slide or drag over an area to say what to change; ← → for the other slides.": "点幻灯片上的元素或拖出区域，直接写修改意见；← → 换页",
+  "→ or a click: next. ←: back. C: comment. Esc: exit.": "→ 或点一下：下一步。←：上一步。C：评论。Esc：退出。",
+  "Say how to change it…": "说说怎么改…",
+  "Close comment": "关闭批注",
+  "Send comment": "发送批注",
+  "Write how to change it first.": "先写上要怎么改。",
+  "Whole slide": "整页",
+  "Button": "按钮",
+  "Link": "链接",
+  "Input": "输入框",
+  "Image": "图片",
+  "Heading": "标题",
+  "Text": "文字",
+  "Element": "元素",
+  "List": "列表",
+  "Comment on the slide": "批注幻灯片",
 };
 const ja = {
   "Decks": "スライド",
@@ -168,9 +185,55 @@ const ja = {
   "Waiting for the presentation…": "プレゼンの開始を待っています…",
   "The presentation window is closed.": "プレゼンのウィンドウは閉じられました。",
   "{n} steps": "{n} ステップ",
+  "No comments yet. Click an element or drag over an area of a slide.": "コメントはまだありません。スライドの要素をクリックするか範囲をドラッグして、直してほしいことを書きます。",
+  "Click an element on the slide or drag over an area to say what to change; ← → for the other slides.": "スライドの要素をクリックするか範囲をドラッグして、直してほしいことを書く。← → でページ送り",
+  "→ or a click: next. ←: back. C: comment. Esc: exit.": "→ かクリックで次へ。← で戻る。C でコメント。Esc で終了。",
+  "Say how to change it…": "どう直すか書く…",
+  "Close comment": "コメントを閉じる",
+  "Send comment": "コメントを送信",
+  "Write how to change it first.": "先にどう直すかを書いてください。",
+  "Whole slide": "スライド全体",
+  "Button": "ボタン",
+  "Link": "リンク",
+  "Input": "入力欄",
+  "Image": "画像",
+  "Heading": "見出し",
+  "Text": "テキスト",
+  "Element": "要素",
+  "List": "リスト",
+  "Comment on the slide": "スライドにコメント",
 };
 export const tables = { zh, ja };
-const language = navigator.language || "en";
+// ---- embedded in an app ----
+// `?embed=team`, or a host object an app put in before the page's scripts
+// (`window.tomeHost`: `{embed, lang, theme, post(message)}`). Then the page is
+// only the deck: no bar, no panel unless the host asks, always taking a
+// comment, the host's colours and language; it tells the host what happens
+// (`post`) and the host drives it (`window.tomeEmbed`). Without either,
+// nothing below changes the page.
+const host = window.tomeHost ?? null;
+const EMBED = new URLSearchParams(location.search).get("embed") === "team" || Boolean(host?.embed);
+/** Tells the host (embedded, through the `post` it put in): `ready`, `commentsSent`, `escapeUnhandled`, `bubble`, `board`, `counts`, `serverLost`, `serverBack`. */
+function tell(type, more = {}) {
+  if (!EMBED || typeof host?.post !== "function") return;
+  try {
+    host.post({ type, ...more });
+  } catch {
+    // The host is gone: nobody to tell.
+  }
+}
+/** The host's colours and fonts: CSS variables on the page (`--bg`, `--canvas`…) and its scheme. */
+function applyTheme(theme) {
+  if (!EMBED || !theme) return;
+  const style = document.documentElement.style;
+  for (const [k, v] of Object.entries(theme.vars ?? {})) if (k.startsWith("--")) style.setProperty(k, String(v));
+  if (theme.scheme === "dark" || theme.scheme === "light") style.setProperty("color-scheme", theme.scheme);
+}
+if (EMBED) {
+  document.documentElement.classList.add("embed");
+  applyTheme(host?.theme);
+}
+const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
   let out = tables[lang]?.[text] ?? text;
@@ -181,8 +244,23 @@ function t(text, values = {}) {
 // ---- the server ----
 
 const WRITE = { "content-type": "application/json", "x-tome-slides": "1" };
+/** Embedded: the page's server stopped answering (told once), then answered again. */
+let lost = false;
 async function call(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (e) {
+    if (EMBED && e?.name !== "AbortError" && !lost) {
+      lost = true;
+      tell("serverLost");
+    }
+    throw e;
+  }
+  if (lost) {
+    lost = false;
+    tell("serverBack");
+  }
   let body = null;
   try {
     body = await res.json();
@@ -200,7 +278,7 @@ const q = (params) => new URLSearchParams(params).toString();
 const api = {
   decks: () => call("/api/decks"),
   deck: (id) => call("/api/deck?" + q({ id })),
-  wait: (id, rev) => call("/api/wait?" + q({ id, rev })),
+  wait: (id, rev, signal) => call("/api/wait?" + q({ id, rev }), signal ? { signal } : undefined),
   comments: (id) => call("/api/comments?" + q({ id })),
   comment: (id, body) => call("/api/comments?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
 };
@@ -221,17 +299,34 @@ const typing = (e) => e.target.closest?.("input, textarea, select, [contentedita
 const frameHtml = (title) => `<iframe sandbox="allow-scripts" tabindex="-1" title="${esc(title)}"></iframe>`;
 const gone = (text) => (root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All decks"))}</a></div>`);
 
+/** Embedded: the wait in flight, aborted when the page goes out of sight (no request stays open then). */
+let waiting = null;
+if (EMBED) document.addEventListener("visibilitychange", () => document.hidden && waiting?.abort());
+/** Until the page is in sight again. */
+const inSight = () =>
+  new Promise((go) => {
+    const on = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", on);
+      go();
+    };
+    document.addEventListener("visibilitychange", on);
+  });
+
 /** Follows a deck: calls `changed(deck)` each time its files change, until it is removed. */
 async function follow(id, deck, changed) {
   for (;;) {
+    if (EMBED && document.hidden) await inSight();
     try {
-      const r = await api.wait(id, deck.rev);
+      waiting = EMBED ? new AbortController() : null;
+      const r = await api.wait(id, deck.rev, waiting?.signal);
       if (r.rev === null) return gone(t("This deck was removed."));
       if (r.rev === deck.rev) continue;
       const before = deck;
       deck = r;
       changed(r, before);
-    } catch {
+    } catch (e) {
+      if (EMBED && e?.name === "AbortError") continue;
       await sleep(2000);
     }
   }
@@ -270,6 +365,14 @@ function keyAction(e) {
   return null;
 }
 const CLOCK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const X_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const UP_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+/** A box as tall as what it holds (up to its limit). */
+function growBox(box) {
+  if (!box) return;
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 120) + "px";
+}
 const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.3 2.3 4.9-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // ---- the list ----
@@ -299,6 +402,12 @@ async function showList() {
   };
   await load();
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && load());
+  if (EMBED) {
+    // Embedded, the list is only a way to a deck: Esc is the host's, and it hears the list is there.
+    window.tomeEmbed = { setTheme: applyTheme, closeBubble: () => {} };
+    document.addEventListener("keydown", (e) => e.key === "Escape" && tell("escapeUnhandled"));
+    tell("ready", { boards: 0 });
+  }
 }
 
 // ---- one deck ----
@@ -335,7 +444,7 @@ async function showDeck(id) {
         <nav class="rail"></nav>
         <main class="main">
           <div class="stage">
-            <div class="room"><div class="sizer"><div class="screen"></div><div class="marks"></div></div></div>
+            <div class="room"><div class="sizer"><div class="screen"${EMBED ? ` role="img" aria-label="${esc(t("Comment on the slide"))}"` : ""}></div><div class="marks"></div></div></div>
             <div class="empty" hidden>${esc(t("No slides yet."))}</div>
             <div class="hint" hidden></div>
           </div>
@@ -379,12 +488,19 @@ async function showDeck(id) {
     steps: {},
     present: null,
     touched: new Set(),
+    // Embedded: the words being written in the box by the place, and the place they are for ("": none); another place starts empty.
+    draftKey: "",
+    draftText: "",
+    // Embedded: the empty box was sent (it says what it needs).
+    draftEmpty: false,
   };
   const slides = () => state.deck.slides;
   const shown = () => slides().filter((s) => s.exists);
   const slideOf = (file) => slides().find((s) => s.file === file) ?? null;
   const numberOf = (file) => slides().findIndex((s) => s.file === file) + 1;
   const slideName = (s) => (s ? s.title || s.file : "");
+  /** A slide as the host shows it: its title, or `Slide n`. */
+  const slideLabel = (file) => slideOf(file)?.title || (numberOf(file) ? t("Slide {n}", { n: numberOf(file) }) : file);
   const openThreads = () => state.threads.filter((x) => !x.resolved);
   const inState = (st) => openThreads().filter((x) => stateOf(x) === st);
   const size = () => state.deck.size;
@@ -392,6 +508,8 @@ async function showDeck(id) {
 
   // -- the bar --
 
+  /** Embedded: the counts the host last heard. */
+  let toldCounts = "";
   function renderBar() {
     const d = state.deck;
     document.title = d.title;
@@ -418,6 +536,10 @@ async function showDeck(id) {
       pill.innerHTML = `<span class="dot" aria-hidden="true"></span>` + (state.listening ? esc(t("Agent Online")) : queued ? `<b>${esc(t("{n} queued", { n: queued }))}</b> · ${esc(t("Agent Offline"))}` : esc(t("Agent Offline")));
     }
     const pending = inState("pending").length;
+    if (EMBED && toldCounts !== `${pending}/${n}`) {
+      toldCounts = `${pending}/${n}`;
+      tell("counts", { pending, open: n });
+    }
     const pres = page.querySelector(".present");
     for (const b of [sendAllButton, pres?.querySelector(".p-sendall")]) {
       if (!b) continue;
@@ -493,6 +615,8 @@ async function showDeck(id) {
     if (!sl) return;
     state.current = file;
     state.changed.delete(file);
+    // Embedded, the box goes with its slide (its words stay with the place, for a click there again).
+    if (EMBED && state.draft && state.draft.slide !== file) state.draft = null;
     const url = new URL(location.href);
     url.searchParams.set("s", String(numberOf(file)));
     url.searchParams.delete("present");
@@ -500,6 +624,7 @@ async function showDeck(id) {
     renderMain(false);
     renderRail();
     renderBar();
+    if (EMBED) renderPanel();
     if (scroll) thumbs.get(file)?.node.scrollIntoView({ block: "nearest" });
   }
 
@@ -558,7 +683,7 @@ async function showDeck(id) {
     layer.innerHTML = "";
     const file = state.current;
     const spot = (r, look = "") => {
-      const s = el(`<div class="spot${look}"></div>`);
+      const s = el(`<div class="spot${look}">${EMBED && look === " draft" ? "<i></i><i></i><i></i><i></i>" : ""}</div>`);
       Object.assign(s.style, { left: r[0] + "px", top: r[1] + "px", width: Math.max(r[2], 4) + "px", height: Math.max(r[3], 4) + "px" });
       layer.append(s);
     };
@@ -603,7 +728,7 @@ async function showDeck(id) {
     const node = el(`
       <div class="present">
         <div class="present-body">
-          <div class="present-stage"><div class="device"></div><div class="blank" hidden></div><div class="present-end" hidden>${esc(t("End of the deck. Esc to exit."))}</div><div class="present-tip">${esc(t("→ or a click: next. ←: back. S: speaker view. C: comment. Esc: exit."))}</div></div>
+          <div class="present-stage"><div class="device"></div><div class="blank" hidden></div><div class="present-end" hidden>${esc(t("End of the deck. Esc to exit."))}</div><div class="present-tip">${esc(EMBED ? t("→ or a click: next. ←: back. C: comment. Esc: exit.") : t("→ or a click: next. ←: back. S: speaker view. C: comment. Esc: exit."))}</div></div>
         </div>
         <div class="present-bar">
           <button class="exit">${esc(t("Exit"))}<kbd>Esc</kbd></button>
@@ -634,17 +759,27 @@ async function showDeck(id) {
     });
     new ResizeObserver(layoutPresent).observe(node.querySelector(".present-stage"));
     setTimeout(() => node.querySelector(".present-tip")?.classList.add("gone"), 4000);
-    // Full screen when the browser lets it (a click or a key asked for it).
-    document.documentElement.requestFullscreen?.().then(
-      () => state.present && (state.present.full = true),
-      () => {},
-    );
+    // Full screen when the browser lets it (a click or a key asked for it); embedded, the host's canvas is the screen.
+    if (!EMBED)
+      document.documentElement.requestFullscreen?.().then(
+        () => state.present && (state.present.full = true),
+        () => {},
+      );
     presentGo(start.file, 0, "fresh");
     renderBar();
+    if (EMBED) {
+      // The box by the place goes (its words stay with the place).
+      state.draft = null;
+      renderMarks();
+      renderPanel();
+    }
+    tell("board", { open: true });
   }
 
   function closePresent() {
     if (!state.present) return;
+    // Embedded: words written in the panel while presenting are kept pending (the box by the place takes over).
+    if (EMBED && state.draft) void keepDraft();
     if (state.picking) setPicking(false);
     const was = state.present.file;
     page.classList.toggle("panel-open", state.present.panel || page.classList.contains("panel-open"));
@@ -655,6 +790,11 @@ async function showDeck(id) {
     channel?.postMessage({ type: "bye" });
     if (was) choose(was);
     renderBar();
+    if (EMBED) {
+      setPicking(true);
+      renderPanel();
+      tell("board", { open: false });
+    }
   }
   document.addEventListener("fullscreenchange", () => {
     // Leaving full screen (Esc in the browser) ends the presentation it began.
@@ -758,10 +898,11 @@ async function showDeck(id) {
     url.searchParams.set("present", String(numberOf(p.file)));
     url.searchParams.delete("s");
     history.replaceState(null, "", url);
-    tell();
+    tellSpeaker();
   }
 
-  function tell() {
+  /** Tells the speaker view where the presentation is. */
+  function tellSpeaker() {
     const p = state.present;
     if (p) channel?.postMessage({ type: "at", file: p.file, step: p.step, end: p.end, steps: state.steps, startedAt: p.startedAt });
   }
@@ -801,7 +942,7 @@ async function showDeck(id) {
         renderPanel();
       } else closePresent();
     } else if (e.key === "c" || e.key === "C") setPicking(!state.picking);
-    else if (e.key === "s" || e.key === "S") openSpeaker();
+    else if ((e.key === "s" || e.key === "S") && !EMBED) openSpeaker();
     else if (e.key === "b" || e.key === "B") {
       p.black = !p.black;
       presentChanged();
@@ -824,7 +965,7 @@ async function showDeck(id) {
     if (!state.present) return;
     state.present.startedAt ??= Date.now();
     window.open(`/d/${id}?speaker=1`, `tome-slides-speaker-${id}`, "width=1200,height=760");
-    setTimeout(tell, 600);
+    setTimeout(tellSpeaker, 600);
   }
 
   channel?.addEventListener("message", (e) => {
@@ -832,11 +973,11 @@ async function showDeck(id) {
     if (!state.present || !m) return;
     if (m.type === "hello") {
       state.present.startedAt ??= Date.now();
-      tell();
+      tellSpeaker();
     } else if (m.type === "key") presentKey({ key: m.key, shiftKey: m.shift, preventDefault() {} });
     else if (m.type === "reset") {
       state.present.startedAt = Date.now();
-      tell();
+      tellSpeaker();
     }
   });
   addEventListener("pagehide", () => channel?.postMessage({ type: "bye" }));
@@ -848,13 +989,112 @@ async function showDeck(id) {
   }
   function setPicking(on) {
     state.picking = on;
-    for (const f of iframes()) f.contentWindow?.postMessage({ tome: 1, type: "pick", on }, "*");
+    for (const f of iframes()) f.contentWindow?.postMessage({ tome: 1, type: "pick", on, ...probeLook() }, "*");
     stage.classList.toggle("picking", on);
-    hint.hidden = !on;
+    hint.hidden = !on || EMBED;
     hint.textContent = t("Click an element or drag over an area, then the next one. Esc to stop.");
     if (state.present && on) page.querySelector(".present-stage").append(hint);
     else stage.append(hint);
     renderBar();
+  }
+
+  /** Embedded: how the probe marks what is under the pointer (the host's colours). */
+  function probeLook() {
+    if (!EMBED) return {};
+    const css = getComputedStyle(document.documentElement);
+    return { embed: true, look: { line: css.getPropertyValue("--hover-line").trim(), wash: css.getPropertyValue("--sel-wash").trim() } };
+  }
+
+  // Embedded: the host hears `ready` once the slide shown drew (or after a few seconds).
+  let toldReady = false;
+  function maybeReady(late = false) {
+    if (!EMBED || toldReady) return;
+    if (!late && !slideOf(state.current)?.exists) return;
+    toldReady = true;
+    // After the next paint; a page drawn off screen paints no frame, so a timer too.
+    let said = false;
+    const go = () => {
+      if (said) return;
+      said = true;
+      tell("ready", { boards: slides().length, hint: t("Click an element on the slide or drag over an area to say what to change; ← → for the other slides.") });
+    };
+    requestAnimationFrame(() => requestAnimationFrame(go));
+    setTimeout(go, 120);
+  }
+
+  /** Embedded: a place's key (another place starts with an empty box). */
+  const placeKey = (a) => `${a.slide}|${a.element?.path ?? a.rect.map((v) => Math.round(v)).join(",")}`;
+  /** Embedded: what a place is, in a person's words (`Button “Sign in”`, `Whole slide`, `Area`). */
+  function placeName(a) {
+    if (!a.element) return t("Area") + (a.elements?.length ? " · " + t("{n} elements", { n: a.elements.length }) : "");
+    const tag = a.element.tag ?? "";
+    const [w, h] = size();
+    if (["body", "html", "main"].includes(tag) || a.rect[2] * a.rect[3] >= 0.8 * w * h) return t("Whole slide");
+    const kinds = [
+      [["button"], t("Button")],
+      [["a"], t("Link")],
+      [["input", "textarea", "select"], t("Input")],
+      [["img", "svg", "picture", "video", "canvas"], t("Image")],
+      [["ul", "ol"], t("List")],
+      [["p", "span", "label", "small", "strong", "em", "li"], t("Text")],
+      [["h1", "h2", "h3", "h4", "h5", "h6"], t("Heading")],
+    ];
+    const kind = kinds.find(([tags]) => tags.includes(tag))?.[1] ?? t("Element");
+    const words = String(a.element.text || a.element.label || "").replace(/\s+/g, " ").trim();
+    if (!words) return kind;
+    const short = words.length > 18 ? words.slice(0, 18) + "…" : words;
+    return lang === "en" ? `${kind} “${short}”` : `${kind}「${short}」`;
+  }
+  /** Embedded: a comment as the host shows it (`commentsSent`). */
+  const sentItem = (anchor, text) => ({ board: anchor ? slideLabel(anchor.slide) : state.deck.title, where: anchor ? placeName(anchor) : t("Whole deck"), text });
+
+  /** Embedded: the place clicked takes the box; another place than before starts empty, the same one keeps its words. */
+  function takePlace(next) {
+    const key = placeKey(next);
+    if (key !== state.draftKey) {
+      state.draftKey = key;
+      state.draftText = "";
+    }
+    state.draft = next;
+    state.draftEmpty = false;
+    state.active = null;
+    renderMarks();
+    renderPanel();
+    const box = bubble.querySelector(".pin-form textarea");
+    if (box) {
+      box.focus();
+      box.select();
+    }
+  }
+
+  /** Embedded: the box's words go to the agent's queue as a comment of their own; the host hears what was sent. */
+  async function sendDraft() {
+    const anchor = state.draft;
+    if (!anchor) return;
+    const text = state.draftText.trim();
+    if (!text) {
+      state.draftEmpty = true;
+      renderBubble();
+      return void bubble.querySelector(".pin-form textarea")?.focus();
+    }
+    const item = sentItem(anchor, text);
+    // At once: the box goes; taken back if the server says no.
+    state.draft = null;
+    state.draftKey = "";
+    state.draftText = "";
+    renderMarks();
+    renderPanel();
+    try {
+      await act({ op: "new", anchor, text, send: true });
+      tell("commentsSent", { items: [item] });
+    } catch (e) {
+      state.draft = anchor;
+      state.draftKey = placeKey(anchor);
+      state.draftText = text;
+      renderMarks();
+      renderPanel();
+      console.error(e);
+    }
   }
 
   /** The slide an iframe shows, from the message's source. */
@@ -874,10 +1114,11 @@ async function showDeck(id) {
       if (Number.isFinite(m.steps) && state.steps[file] !== m.steps) {
         state.steps[file] = m.steps;
         if (file === state.current) renderMain(false);
-        tell();
+        tellSpeaker();
       }
       if (inPresent) e.source.postMessage({ tome: 1, type: "present", on: true }, "*");
-      if (state.picking && !frame.closest(".thumb")) e.source.postMessage({ tome: 1, type: "pick", on: true }, "*");
+      if (state.picking && !frame.closest(".thumb")) e.source.postMessage({ tome: 1, type: "pick", on: true, ...probeLook() }, "*");
+      if (!inPresent && !frame.closest(".thumb") && file === state.current) maybeReady();
     } else if (frame.closest(".thumb")) return;
     else if (m.type === "go" && typeof m.file === "string") {
       // A link to another slide: that slide.
@@ -888,6 +1129,8 @@ async function showDeck(id) {
     else if ((m.type === "pick" || m.type === "area") && state.picking && Array.isArray(m.rect)) {
       // Interacting stays on: the next place takes the one in hand, whose words are kept pending (none: it goes).
       const next = { slide: file, rect: m.rect, element: m.type === "pick" ? m.element : null, elements: m.type === "area" ? (m.elements ?? []) : [] };
+      // Embedded, the box by the place takes it (presenting: the panel, as in the browser).
+      if (EMBED && !state.present) return void takePlace(next);
       void (async () => {
         await keepDraft();
         state.draft = next;
@@ -989,13 +1232,37 @@ async function showDeck(id) {
     return threadId === null ? Boolean(s?.draft) : s?.thread?.id === threadId;
   };
 
+  let bubbleTold = false;
   function renderBubble() {
     const s = bubbleSubject();
+    if (EMBED && Boolean(s) !== bubbleTold) {
+      bubbleTold = Boolean(s);
+      tell("bubble", { open: bubbleTold });
+    }
     if (!s) {
       bubble.hidden = true;
       bubble.innerHTML = "";
+      bubble.classList.remove("pin-bubble");
       return;
     }
+    if (EMBED && s.draft) {
+      // The same place's box stays (what is typed, the caret); only what it says changes.
+      const form = bubble.querySelector(".pin-form");
+      if (!form || form.dataset.key !== state.draftKey) {
+        const name = placeName(s.a);
+        bubble.innerHTML =
+          `<form class="pin-form" data-key="${esc(state.draftKey)}"><label title="${esc(slideLabel(s.a.slide))}">${esc(name)}</label>` +
+          `<textarea rows="1" placeholder="${esc(t("Say how to change it…"))}" aria-label="${esc(name)}" required>${esc(state.draftText)}</textarea>` +
+          `<button type="button" class="x" title="${esc(t("Close comment"))}" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+          `<button type="button" class="up" title="${esc(t("Send comment"))}" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>` +
+          `<div class="need" role="alert" hidden>${esc(t("Write how to change it first."))}</div>`;
+        bubble.classList.add("pin-bubble");
+        growBox(bubble.querySelector("textarea"));
+      }
+      bubble.querySelector(".need").hidden = !state.draftEmpty;
+      return void placeBubble();
+    }
+    bubble.classList.remove("pin-bubble");
     bubble.innerHTML = s.draft
       ? `<div class="thread on new-place"><div class="thread-head"><span class="chip pending">${esc(t("New"))}</span><span class="right"><button class="link close" title="${esc(t("Close"))} (esc)">×</button></span></div>` +
         `<div class="about">${aboutHtml(s.a)}</div>` +
@@ -1035,6 +1302,8 @@ async function showDeck(id) {
   async function keepDraft() {
     const before = state.draft;
     if (!before) return;
+    // Embedded, the box by the place keeps its words for that place; nothing is kept pending.
+    if (EMBED && !state.present) return void (state.draft = null);
     const text = (state.texts.new ?? "").trim();
     state.draft = null;
     if (!text) return;
@@ -1084,7 +1353,7 @@ async function showDeck(id) {
           (bubbleOn(null) ? `<p class="dim writing">${esc(t("Writing next to it on the slide."))}</p>` : composer("new", t("What about this part? Ask, or say what to change.")))
         : composer("new", t("Ask about this deck, or say what to change."))) +
       `</div>` +
-      (openThreads().length === 0 ? `<p class="dim empty-note">${esc(t("No comments yet. Press Comment, then click the slide."))}</p>` : "") +
+      (openThreads().length === 0 ? `<p class="dim empty-note">${esc(EMBED ? t("No comments yet. Click an element or drag over an area of a slide.") : t("No comments yet. Press Comment, then click the slide."))}</p>` : "") +
       (pending.length ? `<div class="sec"><b>${esc(t("Pending"))}</b><span class="n">${pending.length}</span><span>· ${esc(t("only you can see these; {key} sends them together", { key: KEY.all }))}</span></div>` + pending.map((x) => card(x)).join("") : "") +
       (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
       (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map((x) => card(x)).join("") : "");
@@ -1115,6 +1384,8 @@ async function showDeck(id) {
         const anchor = state.draft;
         state.draft = null;
         await act({ op: "new", anchor, text, send });
+        // Embedded: a new comment sent (not a reply, not one kept pending) is what the host hears.
+        if (send) tell("commentsSent", { items: [sentItem(anchor, text)] });
       } else await act({ op: "say", id: key.slice("reply:".length), text, send });
       if (how === "all") await sendAll();
     } catch (e) {
@@ -1126,7 +1397,12 @@ async function showDeck(id) {
   }
 
   async function sendAll() {
-    if (inState("pending").length) await act({ op: "send-all" });
+    const pending = inState("pending");
+    if (!pending.length) return;
+    // Embedded: what goes, as the host shows it.
+    const items = EMBED ? pending.sort(byQueue).slice(0, 20).map((x) => sentItem(x.anchor, lastOf(x).text)) : null;
+    await act({ op: "send-all" });
+    if (items) tell("commentsSent", { items });
   }
 
   /** Saves a pending comment's new words. */
@@ -1163,10 +1439,31 @@ async function showDeck(id) {
   }
 
   const onInput = (e) => {
+    if (EMBED && e.target.closest(".pin-form")) {
+      state.draftText = e.target.value;
+      if (state.draftEmpty && e.target.value.trim()) {
+        state.draftEmpty = false;
+        bubble.querySelector(".need").hidden = true;
+      }
+      return void growBox(e.target);
+    }
     const k = e.target.closest(".composer")?.dataset.key;
     if (k) state.texts[k] = e.target.value;
   };
   const onKeydown = (e) => {
+    if (EMBED && e.target.closest(".pin-form")) {
+      // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        return void sendDraft();
+      }
+      if (e.key === "Escape" && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        return void closeBubble();
+      }
+      return;
+    }
     const key = e.target.closest(".composer")?.dataset.key;
     if (!key) return;
     if (e.key === "Escape" && !key.startsWith("edit:") && e.currentTarget === bubble) {
@@ -1195,6 +1492,8 @@ async function showDeck(id) {
     submit(key, how);
   };
   const onClick = (e) => {
+    if (EMBED && e.target.closest(".pin-form .x")) return void closeBubble();
+    if (EMBED && e.target.closest(".pin-form .up")) return void sendDraft();
     const thread = e.target.closest(".thread")?.dataset.thread;
     if (e.target.closest(".close")) return void closeBubble();
     if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
@@ -1300,6 +1599,15 @@ async function showDeck(id) {
     if (typing(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (state.present) return presentKey(e);
+    if (EMBED) {
+      // Esc: the box first, else the host's; comments are always taken (no C).
+      if (e.key === "Escape") {
+        if (bubbleSubject()) closeBubble();
+        else tell("escapeUnhandled");
+        return void e.preventDefault();
+      }
+      if (e.key === "c" || e.key === "C") return;
+    }
     if (e.key === "p" || e.key === "P") {
       e.preventDefault();
       return openPresent(state.current, e.shiftKey);
@@ -1348,11 +1656,40 @@ async function showDeck(id) {
   const asked = Number(params.get("s"));
   const first = slides()[clamp((Number.isInteger(asked) && asked > 0 ? asked : 1) - 1, 0, Math.max(0, slides().length - 1))];
   state.current = first?.file ?? null;
-  if (innerWidth >= 1200) page.classList.add("panel-open");
+  if (innerWidth >= 1200 && !EMBED) page.classList.add("panel-open");
   renderBar();
   renderRail();
   renderMain(true);
   renderPanel();
+  if (EMBED) {
+    setPicking(true);
+    window.tomeEmbed = {
+      setTheme: (theme) => {
+        applyTheme(theme);
+        setPicking(state.picking);
+      },
+      closeBubble: () => void closeBubble(),
+      sendAll: () => void sendAll(),
+      showPanel: (on) => {
+        page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open"));
+        layoutPresent();
+      },
+      fit: () => (state.present ? layoutPresent() : layoutMain()),
+      closeFocus: () => void closePresent(),
+      // A slide by its file or its number (from 1).
+      focusBoard: (which) => {
+        const sl = typeof which === "number" ? slides()[which - 1] : slideOf(which);
+        if (!sl) return;
+        if (state.present) {
+          if (sl.exists) presentGo(sl.file, 0, "fresh");
+        } else choose(sl.file);
+      },
+    };
+    if (!slideOf(state.current)?.exists) maybeReady(true);
+    setTimeout(() => maybeReady(true), 4000);
+    // Back in sight: what changed meanwhile (the wait for the deck itself starts again by itself).
+    document.addEventListener("visibilitychange", () => !document.hidden && loadComments());
+  }
   const presented = Number(params.get("present"));
   if (Number.isInteger(presented) && presented > 0) openPresent(slides()[presented - 1]?.file ?? null);
   await loadComments();

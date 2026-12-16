@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 // Its notes go to a folder of the test's own.
 process.env.TOME_SLIDES_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-slides-home-")));
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-slides/scripts");
-const { checkDeck, cleanAnchor, Comments, Decks, handle, threadState, htmlProblems, makeDeck, printPage, readIndex, relParts, withProbe } = await import(path.join(scripts, "slides.mjs"));
+const { checkDeck, cleanAnchor, Comments, Decks, handle, shell, threadState, htmlProblems, makeDeck, printPage, readIndex, relParts, withProbe } = await import(path.join(scripts, "slides.mjs"));
 
 const PAGE = '<!doctype html><html><head><meta charset="utf-8"></head><body><p>hi</p></body></html>';
 
@@ -292,6 +292,40 @@ test("an agent at work: what it does shows, and words the person adds meanwhile 
   await post({ op: "say", id: x.id, text: "smaller again", send: true });
   t = json(await handle(ctx, req("GET", `/api/comments?id=${d.id}`))).threads[0];
   assert.deepEqual([threadState(t), t.steps.length], ["queued", 0]);
+});
+
+test("an app embeds its page and finds a deck's page by its folder (/__tome/use, /__tome/works)", async () => {
+  assert.equal(shell.embed, true);
+  const dir = folder();
+  const ctx = {};
+  const d = new Decks().add(dir);
+  const works = await shell.worksOf(ctx);
+  assert.deepEqual(works.find((w) => w.root === dir), { id: d.id, root: dir, url: `/d/${d.id}`, title: "Q3" });
+  const listed = json(await handle(ctx, req("GET", "/api/decks"))).decks.find((x) => x.root === dir);
+  assert.equal(listed.id, d.id, "/api/decks is as it was");
+});
+
+test("the page embedded: it tells the app, the app drives it, nothing waits out of sight", () => {
+  const src = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  // Only with `?embed=team` or the app's host object.
+  assert.match(src, /const EMBED = new URLSearchParams\(location\.search\)\.get\("embed"\) === "team" \|\| Boolean\(host\?\.embed\)/);
+  assert.match(src, /if \(!EMBED \|\| typeof host\?\.post !== "function"\) return;/);
+  for (const type of ["ready", "commentsSent", "escapeUnhandled", "bubble", "board", "counts", "serverLost", "serverBack"]) assert.match(src, new RegExp(`tell\\("${type}"`), type);
+  const api = src.slice(src.indexOf("window.tomeEmbed = {", src.indexOf("async function showDeck")));
+  for (const name of ["setTheme", "closeBubble", "sendAll", "showPanel", "fit", "closeFocus", "focusBoard"]) assert.match(api.slice(0, 1200), new RegExp(`\\b${name}: `), name);
+  // Out of sight the wait is aborted, and an abort is no error.
+  assert.match(src, /document\.hidden && waiting\?\.abort\(\)/);
+  assert.match(src, /if \(EMBED && e\?\.name === "AbortError"\) continue;/);
+  // The ready hint fits the app's footer.
+  const hint = src.match(/hint: t\("([^"]+)"\)/)[1];
+  assert.ok(hint.length <= 120, hint);
+  // The page's own look changes only under html.embed.
+  const css = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8");
+  const part = css.slice(css.indexOf("/* -- embedded in an app"), css.indexOf("@media print"));
+  for (const rule of part.split("\n").filter((l) => /^[^\s/@}].*\{/.test(l))) assert.match(rule, /^(html)?\.embed\b/, rule);
+  // The probe takes the app's colours only when the page says so.
+  const probe = fs.readFileSync(path.join(scripts, "page/probe.js"), "utf8");
+  assert.match(probe, /if \(m\.embed\) \{/);
 });
 
 test("every word the page says has its 中文 and 日本語", () => {

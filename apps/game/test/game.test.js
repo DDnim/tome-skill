@@ -13,7 +13,7 @@ const tmp = (name) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `tom
 process.env.TOME_GAME_HOME = tmp("home");
 process.env.TOME_GAME_LIBRARY = path.join(tmp("lib"), "library");
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-game/scripts");
-const { cleanAnchor, cleanReplay, cleanShot, Comments, Games, handle, handlePlay, paintArt, writeTuning } = await import(path.join(scripts, "game.mjs"));
+const { cleanAnchor, cleanReplay, cleanShot, Comments, Games, handle, handlePlay, paintArt, shell, writeTuning } = await import(path.join(scripts, "game.mjs"));
 const { paintSprite, parseLevel, parsePalette, parseSprite, swapped, tileAt, tilePlace } = await import(path.join(scripts, "lib/formats.mjs"));
 const { boardsOf, decodeInput, loadGame, normalizeGame, openScene, ROWS, rowsOf, Run, sameState } = await import(path.join(scripts, "lib/run.mjs"));
 const { holds, measure, spread, tally } = await import(path.join(scripts, "lib/tally.mjs"));
@@ -708,6 +708,38 @@ test("a brush on a sheet's board writes that sheet's pixels, and nothing else of
   fs.symlinkSync(outside, real);
   assert.throws(() => paintArt(root, file, name, [[0, 0, ink]]), /no file/);
   assert.equal(fs.readFileSync(outside, "utf8"), text);
+});
+
+test("an app embeds the page and finds a game's page by its folder (/__tome/use, /__tome/works)", async () => {
+  assert.equal(shell.embed, true);
+  const root = game("Embedded");
+  const ctx = {};
+  const d = new Games().add(root);
+  const works = await shell.worksOf(ctx);
+  assert.deepEqual(works.find((w) => w.root === root), { id: d.id, root, url: `/g/${d.id}`, title: "Embedded" });
+  // The works are the opened games the page's own calls see.
+  assert.ok(json(await handle(ctx, req("GET", "/api/games"))).games.some((g) => g.id === d.id && g.root === root));
+  assert.equal((await handle(ctx, req("GET", `/g/${d.id}`))).type, "text/html; charset=utf-8");
+});
+
+test("embedded, the page talks to the app, and changes nothing without it", () => {
+  const page = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  // Only `?embed=team` or the app's host object turns it on.
+  assert.match(page, /const EMBED = new URLSearchParams\(location\.search\)\.get\("embed"\) === "team" \|\| Boolean\(host\?\.embed\);/);
+  assert.match(page, /if \(!EMBED \|\| typeof host\?\.post !== "function"\) return;/);
+  const driven = page.slice(page.indexOf("window.tomeEmbed = {"), page.indexOf("};", page.indexOf("window.tomeEmbed = {")));
+  for (const name of ["setTheme", "closeBubble", "sendAll", "showPanel", "fit", "closeFocus", "focusBoard"]) assert.match(driven, new RegExp(`\\b${name}:`), name);
+  for (const type of ["ready", "commentsSent", "escapeUnhandled", "bubble", "board", "counts", "serverLost", "serverBack"]) assert.ok(page.includes(`tellHost("${type}"`), type);
+  // Out of sight, the long poll is aborted, and an abort is no error.
+  assert.match(page, /if \(document\.hidden\) waiting\?\.abort\(\);/);
+  assert.match(page, /if \(EMBED && e\?\.name === "AbortError"\) continue;/);
+  // The page's own CSS for it is all under `.embed`; the boards hear it as `embed=1`.
+  const css = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8");
+  const tail = css.slice(css.indexOf("html.embed {"));
+  for (const rule of tail.replace(/\/\*[\s\S]*?\*\//g, "").split("}").map((r) => r.trim()).filter((r) => r && !r.startsWith("@media") && r.includes("{"))) assert.match(rule, /^(html)?\.embed\b/, rule);
+  assert.ok(page.includes("...(EMBED ? { embed: 1 } : {})"));
+  const board = fs.readFileSync(path.join(scripts, "board/board.mjs"), "utf8");
+  assert.match(board, /export const EMBED = P\.get\("embed"\) === "1";/);
 });
 
 test("the page's calls are the page's only; a game's code is served from a port that has none", async () => {

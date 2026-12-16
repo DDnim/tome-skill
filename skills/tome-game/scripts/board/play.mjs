@@ -4,7 +4,7 @@
 // slider moves (the old path stays in white beside the new one). While the page takes a
 // comment, a click on a thing or a tile sends what it is, where it was written, how it
 // stood, the keys that led there and the picture of that moment.
-import { BOARD, MODE, clamp, el, esc, forwardKeys, host, pickables, pinEl, round, t } from "/b/board.mjs";
+import { BOARD, EMBED, MODE, clamp, el, esc, forwardKeys, host, pickables, pinEl, round, t } from "/b/board.mjs";
 import { parseLevel, tileAt, tilePlace } from "/lib/formats.mjs";
 import { artOf, decodeInput, openScene, Run } from "/lib/run.mjs";
 
@@ -133,7 +133,7 @@ export async function play({ root, game, load, arg }) {
     <div class="play ${focus ? "focus" : "canvas"}">
       <div class="stagebox">
         <div class="screen" tabindex="0"><canvas class="px" width="${W}" height="${H}"></canvas><canvas class="over"></canvas><div class="pins"></div></div>
-        ${focus ? `<div class="focus-hint">${esc(t("Click the picture, then play with the keys."))}</div>` : `<div class="poster-hint">${esc(t("Double-click to play"))}</div>`}
+        ${focus ? `<div class="focus-hint">${esc(EMBED ? t("Play with the keys or ▶. Stopped, click the picture to comment.") : t("Click the picture, then play with the keys."))}</div>` : `<div class="poster-hint">${esc(t("Double-click to play"))}</div>`}
       </div>
       ${
         focus
@@ -398,7 +398,10 @@ export async function play({ root, game, load, arg }) {
     ui.dirty = true;
     root.querySelector(".focus-hint:not(.crash)")?.style.setProperty("opacity", "0");
     if (!on) tellSession();
+    holdWhilePlaying();
   }
+  // Embedded, the scene shown alone takes its keys and clicks while it runs; stopped, a click on it is a comment.
+  const holdWhilePlaying = () => EMBED && focus && host.hold(ui.playing && !ui.failed);
   function seek(tick) {
     setPlaying(false);
     guard(() => run.seek(tick));
@@ -437,6 +440,7 @@ export async function play({ root, game, load, arg }) {
       }
     }
     if (ui.dirty) render();
+    holdWhilePlaying();
     requestAnimationFrame(tick);
   }
 
@@ -446,7 +450,8 @@ export async function play({ root, game, load, arg }) {
       if (e.target.closest?.("input, textarea, select") || e.metaKey || e.ctrlKey || e.altKey) return;
       if (gameCodes.has(e.code)) {
         e.preventDefault();
-        if (host.picking) return;
+        // Embedded, comments are taken while the scene is stopped: a key of the game plays it again.
+        if (host.picking && !EMBED) return;
         if (!e.repeat) {
           down.add(e.code);
           if (!ui.playing) setPlaying(true);

@@ -12,6 +12,13 @@ export const MODE = P.get("mode") === "focus" ? "focus" : "canvas";
 /** A kept result that was counted before the game's last change. */
 export const STALE = P.get("stale") === "1";
 const FROM = P.get("from");
+/**
+ * The page is embedded in an app (`?embed=team`): it always takes a comment, so a board
+ * where the person works with the pointer (a scene being played, a sheet being painted)
+ * holds the comments off while that goes on (`host.hold`), and a control (a slider, a
+ * button) stays a control.
+ */
+export const EMBED = P.get("embed") === "1";
 
 // ---- words ----
 
@@ -21,6 +28,7 @@ const zh = {
   "tick": "帧", "Reset": "还原", "Grid": "网格", "Letters": "字符", "Legend": "图例", "Frames": "帧", "Animations": "动画",
   "Colours": "换色", "Double-click to play": "双击来玩", "This board could not be shown.": "这块板显示不出来。", "nothing here": "这里没有东西",
   "Speed": "速度", "row": "行", "column": "列", "frame": "帧", "Click the picture, then play with the keys.": "点一下画面，再用键盘玩。",
+  "Play with the keys or ▶. Stopped, click the picture to comment.": "用键盘或 ▶ 来玩。暂停时点画面里的东西写修改意见。", "Comment": "批注",
   "Palette": "调色板", "No tweaks: the rules export none.": "没有可调的数值：规则里没有声明。",
   "Back to before the last thing you did": "回到上一步操作之前", "On past the next thing you did": "前进到下一步操作之后",
   "No result here.": "这里没有结果。", "counted": "统计于", "Counted before the game's last change: count it again.": "这是游戏上一次改动之前统计的：请重新统计。", "too few runs to tell": "局数太少，看不出来", "Targets": "目标", "target": "目标", "what is measured": "量的是什么", "wanted": "想要", "now": "现在", "was": "之前", "runs": "局", "of the runs were won": "的局赢了", "Stage by stage": "一关一关看", "got there": "走到这里", "passed it": "通过", "ended here": "在这里结束", "after": "过关后", "How the runs ended": "这些局是怎么结束的", "What the runs had, and what it did to winning": "这些局带着什么，对胜率有什么影响", "runs with it": "带着它的局", "won with": "带着时胜率", "won without": "不带时胜率", "difference": "相差", "is quiet": "以内算正常", "Numbers of a run": "一局的数字", "middle": "中位", "middle half": "中间一半", "least to most": "最小到最大", "seconds": "秒数",
@@ -38,6 +46,7 @@ const ja = {
   "tick": "フレーム", "Reset": "戻す", "Grid": "グリッド", "Letters": "文字", "Legend": "凡例", "Frames": "フレーム", "Animations": "アニメーション",
   "Colours": "色替え", "Double-click to play": "ダブルクリックで遊ぶ", "This board could not be shown.": "このボードを表示できません。", "nothing here": "ここには何もありません",
   "Speed": "速度", "row": "行", "column": "列", "frame": "フレーム", "Click the picture, then play with the keys.": "画面をクリックしてからキーで遊ぶ。",
+  "Play with the keys or ▶. Stopped, click the picture to comment.": "キーか ▶ で遊ぶ。止めているときは画面の物をクリックしてコメント。", "Comment": "コメント",
   "Palette": "パレット", "No tweaks: the rules export none.": "調整できる数値はありません（ルールが宣言していません）。",
   "Back to before the last thing you did": "直前の操作の前へ戻る", "On past the next thing you did": "次の操作の後へ進む",
   "No result here.": "ここに結果はありません。", "counted": "集計", "Counted before the game's last change: count it again.": "ゲームの最後の変更より前の集計です。もう一度集計してください。", "too few runs to tell": "回数が少なくて分かりません", "Targets": "目標", "target": "目標", "what is measured": "測るもの", "wanted": "ねらい", "now": "今", "was": "前回", "runs": "回", "of the runs were won": "のプレイで勝ち", "Stage by stage": "ステージごと", "got there": "到達", "passed it": "通過", "ended here": "ここで終了", "after": "通過後", "How the runs ended": "プレイの終わり方", "What the runs had, and what it did to winning": "プレイが持っていたものと、勝率への影響", "runs with it": "持っていたプレイ", "won with": "ありの勝率", "won without": "なしの勝率", "difference": "差", "is quiet": "以内は平常", "Numbers of a run": "1 プレイの数字", "middle": "中央値", "middle half": "中央の半分", "least to most": "最小〜最大", "seconds": "秒数",
@@ -78,10 +87,21 @@ const handlers = {};
 let pointer = null;
 for (const type of ["pointerdown", "pointerup"]) addEventListener(type, (e) => (pointer = [Math.round(e.clientX), Math.round(e.clientY)]), true);
 /** What the page last said: the comments of this board, the one shown, whether a comment is being taken. */
+let asked = false;
+let held = false;
 export const host = {
   threads: [],
   active: null,
+  /** A comment is taken here now: the page takes them, and the board does not hold them off. */
   picking: false,
+  /** Embedded: the board holds comments off (`on`) while the person plays or paints, and takes them again after. */
+  hold(on) {
+    held = Boolean(on);
+    const now = asked && !held;
+    if (now === host.picking) return;
+    host.picking = now;
+    for (const fn of handlers.pick ?? []) fn({ type: "pick", on: now });
+  },
   send(msg) {
     const at = (msg.type === "pick" || msg.type === "pin") && pointer && !msg.at ? { at: pointer } : {};
     if (window.parent !== window && FROM) window.parent.postMessage({ tome: 1, board: BOARD, ...msg, ...at }, FROM);
@@ -97,7 +117,10 @@ addEventListener("message", (e) => {
     host.threads = Array.isArray(m.threads) ? m.threads : host.threads;
     host.active = m.active ?? null;
   }
-  if (m.type === "hello" || m.type === "pick") host.picking = Boolean(m.picking ?? m.on);
+  if (m.type === "hello" || m.type === "pick") {
+    asked = Boolean(m.picking ?? m.on);
+    host.picking = asked && !held;
+  }
   for (const fn of handlers[m.type] ?? []) fn(m);
   if (m.type === "hello") for (const type of ["threads", "pick"]) for (const fn of handlers[type] ?? []) fn(m);
   // The page opened a comment of this board: where its pin is now, for the page's bubble.
@@ -159,6 +182,8 @@ export function pickables(root, base, { loose = () => true } = {}) {
     "click",
     (e) => {
       if (!host.picking) return;
+      // Embedded, comments are always taken: a slider, a button or a pin still does what it does.
+      if (EMBED && e.target.closest?.("input, select, textarea, button, a")) return;
       e.preventDefault();
       e.stopPropagation();
       const n = find(e.target);
@@ -209,6 +234,8 @@ export function pickables(root, base, { loose = () => true } = {}) {
 
 const root = document.getElementById("root");
 document.body.classList.add(MODE);
+// Embedded, a board on the canvas opens alone on a double-click, as its name above it does.
+if (EMBED && MODE === "canvas") addEventListener("dblclick", () => host.send({ type: "open" }));
 
 async function start() {
   const raw = JSON.parse(await readText("game.json"));

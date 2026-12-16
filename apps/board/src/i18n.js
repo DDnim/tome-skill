@@ -1,5 +1,6 @@
 // The page's own words: English in the code, 中文 and 日本語 here.
 // Excalidraw brings its own translations (`langCode`).
+import { EMBED, host } from "./embed.js";
 
 const zh = {
   "Interact": "交互",
@@ -60,6 +61,22 @@ const zh = {
   "The board could not be opened.": "画板打不开。",
   "Drawn with Excalidraw.": "画板基于 Excalidraw。",
   "Third-party licenses": "第三方许可",
+  "Draw on the board; select shapes (click or drag a box) to write how to change them": "在画板上画图；点选或框选内容后写修改意见",
+  "Say how to change it…": "说说怎么改…",
+  "Close comment": "关闭批注",
+  "Send comment": "发送批注",
+  "Write how to change it first.": "先写上要怎么改。",
+  "Area": "区域",
+  "Rectangle": "矩形",
+  "Ellipse": "椭圆",
+  "Diamond": "菱形",
+  "Arrow": "箭头",
+  "Line": "线条",
+  "Drawing": "手绘",
+  "Text": "文字",
+  "Image": "图片",
+  "Frame": "框架",
+  "Element": "图形",
 };
 
 const ja = {
@@ -121,11 +138,28 @@ const ja = {
   "The board could not be opened.": "ボードを開けません。",
   "Drawn with Excalidraw.": "ボードは Excalidraw で動いています。",
   "Third-party licenses": "サードパーティのライセンス",
+  "Draw on the board; select shapes (click or drag a box) to write how to change them": "ボードに描けます。図形をクリックか範囲で選ぶと、直してほしいことを書けます",
+  "Say how to change it…": "どう直すか書く…",
+  "Close comment": "コメントを閉じる",
+  "Send comment": "コメントを送信",
+  "Write how to change it first.": "先にどう直すかを書いてください。",
+  "Area": "範囲",
+  "Rectangle": "四角形",
+  "Ellipse": "楕円",
+  "Diamond": "ひし形",
+  "Arrow": "矢印",
+  "Line": "線",
+  "Drawing": "手描き",
+  "Text": "テキスト",
+  "Image": "画像",
+  "Frame": "フレーム",
+  "Element": "図形",
 };
 
 export const tables = { zh, ja };
 
-const language = (typeof navigator !== "undefined" && navigator.language) || "en";
+// Embedded, the app's language over the browser's.
+const language = (EMBED && host?.lang) || (typeof navigator !== "undefined" && navigator.language) || "en";
 export const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 /** Excalidraw's code for the same language. */
 export const excalidrawLang = { zh: "zh-CN", ja: "ja-JP", en: "en" }[lang];

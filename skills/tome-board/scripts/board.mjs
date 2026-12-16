@@ -700,10 +700,42 @@ function homeDir() {
   return process.env.TOME_BOARD_HOME || path.join(os.homedir(), ".tome-board");
 }
 
+/**
+ * The drawings an app can find this page by (`/__tome/works`): every drawing
+ * of the board folder (one folder of the vault, read as `/api/boards` reads
+ * it), each by its file as it really is on disk and its address on the page.
+ */
+export function worksOfBoards(boards) {
+  const out = [];
+  for (const b of boards.list()) {
+    let root;
+    try {
+      root = fs.realpathSync(path.join(boards.root, b.path));
+    } catch {
+      continue;
+    }
+    out.push({ id: b.path, root, url: "/b/" + b.name.split("/").map(encodeURIComponent).join("/"), title: b.name.split("/").pop() });
+  }
+  return out;
+}
+
 /** The page server of a vault. */
-function shellOf(vault) {
+export function shellOf(vault) {
   const root = fs.realpathSync(vault);
-  return new PageServer({ name: "tome-board", kind: "board", script: path.join(here, "board.mjs"), home: homeDir, id: shortHash(root), root: () => root, ping: "vault", args: ["--vault", root], build: ownBuild });
+  return new PageServer({
+    name: "tome-board",
+    kind: "board",
+    script: path.join(here, "board.mjs"),
+    home: homeDir,
+    id: shortHash(root),
+    root: () => root,
+    ping: "vault",
+    args: ["--vault", root],
+    build: ownBuild,
+    // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a drawing's page by its file.
+    embed: true,
+    works: (ctx) => worksOfBoards((ctx.boards ??= new Boards(root))),
+  });
 }
 
 /** Serves until the process ends. */
