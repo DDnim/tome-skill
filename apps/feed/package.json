@@ -1,0 +1,17 @@
+{
+  "name": "tome-feed-tests",
+  "private": true,
+  "description": "Builds the one vendored file of the tome-feed skill (skills/tome-feed/scripts/vendor/extract.mjs) and tests the skill. The skill itself needs no build and no packages.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "defuddle": "0.19.13",
+    "esbuild": "^0.25.0",
+    "htmlparser2": "^10.0.0",
+    "linkedom": "^0.18.12"
+  }
+}

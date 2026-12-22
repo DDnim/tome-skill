@@ -17,6 +17,7 @@ Skills for coding agents, made for Agent Tome and usable without it. Each skill 
 | `tome-game` | A game being designed, as a folder that runs: rules and picture as code, pixel art and levels as text, numbers in a file. In the browser you play a scene, stop it, take it back, move a slider and see the same keys played again under the new number, and point at a thing, a tile, a pixel or a number to comment; the agent changes the files and replies, and looks and counts for itself without a screen (a picture of any moment, hundreds of bot runs). Games start from templates and are built from engine modules in a library of your own |
 | `tome-video` | A video project segment by segment: each segment's line, voice and a still of its picture; drag the picture's elements into place (written to the project's layout at once), edit a line and the agent makes its voice again, or comment on a place in the picture and the agent changes the code and replies |
 | `tome-project` | GitHub's issues and pull requests of some repos, or a GitHub Project: Now groups what waits for you by why (reviews asked of you, pull requests that need work, ready to merge, not triaged, quiet, bots), List shows every open item checkable and grouped by milestone or Status, one item opens whole (failing checks with their log, reviews, conflicts, files); Review names the troubles; point at items, a group or a part of one and comment, and the agent answers and changes labels, assignees, milestones or a Project's fields on what you pointed at, each undoable; comments, new issues and edits it proposes, dashed, and you send them |
+| `tome-feed` | The blogs, news sites, YouTube channels and releases you follow, sorted by the agent after your own rules: worth reading (grouped by event), one line is enough, dropped, each with its reason. Open an article, translated when you ask, select a passage and ask about it; keep articles as Markdown in your own folder |
 | `tome-studio-abstract` | The runtime of studios: a studio is a skill for one kind of work (a novel, tracing a bug, pricing…) written as a `studio.json` of things, links, views (graph, timeline, board, table, manuscript), checks and moves; the runtime, copied into the studio, opens a work in the browser, where you point at a thing, a link, a field or a passage and comment, press a move the agent or a script does, and see what it changed green and undoable, its new things dashed until you take them |
 | `tome-novel` | A novel written with the agent, as a studio: characters, places, chapters, events and foreshadowing, one Markdown file each, seen as a relation graph of the characters, a story line of events by chapter, a board of chapters, a table of characters and the manuscript; point at a character, a relation or a passage and comment, or press a move (outline the next chapter, fill in a character's life, write this chapter), and the agent writes the files and replies. Rules find characters who never appear and foreshadowing left open too long. The fields are in Chinese; a sample novel is in `samples/` |
 
@@ -36,11 +37,12 @@ ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
+ln -s "$PWD/skills/tome-feed" ~/.claude/skills/tome-feed
 ln -s "$PWD/skills/tome-studio-abstract" ~/.claude/skills/tome-studio-abstract
 ln -s "$PWD/skills/tome-novel" ~/.claude/skills/tome-novel
 ```
 
-`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video`, `tome-sheet`, `tome-game`, `tome-project`, `tome-studio-abstract` and `tome-novel` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
+`tome-md`, `tome-design`, `tome-slides`, `tome-pipeline`, `tome-etl`, `tome-streamlit`, `tome-video`, `tome-sheet`, `tome-game`, `tome-project`, `tome-feed`, `tome-studio-abstract` and `tome-novel` need no build: once linked, they work (`tome-streamlit` needs a Python with Streamlit for the app). The page of `tome-board` is built once (Node 20+):
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -382,6 +384,28 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 - **Status updates and saved views**: a Project's last status update shows under its title (the agent may draft one; you apply it, and Undo deletes it), Review names one older than 7 days, and its views saved on GitHub are in the rail (`views`, `--view`), their filter passed to GitHub as written.
 - **One process per computer.** It listens on 127.0.0.1 only (4840, or the next free port up). Its own notes are in `~/.tome-project/` (`$TOME_PROJECT_HOME` moves it): the opened projects, their copies and change logs, the running process (`servers/main.json`, `kind: "project"`), the comments. It never writes in a repo and never stores a token.
 - **Tests**: `cd apps/project && npm test` (against a fake `gh` that answers from a made-up GitHub, `apps/project/test/`).
+
+## tome-feed: what you follow, sorted by your rules
+
+`scripts/feed.mjs` is both the command and the local server (Node 20+, nothing to install: `scripts/vendor/` holds the packages it uses, bundled, with their licenses). `scripts/page/` is the page: plain JavaScript, no build.
+
+```sh
+node skills/tome-feed/scripts/feed.mjs new "My feed" --in ~/notes --language en   # makes the folder and opens it; prints {"url": "http://127.0.0.1:4860/d/<id>", …}
+node skills/tome-feed/scripts/feed.mjs add https://simonwillison.net              # a site, a blog, a YouTube channel, a GitHub repo, one article, or an OPML file
+node skills/tome-feed/scripts/feed.mjs sync                                       # reads the sources
+node skills/tome-feed/scripts/feed.mjs items --new                                # what is not judged yet, with your rules and how to answer
+node skills/tome-feed/scripts/feed.mjs judge verdicts.json                        # the agent's verdicts; exits 1 while some are missing
+node skills/tome-feed/scripts/feed.mjs show 12                                    # an article's text; translate 12 FILE, save 12
+node skills/tome-feed/scripts/feed.mjs comments --wait                            # waits until you send something from the page, prints it and ends
+```
+
+- **Your folder**: `feed.json` (the sources), `rules.md` (what you want to see, a few plain lines), `saved/*.md` (the articles you kept: translation, original, and your talk with the agent). What was fetched is in `~/.tome-feed/` (`$TOME_FEED_HOME` moves it) and goes after 30 days unless saved or talked about.
+- **Who does what**: the script fetches and shows; the agent judges by `rules.md`, translates and answers. What you move by hand is never moved back, and is shown to the agent as an example next time.
+- **When**: the sources are read when you open the page (at most every 30 minutes) and on ⟳; what is new is then queued for the agent to judge.
+- **What it can follow**: anything with RSS, Atom or JSON Feed, also when the page does not name it. Not yet: pages without a feed, X, mail. A video's words need `yt-dlp`.
+- **What others write is data**: titles and articles are shown without scripts or frames, are given to the agent marked as data, and an address on your own computer or network is never fetched.
+- **One process per computer**, on 127.0.0.1 only (4860, or the next free port up).
+- Tests: `cd apps/feed && npm test` (against a site served by the test). `npm install && npm run build` there bundles `scripts/vendor/extract.mjs` again.
 
 ## tome-studio-abstract: studios
 

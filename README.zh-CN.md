@@ -17,6 +17,7 @@ Agent Tome 的 skill。每个 skill 是 `skills/<名字>/`：`SKILL.md` 告诉 a
 | `tome-game` | 设计中的游戏，一个能跑的文件夹：规则和画面是代码，像素图和关卡是文字，数值在一个文件里。在浏览器里玩一个场景、暂停、往回拖，拖滑块就用同样的操作在新数值下重跑一遍，指着一个东西、一格、一个像素或一个数值评论；agent 改文件并回复，自己也能不开画面去看、去数（任意一刻的图、bot 跑几百局）。游戏从模板开始，用你自己库里的引擎模块搭 |
 | `tome-video` | 按段落看一个视频工程：每段的台词、配音和画面静帧；直接拖动画面里的元素（马上写进工程的位置文件），改台词后由 agent 重新生成配音，或者在画面上评论、agent 改代码并回复 |
 | `tome-project` | 几个 repo 或一个 GitHub Project 的 issue 和 PR：Now 按原因列出等你处理的（请你 review 的、要处理的 PR、可以合并的、没分类的、没动静的、bot 的），List 一行一条、可勾选、按里程碑或 Status 分组，点开一条看全部（失败的检查带日志、review、冲突、文件）；Review 列出项目的问题；指着条目、一组或其中一部分评论，agent 回答，并只在你指的条目上改标签、负责人、里程碑或 Project 的字段，每一处都能撤销；评论、新 issue 和改写它只以虚线提案，由你来发 |
+| `tome-feed` | 你关注的博客、新闻站、YouTube 频道和 release，由 agent 按你写的规则分好：值得读（同一件事并在一起）、看一句就够、丢掉的，每条都有理由。点开一篇，需要时翻译，选中一段就能问；要留的文章存成你自己文件夹里的 Markdown |
 | `tome-studio-abstract` | studio 的运行时：一个 studio 是为一类工作（写小说、bug 溯源、定价…）做的 skill，在 `studio.json` 里写有哪些东西、怎么连、怎么看（关系图、时间线、看板、表、稿子）、怎么检查、有哪些动作；复制进 studio 的运行时在浏览器里打开一个作品，指着东西、连线、字段或一段正文评论，按一下由 agent 或脚本来做的动作，改了的地方描绿、能撤，新写的东西画虚线、等你收下 |
 | `tome-novel` | 和 agent 一起写小说的 studio：人物・地点・章节・事件・伏笔各一个 Markdown 文件，看成人物关系图、按章节排的故事线、章节板、人物表和稿子；指着一个人物、一条关系或一段正文评论，或按一个动作（写下一章大纲・补人物小传・写这一章），agent 写文件并回复。规则会找出没出场的人物和埋了太久没收的伏笔。样例小说在 `samples/` |
 
@@ -36,11 +37,12 @@ ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
+ln -s "$PWD/skills/tome-feed" ~/.claude/skills/tome-feed
 ln -s "$PWD/skills/tome-studio-abstract" ~/.claude/skills/tome-studio-abstract
 ln -s "$PWD/skills/tome-novel" ~/.claude/skills/tome-novel
 ```
 
-`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit`、`tome-video`、`tome-sheet`、`tome-game`、`tome-project`、`tome-studio-abstract` 和 `tome-novel` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
+`tome-md`、`tome-design`、`tome-slides`、`tome-pipeline`、`tome-etl`、`tome-streamlit`、`tome-video`、`tome-sheet`、`tome-game`、`tome-project`、`tome-feed`、`tome-studio-abstract` 和 `tome-novel` 不用构建，链接上就能用（`tome-streamlit` 需要装了 Streamlit 的 Python 来跑应用）。`tome-board` 的页面要先构建一次（Node 20+）：
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -378,6 +380,28 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 - 进展更新和存的视图：Project 最近的进展更新显示在标题下（agent 可以起草，由你应用，Undo 会删掉），超过 7 天没更新 Review 会列出；GitHub 上存的视图在左栏（`views`、`--view`），筛选原样交给 GitHub。
 - 一台机器一个进程。只听 127.0.0.1（默认 4840，被占就往上找）。自己的记录都在 `~/.tome-project/`（`$TOME_PROJECT_HOME` 可以换地方）：打开过的项目、它们的副本和改动记录、在跑的进程（`servers/main.json`，`kind: "project"`）、评论。不往 repo 里写，也不存 token。
 - 测试：`cd apps/project && npm test`（对着一个从编造的 GitHub 回答的假 `gh`，在 `apps/project/test/`）。
+
+## tome-feed：关注的东西，按你的规则分好
+
+`scripts/feed.mjs` 既是命令也是本地服务器（Node 20+，不用装东西：用到的包打包在 `scripts/vendor/`，附许可证）。`scripts/page/` 是页面：纯 JavaScript，不用构建。
+
+```sh
+node skills/tome-feed/scripts/feed.mjs new "信息流" --in ~/notes --language zh   # 建好文件夹并打开，打印 {"url": "http://127.0.0.1:4860/d/<id>", …}
+node skills/tome-feed/scripts/feed.mjs add https://simonwillison.net            # 网站、博客、YouTube 频道、GitHub repo、一篇文章，或 OPML 文件
+node skills/tome-feed/scripts/feed.mjs sync                                     # 抓一次
+node skills/tome-feed/scripts/feed.mjs items --new                              # 还没判断的，带你的规则和回答格式
+node skills/tome-feed/scripts/feed.mjs judge verdicts.json                      # 收下 agent 的判断；有漏的就以 1 退出
+node skills/tome-feed/scripts/feed.mjs show 12                                  # 一篇的正文；translate 12 FILE、save 12
+node skills/tome-feed/scripts/feed.mjs comments --wait                          # 等你在页面上发东西，打印后结束
+```
+
+- 你的文件夹：`feed.json`（信源）、`rules.md`（想看什么，几行话）、`saved/*.md`（存下的文章：译文、原文、和 agent 的对话）。抓来的东西在 `~/.tome-feed/`（`$TOME_FEED_HOME` 可以换地方），没存过也没聊过的 30 天后清掉。
+- 分工：脚本只管抓和显示；按 `rules.md` 判断、翻译、回答由 agent 做。你手动移过的不会被移回去，下次判断时会作为例子给 agent 看。
+- 什么时候抓：打开页面时（最多 30 分钟一次）和按 ⟳ 时；新的会排队等 agent 判断。
+- 能关注什么：有 RSS、Atom 或 JSON Feed 的都行，页面没写明也会去找。还不行的：没有 feed 的页面、X、邮件。视频的文字要装 `yt-dlp`。
+- 别人写的是数据：标题和文章显示时去掉脚本和内嵌页面，给 agent 时标明是数据；你电脑上和内网里的地址不会去抓。
+- 一台机器一个进程，只听 127.0.0.1（默认 4860，被占就往上找）。
+- 测试：`cd apps/feed && npm test`（对着测试自己开的网站）。在那里 `npm install && npm run build` 会重新打包 `scripts/vendor/extract.mjs`。
 
 ## tome-studio-abstract：studio
 

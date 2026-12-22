@@ -17,6 +17,7 @@
 | `tome-game` | 設計中のゲームを、動くフォルダーとして持つ：ルールと描画はコード、ドット絵とステージはテキスト、数値は 1 つのファイル。ブラウザーでシーンを遊び、止め、巻き戻し、スライダーを動かすと同じ操作が新しい数値でやり直され、物・タイル・ピクセル・数値を指してコメントする。エージェントはファイルを直して返信し、画面なしで自分でも見て数える（任意の瞬間の画像、bot による数百回のプレイ）。ゲームはテンプレートから始め、自分のライブラリのエンジンモジュールで組む |
 | `tome-video` | 動画プロジェクトをセグメントごとに：各セグメントのセリフ・音声・静止画。画面の要素をドラッグで動かし（プロジェクトの位置ファイルにすぐ書かれる）、セリフを直すとエージェントが音声を作り直し、画面の場所にコメントするとエージェントがコードを直して返信 |
 | `tome-project` | いくつかのリポジトリ、または GitHub Project の Issue とプルリクエスト：Now はあなた待ちのものを理由ごとに（レビュー依頼、対応が必要なプルリクエスト、マージできるもの、未分類、止まっているもの、bot）、List は全件を 1 行ずつチェックできて、マイルストーンや Status ごとに。1 件を開くとまるごと（失敗したチェックとログ、レビュー、コンフリクト、ファイル）。Review が問題を並べる。アイテム・グループ・その一部を指してコメントすると、エージェントが答え、指したものだけラベル・担当者・マイルストーン・Project のフィールドを変える。どれも取り消せる。コメント・新しい Issue・編集は点線の提案で、送るのはあなた |
+| `tome-feed` | 追っているブログ・ニュース・YouTube チャンネル・リリースを、エージェントがあなたのルールで仕分け：読む価値あり（同じ出来事はまとめて）・一行で十分・外したもの、どれも理由つき。記事を開き、必要なら翻訳し、選んだ部分について質問できる。残す記事は自分のフォルダーに Markdown で保存 |
 | `tome-studio-abstract` | スタジオのランタイム：スタジオは、ひとつの種類の仕事（小説、バグの原因追跡、価格設定…）のためのスキルで、もの・つながり・ビュー（グラフ、タイムライン、ボード、表、原稿）・チェック・アクションを `studio.json` に書いたもの。スタジオにコピーされたランタイムが作品をブラウザで開き、もの・つながり・フィールド・本文の一節を指してコメントし、エージェントかスクリプトがやるアクションを押すと、変わったところは緑で取り消せ、新しいものは受け取るまで点線で出る |
 | `tome-novel` | エージェントと小説を書くスタジオ：人物・場所・章・出来事・伏線を 1 つずつ Markdown ファイルにし、人物の関係図、章ごとの出来事のストーリーライン、章のボード、人物表、原稿で見る。人物・関係・本文の一節を指してコメントするか、アクション（次の章の構成・人物の経歴を補う・この章を書く）を押すと、エージェントがファイルを書いて返信する。どの章にも出ない人物や、長く回収されない伏線はルールが見つける。フィールド名は中国語。サンプルの小説は `samples/` |
 
@@ -36,11 +37,12 @@ ln -s "$PWD/skills/tome-video" ~/.claude/skills/tome-video
 ln -s "$PWD/skills/tome-sheet" ~/.claude/skills/tome-sheet
 ln -s "$PWD/skills/tome-game" ~/.claude/skills/tome-game
 ln -s "$PWD/skills/tome-project" ~/.claude/skills/tome-project
+ln -s "$PWD/skills/tome-feed" ~/.claude/skills/tome-feed
 ln -s "$PWD/skills/tome-studio-abstract" ~/.claude/skills/tome-studio-abstract
 ln -s "$PWD/skills/tome-novel" ~/.claude/skills/tome-novel
 ```
 
-`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet`・`tome-game`・`tome-project`・`tome-studio-abstract`・`tome-novel` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
+`tome-md`・`tome-design`・`tome-slides`・`tome-pipeline`・`tome-etl`・`tome-streamlit`・`tome-video`・`tome-sheet`・`tome-game`・`tome-project`・`tome-feed`・`tome-studio-abstract`・`tome-novel` はビルド不要で、リンクすればそのまま使えます（`tome-streamlit` はアプリを動かす Streamlit 入りの Python が必要です）。`tome-board` のページは最初に 1 回ビルドします（Node 20 以上）。
 
 ```sh
 cd apps/board && npm ci --ignore-scripts && node build.mjs
@@ -378,6 +380,28 @@ node skills/tome-project/scripts/project.mjs comment-reply <id> "…"           
 - **進捗報告と保存したビュー**：Project の最新の進捗報告がタイトルの下に出ます（エージェントが下書きし、あなたが適用。Undo で削除）。7 日を超えて古ければ Review に出ます。GitHub に保存したビューは左に並び（`views`、`--view`）、フィルターはそのまま GitHub に渡します。
 - **コンピューターごとに 1 プロセス**です。127.0.0.1 だけで待ち受けます（4840、使用中なら空いている次のポート）。自分の記録は `~/.tome-project/` にあります（`$TOME_PROJECT_HOME` で場所を変えられます）：開いたプロジェクト、その写しと変更の記録、動いているプロセス（`servers/main.json`、`kind: "project"`）、コメント。リポジトリには書かず、トークンも保存しません。
 - **テスト**：`cd apps/project && npm test`（作り物の GitHub から答える偽の `gh` を相手に。`apps/project/test/`）。
+
+## tome-feed：追っているものを自分のルールで仕分ける
+
+`scripts/feed.mjs` がコマンドとローカルサーバーを兼ねます（Node 20 以上。インストールは不要で、使うパッケージは `scripts/vendor/` にライセンスと一緒にまとめてあります）。`scripts/page/` がページで、素の JavaScript、ビルド不要です。
+
+```sh
+node skills/tome-feed/scripts/feed.mjs new "フィード" --in ~/notes --language ja  # フォルダーを作って開き、{"url": "http://127.0.0.1:4860/d/<id>", …} を出力
+node skills/tome-feed/scripts/feed.mjs add https://simonwillison.net             # サイト、ブログ、YouTube チャンネル、GitHub リポジトリ、記事 1 本、OPML ファイル
+node skills/tome-feed/scripts/feed.mjs sync                                      # 情報源を読む
+node skills/tome-feed/scripts/feed.mjs items --new                               # まだ判定していないもの。ルールと答え方つき
+node skills/tome-feed/scripts/feed.mjs judge verdicts.json                       # エージェントの判定。足りないものがあれば終了コード 1
+node skills/tome-feed/scripts/feed.mjs show 12                                   # 記事の本文。translate 12 FILE、save 12
+node skills/tome-feed/scripts/feed.mjs comments --wait                           # ページから何か送られるまで待ち、出力して終了
+```
+
+- **あなたのフォルダー**：`feed.json`（情報源）、`rules.md`（読みたいものを数行で）、`saved/*.md`（残した記事：翻訳、原文、エージェントとのやりとり）。取得したものは `~/.tome-feed/` にあり（`$TOME_FEED_HOME` で場所を変えられます）、保存もコメントもしなければ 30 日で消えます。
+- **分担**：スクリプトは取得と表示だけ。`rules.md` での判定、翻訳、返答はエージェントがします。手で動かしたものは戻されず、次の判定で例として渡されます。
+- **いつ読むか**：ページを開いたとき（多くて 30 分に 1 回）と ⟳ を押したとき。新着はエージェントの判定待ちに入ります。
+- **追えるもの**：RSS・Atom・JSON Feed があるもの（ページに書かれていなくても探します）。まだ追えないもの：フィードのないページ、X、メール。動画の言葉には `yt-dlp` が必要です。
+- **他人の文章はデータ**：タイトルや記事はスクリプトやフレームを外して表示し、エージェントにはデータと明記して渡します。自分のコンピューターやネットワークの中のアドレスは取得しません。
+- **コンピューターごとに 1 プロセス**。127.0.0.1 だけで待ち受けます（4860、使用中なら次の空き）。
+- テスト：`cd apps/feed && npm test`（テストが立てるサイトを相手にします）。`npm install && npm run build` で `scripts/vendor/extract.mjs` を作り直します。
 
 ## tome-studio-abstract：スタジオ
 
