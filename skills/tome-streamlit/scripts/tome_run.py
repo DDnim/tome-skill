@@ -8,7 +8,7 @@ app's own code that made it (the first frame under DIR that is not Streamlit's
 or an installed package's). The notes go to FILE as JSON, a moment after they
 change:
 
-    {"version": 1, "streamlit": "1.67.0", "sessions": {SESSION: {
+    {"version": 1, "streamlit": "1.67.0", "files": ["/abs/helper.py"], "sessions": {SESSION: {
         "updated": 1764206400.1, "run": 3,
         "elements": {"[0,2,1,0]": {"kind": "element", "type": "button",
                                     "file": "/abs/app.py", "line": 14, "code": "st.button(\"Refresh\")",
@@ -17,6 +17,7 @@ change:
 The key is the element's delta path (where it sits: root container, then the
 index in each block), the same path the browser holds for it. A full rerun of
 a session starts its notes over; a fragment's rerun replaces only its own.
+`files`: the app's own modules it loaded.
 
 It changes nothing in the app or in Streamlit's files: the notes are taken in
 this process only. Should Streamlit's insides differ from what it expects, it
@@ -127,9 +128,16 @@ class Notes:
             except Exception as e:  # the app goes on; the notes are a help
                 print(f"tome-streamlit: could not write {self.out}: {e}", file=sys.stderr)
 
+    def files(self) -> list[str]:
+        """The app's own modules this process loaded (a change to one changes the app)."""
+        # From the module's own dict: asking a lazy module for a name may load it.
+        found = {getattr(m, "__dict__", {}).get("__file__") for m in list(sys.modules.values())}
+        return sorted(os.path.realpath(f) for f in found if isinstance(f, str) and f.endswith(".py") and self.is_app_file(f))[:200]
+
     def write(self) -> None:
+        files = self.files()
         with self.lock:
-            data = json.dumps({"version": 1, "streamlit": self.version, "root": self.root, "pid": os.getpid(), "sessions": self.sessions}, ensure_ascii=False)
+            data = json.dumps({"version": 1, "streamlit": self.version, "root": self.root, "pid": os.getpid(), "files": files, "sessions": self.sessions}, ensure_ascii=False)
         tmp = f"{self.out}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(data)

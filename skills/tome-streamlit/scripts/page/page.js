@@ -8,6 +8,18 @@
 // ---- words ----
 
 const zh = {
+  "Say how to change it…": "说说怎么改…",
+  "File": "文件",
+  "App": "应用",
+  "Version": "版本",
+  "State": "状态",
+  "Written in": "写在",
+  "Called from": "从这里调用",
+  "Text": "文字",
+  "Label": "标签",
+  "line {n}": "第 {n} 行",
+  "lines {a}–{b}": "第 {a}–{b} 行",
+  "Mark all as seen": "都看过了",
   "Streamlit apps": "Streamlit 应用",
   "No app is open. An agent opens one with the tome-streamlit skill.": "还没有打开的应用。让 agent 用 tome-streamlit skill 打开一个。",
   "{n} open comments": "{n} 条未解决的评论",
@@ -76,6 +88,18 @@ const zh = {
   "No comments yet. Click a part of the app.": "还没有评论。点应用的一部分。",
 };
 const ja = {
+  "Say how to change it…": "どう直すか書く…",
+  "File": "ファイル",
+  "App": "アプリ",
+  "Version": "バージョン",
+  "State": "状態",
+  "Written in": "書いた場所",
+  "Called from": "呼び出し元",
+  "Text": "文字",
+  "Label": "ラベル",
+  "line {n}": "{n} 行目",
+  "lines {a}–{b}": "{a}–{b} 行目",
+  "Mark all as seen": "すべて確認済みにする",
   "Streamlit apps": "Streamlit アプリ",
   "No app is open. An agent opens one with the tome-streamlit skill.": "開いているアプリはありません。agent が tome-streamlit skill で開きます。",
   "{n} open comments": "未解決のコメント {n} 件",
@@ -173,6 +197,8 @@ if (EMBED) {
   document.documentElement.classList.add("embed");
   applyTheme(host?.theme);
 }
+/** The app draws the bar, the comments and the details itself (docs/EMBED.md, sections 9–12): it is told them. Its file is asked for only then: a server still running from before has none. */
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
 const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
@@ -219,6 +245,7 @@ const api = {
   apps: () => call("/api/apps"),
   app: (id) => call("/api/app?" + q({ id })),
   source: (id, e) => call("/api/source?" + q({ id, path: JSON.stringify(e.path ?? null), type: e.type ?? "", kind: e.kind ?? "", label: e.label ?? "", text: (e.text ?? "").slice(0, 300) })),
+  code: (id, file) => call("/api/code?" + q({ id, ...(file ? { file } : {}) })),
   comments: (id) => call("/api/comments?" + q({ id })),
   comment: (id, body) => call("/api/comments?" + q({ id }), { method: "POST", headers: WRITE, body: JSON.stringify(body) }),
 };
@@ -250,6 +277,8 @@ const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", m
 const WORKING_MS = 15 * 60 * 1000;
 /** An agent took it and spoke of it lately (comment-status), or took it lately: it works on it now. */
 const working = (x) => !x.resolved && stateOf(x) === "taken" && Date.now() - Date.parse(x.steps?.length ? x.steps[x.steps.length - 1].at : x.taken) < WORKING_MS;
+/** In a shell as narrow as a phone there is one box to write in, the shell's. */
+const ONE_BOX = () => shell.on && matchMedia("(max-width: 699px)").matches;
 /** A window too narrow for the panel beside the app (it covers it then). */
 const NARROW = () => matchMedia("(max-width: 899px)").matches;
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -265,6 +294,9 @@ function keyAction(e) {
 }
 const CLOCK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 3.4V6l1.8 1.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.3 2.3 4.9-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+const UP_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const X_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 
 // ---- the list ----
 
@@ -310,7 +342,7 @@ async function showApp(id) {
   try {
     app = await api.app(id);
   } catch (e) {
-    root.innerHTML = `<div class="center"><div>${esc(t("The app could not be opened."))} ${esc(e.message)}</div><a href="/">${esc(t("All apps"))}</a></div>`;
+    root.innerHTML = `<div class="center"><div>${esc(t("The app could not be opened."))} ${esc(e.message)}</div><a href="/" target="_top">${esc(t("All apps"))}</a></div>`;
     // Embedded: the host stops waiting; the page says what went wrong.
     if (EMBED) tell("ready");
     return;
@@ -397,6 +429,7 @@ async function showApp(id) {
       countsTold = `${pending}/${n}`;
       tell("counts", { pending, open: n });
     }
+    tellShell();
     sendAllButton.disabled = pending === 0;
     sendAllButton.innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span>` + (pending ? `<kbd>${esc(KEY.all)}</kbd>` : "");
   }
@@ -405,6 +438,7 @@ async function showApp(id) {
     const w = WIDTHS.find((x) => x.key === state.width)?.w ?? null;
     device.classList.toggle("sized", w !== null);
     device.style.width = w ? `${w}px` : "";
+    placeBubble();
   }
 
   function renderDown() {
@@ -442,16 +476,23 @@ async function showApp(id) {
     if (!EMBED) return {};
     const css = getComputedStyle(document.documentElement);
     const v = (name) => css.getPropertyValue(name).trim();
-    return { embed: true, look: { line: v("--hover-line"), wash: v("--sel-wash"), sel: v("--sel-line") } };
+    // In a shell the pins too: one look for each state, as in its list.
+    const pins = shell.on ? { queue: v("--queue"), "queue-text": v("--queue-text"), pending: v("--pending-line"), work: v("--work"), "work-text": v("--work-text"), "work-wash": v("--work-wash"), new: v("--new"), dim: v("--dim"), panel: v("--panel"), text: v("--text"), on: v("--on-mark"), sel: v("--sel") } : null;
+    return { embed: true, look: { line: v("--hover-line"), wash: v("--sel-wash"), sel: v("--sel-line"), ...(pins ? { pins } : {}) } };
   }
 
   /** Embedded: a place in the app in words, for the host ("button “Refresh” · app.py:9", "Block · column", "Area · 3 elements"). */
+  /** The line that made a part: kept with a comment's place, else looked up ({file, line, code, stack}, or null). */
+  const sourceOf = (e) => (e.source !== undefined ? e.source : e.path ? state.sources[`${e.kind}:${e.path.join(",")}`] : null) ?? null;
+  /** In a shell: what names a part, its label or a few words of its own (not a chart's axes or a table's cells). */
+  const PICTURE = /chart|frame|table|plot|figure|map|graph/i;
+  const saidBy = (e) => String(e.label || (PICTURE.test(e.type ?? "") || (e.text ?? "").length > 60 ? "" : e.text) || "").replace(/\s+/g, " ").trim();
   function placeName(a) {
     if (!a) return t("Whole app");
     const part = (e) => {
       const name = e.kind === "block" ? t("Block") + (e.type ? ` · ${e.type}` : "") : (e.type ?? e.testid ?? "");
-      const what = String(e.label || e.text || "").replace(/\s+/g, " ").trim();
-      const src = e.path ? state.sources[`${e.kind}:${e.path.join(",")}`] : null;
+      const what = shell.on ? saidBy(e) : String(e.label || e.text || "").replace(/\s+/g, " ").trim();
+      const src = sourceOf(e);
       return `${name}${what ? ` “${what.slice(0, 60)}”` : ""}${src ? ` · ${base(src.file)}:${src.line}` : ""}`;
     };
     if (a.element) return part(a.element);
@@ -483,8 +524,9 @@ async function showApp(id) {
       const busy = working(x);
       // What the agent does now shows beside its pin, unless the bubble shows it.
       const step = busy && x.steps?.length && !bubbleOn(x.id) ? x.steps[x.steps.length - 1].text : null;
-      marks.push({ n: x.n, kind: e.kind, path: e.path, on: x.id === state.active, look: busy ? "working" : ({ pending: "pending", answered: "replied" }[stateOf(x)] ?? null), step });
-      if (busy) works.push({ kind: e.kind, path: e.path });
+      marks.push({ n: x.n, kind: e.kind, path: e.path, on: x.id === state.active, look: busy ? "working" : ({ pending: "pending", answered: "replied", ...(shell.on ? { taken: "taken" } : {}) }[stateOf(x)] ?? null), step });
+      // In a shell a part with several comments being worked on has one outline.
+      if (busy && !(shell.on && works.some((w) => w.kind === e.kind && w.path.join(",") === e.path.join(",")))) works.push({ kind: e.kind, path: e.path });
     }
     const active = state.threads.find((x) => x.id === state.active);
     const spot = placeOf(state.draft) ?? placeOf(active?.anchor);
@@ -522,7 +564,7 @@ async function showApp(id) {
     const m = e.data;
     if (e.source !== frame.contentWindow || e.origin !== appOrigin || !m || m.tome !== 1) return;
     if (m.type === "ready") {
-      if (state.picking) toApp({ type: "pick", on: true, ...probeLook() });
+      if (state.picking || shell.on) toApp({ type: "pick", on: state.picking, ...probeLook() });
       sendMarks();
       if (EMBED) {
         state.shown = true;
@@ -545,6 +587,11 @@ async function showApp(id) {
         sendMarks();
         renderPanel();
         lookUp(placeOf(state.draft));
+        // In a shell every part of an area is told with its line; with no part to stand by, or on a phone, the shell's box is the one.
+        if (shell.on) {
+          for (const e of next.elements.slice(1)) lookUp(e);
+          if (ONE_BOX() || !bubblePart()) tell("compose");
+        }
         page.querySelector('.composer[data-key="new"] textarea')?.focus();
       })();
     } else if (m.type === "where") {
@@ -560,7 +607,8 @@ async function showApp(id) {
     } else if (m.type === "show") {
       const x = openThreads().find((th) => th.n === m.n);
       if (x) show(x.id);
-    } else if (m.type === "key") key({ key: m.key, preventDefault() {}, target: document.body });
+    } else if (m.type === "key" && m.all && shell.on) void sendAll();
+    else if (m.type === "key") key({ key: m.key, preventDefault() {}, target: document.body });
   });
 
   // -- the panel --
@@ -643,6 +691,8 @@ async function showApp(id) {
   /** What the bubble shows: the place in hand ({draft}), or the opened thread ({thread}); null: no bubble (no part to stand by, or it is out of sight). */
   function bubbleSubject() {
     if (!bubblePart() || !state.where) return null;
+    // In a shell: only the box for a new comment (the shell has the threads), and on a phone the shell's own.
+    if (shell.on && (!state.draft || ONE_BOX())) return null;
     return state.draft ? { draft: true, a: state.draft } : { thread: state.threads.find((th) => th.id === state.active) };
   }
   /** Whether the bubble holds that thread (null: the place in hand). */
@@ -664,6 +714,7 @@ async function showApp(id) {
       bubble.innerHTML = "";
       return;
     }
+    if (shell.on) return void renderPinForm();
     bubble.innerHTML = s.draft
       ? `<div class="thread on new-place"><div class="thread-head"><span class="chip pending">${esc(t("New"))}</span><span class="right"><button class="link close" title="${esc(t("Close"))} (esc)">×</button></span></div>` +
         `<div class="about">${aboutHtml(s.a)}</div>` +
@@ -672,6 +723,33 @@ async function showApp(id) {
         `</div>`
       : card(s.thread, true);
     placeBubble();
+  }
+
+  /** In a shell: the box by the place in hand; its words stay in it while the rest is drawn again (a word may be being composed). */
+  let formFor = null;
+  function renderPinForm() {
+    const name = placeName(state.draft);
+    if (formFor !== state.draft || !bubble.querySelector(".pin-form")) {
+      formFor = state.draft;
+      bubble.classList.add("pin-bubble");
+      bubble.innerHTML =
+        `<div class="composer pin-form" data-key="new"><label></label>` +
+        `<textarea rows="1" placeholder="${esc(t("Say how to change it…"))}">${esc(state.texts.new ?? "")}</textarea>` +
+        `<button class="close" title="${esc(t("Close"))}" aria-label="${esc(t("Close"))}">${X_ICON}</button>` +
+        `<button class="pend">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>` +
+        `<button class="submit" title="${esc(t("Send"))}" aria-label="${esc(t("Send"))}">${UP_ICON}</button></div>`;
+    }
+    const label = bubble.querySelector("label");
+    label.textContent = label.title = name;
+    bubble.querySelector("textarea").setAttribute("aria-label", name);
+    growForm();
+    placeBubble();
+  }
+  function growForm() {
+    const box = bubble.querySelector(".pin-form textarea");
+    if (!box) return;
+    box.style.height = "";
+    if (box.value) box.style.height = Math.min(box.scrollHeight, 120) + "px";
   }
 
   /** Puts the bubble beside its part (where the app says it is), inside the stage. */
@@ -690,6 +768,13 @@ async function showApp(id) {
     }
     const w = bubble.offsetWidth;
     const h = bubble.offsetHeight;
+    if (shell.on) {
+      // Under the part, or over it: parts are often as wide as the app.
+      const under = r.bottom + 8 + h <= box.bottom - 8 ? r.bottom + 8 : r.top - 8 - h >= box.top + 8 ? r.top - 8 - h : box.bottom - 8 - h;
+      bubble.style.left = clamp(r.left, box.left + 8, Math.max(box.left + 8, box.right - w - 8)) + "px";
+      bubble.style.top = Math.max(box.top + 8, under) + "px";
+      return;
+    }
     let left = r.right + 10;
     if (left + w > box.right - 8) left = r.left - w - 10;
     left = clamp(left, box.left + 8, Math.max(box.left + 8, box.right - w - 8));
@@ -717,7 +802,7 @@ async function showApp(id) {
 
   /** Closes the bubble: the place in hand kept pending (or dropped when empty), the opened thread put down. */
   async function closeBubble() {
-    if (bubbleOn(null)) await keepDraft();
+    if (bubbleOn(null) || (shell.on && state.draft)) await keepDraft();
     else state.active = null;
     state.where = null;
     sendMarks();
@@ -757,9 +842,10 @@ async function showApp(id) {
       (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
       (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map((x) => card(x)).join("") : "");
     renderBubble();
+    tellShell();
     if (focused) {
       const again = page.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
-      if (again) {
+      if (again && again !== document.activeElement) {
         again.focus();
         again.setSelectionRange(caret[0], caret[1]);
       }
@@ -778,9 +864,9 @@ async function showApp(id) {
     state.texts[key] = "";
     const onto = key.startsWith("reply:") ? state.threads.find((x) => x.id === key.slice("reply:".length)) : null;
     const send = how === "send" || (onto && stateOf(onto) === "taken");
+    const anchor = key === "new" ? state.draft : null;
     try {
       if (key === "new") {
-        const anchor = state.draft;
         state.draft = null;
         await act({ op: "new", anchor, text, send });
         // Embedded: a comment sent to the queue (not one kept pending) is what the host hears.
@@ -793,6 +879,8 @@ async function showApp(id) {
       if (how === "all") await sendAll();
     } catch (e) {
       state.texts[key] = text;
+      // In a shell the box is by its place: both come back.
+      if (shell.on && key === "new") state.draft ??= anchor;
       console.error(e);
       renderPanel();
     }
@@ -842,6 +930,7 @@ async function showApp(id) {
   const onInput = (e) => {
     const key = e.target.closest(".composer")?.dataset.key;
     if (key) state.texts[key] = e.target.value;
+    if (shell.on) growForm();
   };
   const onKeydown = (e) => {
     const key = e.target.closest(".composer")?.dataset.key;
@@ -864,7 +953,8 @@ async function showApp(id) {
       }
       return;
     }
-    const how = keyAction(e);
+    // In a shell's box ↵ sends, as in the shell's own; ⇧↵ is a new line.
+    const how = keyAction(e) ?? (shell.on && e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229 ? "send" : null);
     if (!how) return;
     e.preventDefault();
     e.stopPropagation();
@@ -918,6 +1008,172 @@ async function showApp(id) {
   }
   sendAllButton.addEventListener("click", () => sendAll());
 
+  // -- in a shell: what it is told, and what it asks for (docs/EMBED.md, sections 10 and 11) --
+
+  /** The app's code as the page read it, by file: {name, at, rev, text, seen (its text when the person last looked; null: not there then)}. */
+  const code = new Map();
+  const opened = Date.now();
+  let readingCode = false;
+  async function loadCode() {
+    if (!shell.on || readingCode) return;
+    readingCode = true;
+    try {
+      const first = code.size === 0;
+      for (const f of (await api.code(id)).files) {
+        const had = code.get(f.file);
+        if (had?.rev === f.rev) continue;
+        const { text } = await api.code(id, f.file);
+        code.set(f.file, { ...f, text, seen: had ? had.seen : !first && Date.parse(f.at) > opened ? null : text });
+        if (!had) continue;
+        // The lines moved: the place in hand is looked up again.
+        state.sources = {};
+        for (const e of [state.draft?.element, ...(state.draft?.elements ?? [])]) lookUp(e);
+      }
+      tellShell();
+    } catch {
+      // The server is away for a moment, or is one from before this call.
+    } finally {
+      readingCode = false;
+    }
+  }
+  /** What changed in a file: the lines from the first that differs to the last; the words too when they are few. */
+  function changeOf(c) {
+    const item = { id: c.file, title: c.name, at: c.at };
+    if (typeof c.seen !== "string" || typeof c.text !== "string") return item;
+    const a = c.seen.split("\n");
+    const b = c.text.split("\n");
+    let head = 0;
+    while (head < a.length && head < b.length && a[head] === b[head]) head++;
+    let end = 0;
+    while (end < a.length - head && end < b.length - head && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+    const last = b.length - end;
+    item.where = last > head + 1 ? t("lines {a}–{b}", { a: head + 1, b: last }) : t("line {n}", { n: head + 1 });
+    const before = a.slice(head, a.length - end);
+    const after = b.slice(head, last);
+    if (before.length <= 1 && after.length <= 1) Object.assign(item, { before: before.join("").trim(), after: after.join("").trim() });
+    return item;
+  }
+
+  const RELOAD = { type: "button", id: "reload", label: t("Reload") };
+  /** What `selected` says: the place in hand with the line that made it, and the app. */
+  function shellSelected() {
+    const a = state.draft;
+    const field = (label, value, mono = false) => ({ type: "field", label, value: String(value), mono });
+    const typeOf = (e) => (e.kind === "block" ? t("Block") + (e.type ? ` · ${e.type}` : "") : (e.type ?? e.testid ?? ""));
+    const lineOf = (src) => `${base(src.file)}:${src.line}`;
+    const sections = [];
+    if (a?.element) {
+      const e = a.element;
+      const src = sourceOf(e);
+      const looked = e.path && state.sources[`${e.kind}:${e.path.join(",")}`] !== undefined;
+      sections.push({
+        title: (saidBy(e) || typeOf(e)).slice(0, 80),
+        note: saidBy(e) ? typeOf(e) : "",
+        items: [
+          ...(src ? [field(t("Written in"), lineOf(src), true), ...(src.code ? [{ type: "code", text: src.code }] : [])] : looked || !e.path ? [{ type: "text", tone: "dim", text: t("line not found") }] : []),
+          ...(src?.stack ?? []).slice(1, 3).map((f) => field(t("Called from"), `${base(f[0])}:${f[1]}`, true)),
+          ...(e.key ? [field("key", e.key, true)] : []),
+          ...(e.label ? [field(t("Label"), e.label)] : []),
+          ...(e.text && e.text !== e.label && !PICTURE.test(e.type ?? "") ? [field(t("Text"), e.text.slice(0, 300))] : []),
+        ],
+      });
+    } else if (a) {
+      sections.push({
+        title: t("Area"),
+        note: t("{n} elements", { n: a.elements.length }),
+        items: a.elements.map((e) => {
+          const src = sourceOf(e);
+          return field(typeOf(e), [saidBy(e).slice(0, 60), src && lineOf(src)].filter(Boolean).join(" · "));
+        }),
+      });
+    }
+    sections.push({
+      title: t("App"),
+      items: [
+        field(t("State"), state.app.ready ? t("Running") : state.app.running ? t("Starting…") : t("Not running")),
+        field(t("File"), base(state.app.file), true),
+        ...(state.app.streamlit ? [field(t("Version"), `Streamlit ${state.app.streamlit}`)] : []),
+        ...(ONE_BOX() ? [RELOAD] : []),
+      ],
+    });
+    return { name: a ? placeName(a) : "", sections };
+  }
+
+  let shellDue = 0;
+  function tellShell() {
+    if (!shell.on || shellDue) return;
+    shellDue = setTimeout(() => {
+      shellDue = 0;
+      const changed = [...code.values()].filter((c) => c.text !== c.seen);
+      shell.tell("work", { kind: "streamlit", title: state.app.title, path: state.app.file });
+      shell.tell("tools", {
+        items: [
+          // On a phone the app is as wide as the screen anyway, and Reload is with the app's details.
+          ...(ONE_BOX() && state.width === "full" ? [] : [{ type: "choice", id: "width", options: WIDTHS.map((w) => ({ id: w.key, label: t(w.label) })), now: state.width }]),
+          ...(ONE_BOX() ? [] : [RELOAD]),
+        ],
+      });
+      shell.tell("mode", { now: state.picking ? "point" : "use" });
+      shell.tell("selected", shellSelected());
+      shell.tell("threads", shell.threads(state.threads, { active: state.active, listening: state.listening, nameOf: (a) => ({ board: "", where: a ? placeName(a) : t("Whole app") }) }));
+      shell.tell("changes", { items: changed.sort((x, y) => cmp(y.at, x.at)).map(changeOf), clear: { type: "button", id: "seen", label: t("Mark all as seen") } });
+    }, 30);
+  }
+
+  const shellAsks = {
+    setMode: (mode) => {
+      setPicking(mode === "point");
+      if (mode === "use") frame.focus();
+    },
+    act: (name, value) => {
+      if (name === "reload") load();
+      else if (name === "width" && WIDTHS.some((w) => w.key === value)) {
+        state.width = value;
+        layout();
+        renderBar();
+      } else if (name === "seen") {
+        for (const c of code.values()) c.seen = c.text;
+        tellShell();
+      }
+    },
+    say: async (text, { send = true } = {}) => {
+      const anchor = state.draft;
+      try {
+        await act({ op: "new", anchor, text, send });
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+      if (EMBED && send) tellSent([{ anchor, text }]);
+      // The place is done with, unless words of its own are still in its box.
+      if (state.draft === anchor && !(state.texts.new ?? "").trim()) state.draft = null;
+      sendMarks();
+      renderPanel();
+      return true;
+    },
+    thread: async (threadId, op, text) => {
+      if (op === "show") return void show(threadId);
+      const x = state.threads.find((y) => y.id === threadId);
+      if (!x || !["reply", "edit", "resolve", "send", "unsend", "drop"].includes(op)) return false;
+      const added = stateOf(x) === "taken";
+      try {
+        await act(op === "reply" ? { op: "say", id: threadId, text, send: true } : op === "edit" ? { op, id: threadId, text } : { op, id: threadId });
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+      if (EMBED && (op === "send" || (op === "reply" && !added))) tellSent([{ anchor: x.anchor, text: op === "send" ? lastOf(x).text : text }]);
+      sendMarks();
+      return true;
+    },
+    unpoint: async () => {
+      await closeBubble();
+      state.active = null;
+      sendMarks();
+      renderPanel();
+    },
+  };
+
   // -- the bar's buttons and the keys --
 
   toggle.addEventListener("click", () => page.classList.toggle("panel-open"));
@@ -956,9 +1212,10 @@ async function showApp(id) {
     if (typing(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (EMBED) {
+      if (shell.on && ["c", "C"].includes(e.key)) return void setPicking(!state.picking);
       // Always taking a comment: Esc closes the bubble (or puts the place in hand down), else the host's.
       if (e.key === "Escape") {
-        if (bubbleSubject()) closeBubble();
+        if (bubbleSubject() || (shell.on && (state.draft || state.active))) closeBubble();
         else if (state.draft) void keepDraft().then(() => (sendMarks(), renderPanel()));
         else tell("escapeUnhandled");
         e.preventDefault();
@@ -1010,6 +1267,7 @@ async function showApp(id) {
       if (!was.ready && state.app.ready && !down.hidden) load();
       renderBar();
       renderDown();
+      loadCode();
     } catch {
       // The server is away for a moment.
     }
@@ -1031,7 +1289,9 @@ async function showApp(id) {
       },
       showPanel: (on) => void page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open")),
       sendAll: () => void sendAll(),
+      ...(shell.on ? shellAsks : {}),
     };
+    loadCode();
     // Streamlit may take long to start: the host stops waiting after a few seconds anyway.
     setTimeout(() => maybeReady(true), 4000);
     // Out of sight and back (the host showed something else): read again at once.
@@ -1045,6 +1305,8 @@ async function showApp(id) {
   setInterval(() => document.visibilityState === "visible" && loadComments(), 1500);
   setInterval(() => document.visibilityState === "visible" && loadApp(), 3000);
   addEventListener("resize", placeBubble);
+  // In a shell a window as narrow as a phone's has one box, and no widths to choose.
+  if (shell.on) matchMedia("(max-width: 699px)").addEventListener("change", () => renderPanel());
   stage.addEventListener("scroll", placeBubble, { passive: true });
   // An agent that stops speaking of a comment for a while no longer shows as working on it.
   setInterval(() => {

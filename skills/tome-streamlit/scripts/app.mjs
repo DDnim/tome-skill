@@ -335,6 +335,35 @@ export function sourceOf(notes, el) {
   return null;
 }
 
+// ---- the app's code ----
+
+const MAX_CODE = 512 * 1024;
+
+/** The app's own code: its file, and those tome_run.py saw it load or make elements with: [{file, name, rev, at}]. */
+export function codeOf(app) {
+  const notes = readJson(sourcesFile(app.id));
+  const files = new Set(Array.isArray(notes?.files) ? notes.files : []);
+  for (const s of Object.values(notes?.sessions ?? {})) for (const n of Object.values(s?.elements ?? {})) files.add(n.file);
+  const real = (p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return null;
+    }
+  };
+  const root = real(app.cwd) ?? app.cwd;
+  const out = new Map();
+  for (const f of [app.file, ...files]) {
+    const p = typeof f === "string" ? real(f) : null;
+    const st = p && !out.has(p) ? fs.statSync(p, { throwIfNoEntry: false }) : null;
+    if (!st?.isFile()) continue;
+    const name = path.relative(root, p);
+    out.set(p, { file: p, name: name.startsWith("..") ? path.basename(p) : name, rev: `${st.mtimeMs}-${st.size}`, at: new Date(st.mtimeMs).toISOString() });
+    if (out.size >= 200) break;
+  }
+  return [...out.values()];
+}
+
 // ---- comments ----
 //
 // `<home>/comments/<app id>/comments.json`: {app (its file), next, threads}.
@@ -680,6 +709,17 @@ export async function handle(ctx, req) {
       const el = cleanElement({ path: p, type: req.query.get("type"), kind: req.query.get("kind"), label: req.query.get("label"), text: req.query.get("text") });
       return json(200, { source: sourceOf(readJson(sourcesFile(id)), el) });
     }
+    if (route === "GET /api/code") {
+      // The app's code files; with `file`, one of them: its text (null when it is too long to show).
+      const id = req.query.get("id");
+      if (id === null) return bad("id");
+      const files = codeOf(apps.get(id));
+      const file = req.query.get("file");
+      if (file === null) return json(200, { files });
+      const f = files.find((x) => x.file === file);
+      if (!f) throw new Fail("NotFound", "not a file of this app's code");
+      return json(200, { ...f, text: fs.statSync(f.file).size > MAX_CODE ? null : fs.readFileSync(f.file, "utf8") });
+    }
     if (route === "GET /api/comments") {
       const id = req.query.get("id");
       if (id === null) return bad("id");
@@ -878,6 +918,8 @@ export const shell = new PageServer({
   build: ownBuild,
   // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds an app's page by its .py file.
   embed: true,
+  // The page follows the shell's contract too (docs/EMBED.md, sections 9–12).
+  shell: true,
   works: (ctx) => (ctx.apps ??= new Apps()).list().map((a) => ({ id: a.id, root: a.file, url: `/d/${a.id}`, title: a.title })),
 });
 
