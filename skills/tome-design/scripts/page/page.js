@@ -5,8 +5,6 @@
 // of a board, on an area of it, or on the whole design. An agent that waits
 // for them answers in the thread.
 
-import { shellOf } from "/__tome/embed.js";
-
 // ---- words ----
 
 const zh = {
@@ -236,7 +234,7 @@ if (EMBED) {
   applyTheme(host?.theme);
 }
 /** The app draws the bar, the comments and the details itself (docs/EMBED.md, sections 9–12): it is told them. */
-const shell = shellOf(EMBED ? host : null, tell);
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
 const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {

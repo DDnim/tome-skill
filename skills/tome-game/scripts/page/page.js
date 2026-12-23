@@ -8,8 +8,6 @@
 // and takes comments on what a board shows: a thing, a tile, some pixels, a number, a line.
 // An agent that waits for them answers in the thread.
 
-import { shellOf } from "/__tome/embed.js";
-
 // ---- words ----
 
 const zh = {
@@ -268,7 +266,7 @@ if (EMBED) {
   applyTheme(host?.theme);
 }
 /** The app draws the bar, the comments, the numbers and the details itself (docs/EMBED.md, sections 9–12): it is told them. */
-const shell = shellOf(EMBED ? host : null, tellHost);
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tellHost) : { on: false, tell() {} };
 const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {

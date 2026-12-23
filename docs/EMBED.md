@@ -343,8 +343,8 @@ More methods of `window.tomeEmbed`, called only when they are functions:
 that are the same everywhere:
 
 ```js
-import { shellOf } from "/__tome/embed.js";
-const shell = shellOf(host, tell);
+// Asked for only in a shell: a server that still runs from before this file has no such file.
+const shell = host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
 // shell.on: a shell is there. shell.tell(type, value): only when it changed.
 shell.tell("work", { kind: "design", title, path });
 shell.tell("threads", shell.threads(state.threads, { active, listening, nameOf }));
