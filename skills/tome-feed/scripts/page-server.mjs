@@ -251,7 +251,7 @@ export class PageServer {
    * such as one inside a skill made from what it serves); stopMs: how long
    * `stop` waits for the process to end; embed: true, its page can be
    * embedded in an app (`?embed=team`, docs/EMBED.md), which `/__tome/use`
-   * says; works(ctx): the works it has open, [{id, root, url, title?}]
+   * says, and shown in the shell every skill brings (`?shell=1`); works(ctx): the works it has open, [{id, root, url, title?}]
    * (`url` a path of the page, `/d/<id>`), which `/__tome/works` answers.
    */
   constructor({ name, kind, script, home, id = "main", root = home, ping = "home", args = [], build, replace = true, stopMs = 3000, homeEnv, embed = false, works }) {
@@ -325,7 +325,7 @@ export class PageServer {
 
   /** This copy of the skill's script and page, and of this file. */
   build() {
-    return `${this.buildOf()}-${mtime(SELF)}`;
+    return [this.buildOf(), mtime(SELF), ...SHELL_FILES.map((f) => mtime(path.join(path.dirname(SELF), f)))].join("-");
   }
 
   /** What answers `/api/ping` at that port, or null. */
@@ -646,7 +646,7 @@ export function worksOf(list) {
 
 /**
  * The page server's own requests (`/__tome/…`): whether it is in use and can be embedded, the works it has
- * open, the bar's script, starting again; else not found.
+ * open, the bar's script, the shell's files, starting again; else not found.
  */
 async function own(req, shell, ctx) {
   const json = (status, v) => ({ status, type: "application/json", body: Buffer.from(JSON.stringify(v)) });
@@ -660,12 +660,53 @@ async function own(req, shell, ctx) {
     return json(200, { works: worksOf(await shell.worksOf(ctx)) });
   }
   if (req.method === "GET" && req.path === `${OWN}newer.js`) return { status: 200, type: "text/javascript; charset=utf-8", body: Buffer.from(NEWER_JS) };
+  const file = SHELL_FILES.find((f) => req.path === OWN + f);
+  if (req.method === "GET" && file) return { status: 200, type: `${file.endsWith(".css") ? "text/css" : "text/javascript"}; charset=utf-8`, body: fs.readFileSync(path.join(path.dirname(SELF), file)) };
   if (req.method === "POST" && req.path === `${OWN}restart`) {
     if (!stale) return json(409, { restarting: false, note: "its files did not change" });
     setTimeout(() => shell.restart().catch((e) => console.error(`${shell.name}: restart: ${e.message}`)), 50);
     return json(202, { restarting: true });
   }
   return { status: 404, type: TEXT, body: Buffer.from("not found\n") };
+}
+
+// ---- the shell every skill brings (docs/EMBED.md, section 13) ----
+
+/** Beside this file: the shell, its look, what it puts before the page's scripts, and the page's side of it. */
+const SHELL_FILES = ["shell.js", "shell.css", "host.js", "embed.js"];
+const SHELL_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const SHELL_HTML = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>tome</title>
+<link rel="stylesheet" href="${OWN}shell.css">
+<script src="${OWN}newer.js"></script>
+</head>
+<body>
+<div id="shell"></div>
+<script type="module" src="${OWN}shell.js"></script>
+</body>
+</html>
+`;
+/** Whether an answer is the page's own HTML (a board or a file it shows brings a policy of its own). */
+const isPage = (out) => out.status === 200 && Boolean(out.body) && /^text\/html/i.test(out.type ?? "") && !out.headers?.["Content-Security-Policy"] && !out.headers?.["X-Frame-Options"];
+
+/**
+ * The page's HTML asked for with `?shell=1`: the shell instead. Asked for by the shell's frame
+ * (`embed=team&host=shell`): the page, which only a page of the same origin may frame, with the
+ * shell's host object put in before its scripts. Anything else is left as it is.
+ */
+function inShell(req, out, csp) {
+  if (req.method !== "GET" || !isPage(out)) return out;
+  if (req.query.get("shell") === "1") return { ...out, headers: { "Content-Security-Policy": SHELL_CSP }, body: Buffer.from(SHELL_HTML) };
+  if (req.query.get("embed") !== "team" || req.query.get("host") !== "shell") return out;
+  const html = out.body.toString("utf8");
+  const at = html.search(/<\/head>/i);
+  if (at < 0) return out;
+  const policy = String(typeof csp === "function" ? csp() : csp).replace(/frame-ancestors 'none'/, "frame-ancestors 'self'");
+  return { ...out, headers: { ...out.headers, "Content-Security-Policy": policy, "X-Frame-Options": "SAMEORIGIN" }, body: Buffer.from(html.slice(0, at) + `<script src="${OWN}host.js"></script>` + html.slice(at)) };
 }
 
 /** The page's own HTML (not a board or a file it shows, which bring a policy of their own) gets the bar's script. */
@@ -705,7 +746,7 @@ function answer(req, res, { handle, csp, maxBody, ctx, shell }) {
       const pathname = decodeURIComponent(url.pathname);
       if (pathname.includes("\0")) throw new Error("nul");
       const r = { method: req.method, path: pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks), gone: () => closed, hosts: [...(ctx.hosts ?? [])] };
-      out = pathname.startsWith(OWN) && shell ? await own(r, shell, ctx) : withBar(await handle(ctx, r));
+      out = pathname.startsWith(OWN) && shell ? await own(r, shell, ctx) : withBar(shell?.embed ? inShell(r, await handle(ctx, r), csp) : await handle(ctx, r));
     } catch {
       out = { status: 400, type: TEXT, body: Buffer.from("bad request\n") };
     }

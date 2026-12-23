@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copies what every skill shares (shared/*.mjs) into each skill's scripts/
+// Copies what every skill shares (shared/*.mjs, *.js, *.css) into each skill's scripts/
 // folder, so that a skill's folder works alone when it is linked.
 // apps/page-server/test holds the copies equal to the source.
 //
@@ -15,7 +15,7 @@ const shared = path.join(repo, "shared");
 const skills = path.join(repo, "skills");
 const check = process.argv.includes("--check");
 
-const sources = fs.readdirSync(shared).filter((f) => f.endsWith(".mjs")).sort();
+const sources = fs.readdirSync(shared).filter((f) => /\.(mjs|js|css)$/.test(f)).sort();
 const targets = fs.readdirSync(skills).filter((d) => d.startsWith("tome-") && fs.statSync(path.join(skills, d, "scripts"), { throwIfNoEntry: false })?.isDirectory()).sort();
 const differ = [];
 for (const name of sources) {
