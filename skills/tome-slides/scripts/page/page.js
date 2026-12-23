@@ -10,6 +10,23 @@
 // ---- words ----
 
 const zh = {
+  "One slide": "一页",
+  "File": "文件",
+  "Comes in": "换页",
+  "Fade": "淡入",
+  "Push in": "推进来",
+  "At once": "直接换",
+  "Steps": "步数",
+  "Place": "位置",
+  "Size": "大小",
+  "Label": "标签",
+  "Slides": "页数",
+  "Present from here": "从这页演示",
+  "Present from the start": "从头演示",
+  "Point at something": "指一处",
+  "Go on presenting": "接着演示",
+  "Look at it": "看这页",
+  "Mark all as seen": "都看过了",
   "Decks": "幻灯片",
   "No deck is open. An agent opens one with the tome-slides skill.": "还没有打开的幻灯片。让 agent 用 tome-slides skill 打开一套。",
   "{n} slides": "{n} 页",
@@ -107,6 +124,23 @@ const zh = {
   "Comment on the slide": "批注幻灯片",
 };
 const ja = {
+  "One slide": "1 枚",
+  "File": "ファイル",
+  "Comes in": "切り替え",
+  "Fade": "フェード",
+  "Push in": "横から入る",
+  "At once": "すぐに切り替え",
+  "Steps": "ステップ数",
+  "Place": "位置",
+  "Size": "サイズ",
+  "Label": "ラベル",
+  "Slides": "枚数",
+  "Present from here": "ここからプレゼン",
+  "Present from the start": "最初からプレゼン",
+  "Point at something": "場所を指す",
+  "Go on presenting": "プレゼンに戻る",
+  "Look at it": "これを見る",
+  "Mark all as seen": "すべて確認済みにする",
   "Decks": "スライド",
   "No deck is open. An agent opens one with the tome-slides skill.": "開いているスライドはありません。agent が tome-slides skill で開きます。",
   "{n} slides": "{n} 枚",
@@ -233,6 +267,10 @@ if (EMBED) {
   document.documentElement.classList.add("embed");
   applyTheme(host?.theme);
 }
+/** The app draws the bar, the comments and the details itself (docs/EMBED.md, sections 9–12): it is told them. */
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
+/** In a shell on a phone: one box, the shell's; the slides in a strip over the one shown. */
+const phone = matchMedia("(max-width: 699px)");
 const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
@@ -297,7 +335,7 @@ const el = (html) => {
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const typing = (e) => e.target.closest?.("input, textarea, select, [contenteditable]");
 const frameHtml = (title) => `<iframe sandbox="allow-scripts" tabindex="-1" title="${esc(title)}"></iframe>`;
-const gone = (text) => (root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All decks"))}</a></div>`);
+const gone = (text) => (root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/" target="_top">${esc(t("All decks"))}</a></div>`);
 
 /** Embedded: the wait in flight, aborted when the page goes out of sight (no request stays open then). */
 let waiting = null;
@@ -417,7 +455,8 @@ async function showDeck(id) {
   try {
     deck = await api.deck(id);
   } catch (e) {
-    root.innerHTML = `<div class="center"><div>${esc(t("The deck could not be opened."))} ${esc(e.message)}</div><a href="/">${esc(t("All decks"))}</a></div>`;
+    root.innerHTML = `<div class="center"><div>${esc(t("The deck could not be opened."))} ${esc(e.message)}</div><a href="/" target="_top">${esc(t("All decks"))}</a></div>`;
+    if (shell.on) tell("ready", { boards: 0 });
     return;
   }
   const params = new URL(location.href).searchParams;
@@ -488,6 +527,11 @@ async function showDeck(id) {
     steps: {},
     present: null,
     touched: new Set(),
+    // In a shell: the slide the person chose, which their words are about (null: the whole deck); when each
+    // slide changed and what its notes said before ({file: {at, notes}}); what became of each export.
+    held: null,
+    changes: {},
+    exports: {},
     // Embedded: the words being written in the box by the place, and the place they are for ("": none); another place starts empty.
     draftKey: "",
     draftText: "",
@@ -550,16 +594,18 @@ async function showDeck(id) {
       pres.querySelector(".p-pick").classList.toggle("on", state.picking);
       pres.querySelector(".p-toggle").textContent = toggle.textContent;
     }
+    tellShell();
   }
 
   // -- the slides down the side --
 
   const thumbs = new Map();
-  const THUMB_W = 168;
+  const thumbW = () => (shell.on && phone.matches ? 104 : 168);
 
   function renderRail() {
     const [w, h] = size();
-    const s = THUMB_W / w;
+    const tw = thumbW();
+    const s = tw / w;
     for (const [file, th] of thumbs) {
       if (!slideOf(file)) {
         th.node.remove();
@@ -580,7 +626,7 @@ async function showDeck(id) {
       node.querySelector(".num").textContent = String(i + 1);
       node.querySelector(".tname").textContent = sl.title ?? "";
       const frame = node.querySelector(".tframe");
-      frame.style.width = THUMB_W + "px";
+      frame.style.width = tw + "px";
       frame.style.height = h * s + "px";
       const inner = node.querySelector(".tscale");
       Object.assign(inner.style, { width: w + "px", height: h + "px", transform: `scale(${s})` });
@@ -603,6 +649,7 @@ async function showDeck(id) {
     }
   }
 
+  if (shell.on) phone.addEventListener("change", renderRail);
   rail.addEventListener("click", (e) => {
     const th = e.target.closest(".thumb");
     if (th) choose(th.dataset.file);
@@ -614,9 +661,12 @@ async function showDeck(id) {
     const sl = slideOf(file);
     if (!sl) return;
     state.current = file;
+    if (shell.on) state.held = file;
     state.changed.delete(file);
     // Embedded, the box goes with its slide (its words stay with the place, for a click there again).
-    if (EMBED && state.draft && state.draft.slide !== file) state.draft = null;
+    // In a shell the words are kept pending instead.
+    if (shell.on && state.draft && state.draft.slide !== file) void keepDraft();
+    else if (EMBED && state.draft && state.draft.slide !== file) state.draft = null;
     const url = new URL(location.href);
     url.searchParams.set("s", String(numberOf(file)));
     url.searchParams.delete("present");
@@ -635,6 +685,11 @@ async function showDeck(id) {
     if (to && to.file !== state.current) choose(to.file);
   }
 
+  /** In a shell the page is a frame itself: when what has the keys goes from it, they would leave the page. Here they come back to it. */
+  function keepKeys(node) {
+    if (shell.on && node.contains(document.activeElement)) window.focus();
+  }
+
   function renderMain(again) {
     const sl = slideOf(state.current);
     page.querySelector(".empty").hidden = slides().length > 0;
@@ -651,6 +706,7 @@ async function showDeck(id) {
     } else {
       const src = fileUrl(id, sl.file, { clip: 1, r: rev(sl) });
       if (again || screen.dataset.src !== src) {
+        keepKeys(screen);
         screen.innerHTML = frameHtml(slideName(sl));
         screen.firstElementChild.src = src;
         screen.dataset.src = src;
@@ -662,6 +718,7 @@ async function showDeck(id) {
     page.querySelector(".notes .steps").textContent = n ? t("{n} steps", { n }) : "";
     layoutMain();
     renderMarks();
+    tellShell();
   }
 
   function layoutMain() {
@@ -698,7 +755,7 @@ async function showDeck(id) {
       if (busy) spot(r, " working");
       else if (x.id === state.active) spot(r);
       else if (st === "answered" && state.touched.has(file)) spot(r, " changed");
-      const look = busy ? " working" : ({ pending: " pending", answered: " replied" }[st] ?? "");
+      const look = busy ? " working" : ({ pending: " pending", answered: " replied", ...(shell.on ? { taken: " taken" } : {}) }[st] ?? "");
       const step = busy && x.steps?.length && !bubbleOn(x.id) ? `<span class="pin-step">${esc(x.steps[x.steps.length - 1].text)}</span>` : "";
       const pin = el(`<button class="pin${look}${x.id === state.active ? " on" : ""}" data-thread="${esc(x.id)}">${x.n}${step}</button>`);
       pin.style.left = clamp(r[0] + r[2], 0, w - 4) + "px";
@@ -768,8 +825,9 @@ async function showDeck(id) {
     presentGo(start.file, 0, "fresh");
     renderBar();
     if (EMBED) {
-      // The box by the place goes (its words stay with the place).
-      state.draft = null;
+      // The box by the place goes (its words stay with the place; in a shell they are kept pending).
+      if (shell.on) void keepDraft();
+      else state.draft = null;
       renderMarks();
       renderPanel();
     }
@@ -824,6 +882,10 @@ async function showDeck(id) {
     const kind = how === "back" && p.file ? transitionOf(slideOf(p.file) ?? sl) : transitionOf(sl);
     p.file = file;
     p.step = stepAt;
+    if (shell.on && how !== "same") {
+      state.held = file;
+      if (state.draft && state.draft.slide !== file) void keepDraft();
+    }
     const [w, h] = size();
     const frame = el(frameHtml(slideName(sl)));
     frame.dataset.n = String(++presentCount);
@@ -854,7 +916,11 @@ async function showDeck(id) {
         placeFrame(frame, [0, 1], !instant);
         if (old) placeFrame(old, away, !instant);
         setTimeout(() => {
-          for (const f of device.querySelectorAll("iframe")) if (f.dataset.n !== device.dataset.current) f.remove();
+          for (const f of device.querySelectorAll("iframe")) {
+            if (f.dataset.n === device.dataset.current) continue;
+            keepKeys(f);
+            f.remove();
+          }
         }, instant ? 0 : 520);
       },
       { once: true },
@@ -899,6 +965,7 @@ async function showDeck(id) {
     url.searchParams.delete("s");
     history.replaceState(null, "", url);
     tellSpeaker();
+    tellShell();
   }
 
   /** Tells the speaker view where the presentation is. */
@@ -936,7 +1003,8 @@ async function showDeck(id) {
     const p = state.present;
     const list = shown();
     if (e.key === "Escape") {
-      if (state.picking) setPicking(false);
+      if (shell.on && (state.draft || state.active)) closeBubble();
+      else if (state.picking) setPicking(false);
       else if (state.draft) {
         state.draft = null;
         renderPanel();
@@ -1024,11 +1092,14 @@ async function showDeck(id) {
 
   /** Embedded: a place's key (another place starts with an empty box). */
   const placeKey = (a) => `${a.slide}|${a.element?.path ?? a.rect.map((v) => Math.round(v)).join(",")}`;
+  /** The slide itself, no place on it (said in a shell's reply box). */
+  const isWhole = (a) => !a.element && !a.elements?.length && a.rect[2] >= size()[0] && a.rect[3] >= size()[1];
   /** Embedded: what a place is, in a person's words (`Button “Sign in”`, `Whole slide`, `Area`). */
   function placeName(a) {
+    const [w, h] = size();
+    if (isWhole(a)) return t("Whole slide");
     if (!a.element) return t("Area") + (a.elements?.length ? " · " + t("{n} elements", { n: a.elements.length }) : "");
     const tag = a.element.tag ?? "";
-    const [w, h] = size();
     if (["body", "html", "main"].includes(tag) || a.rect[2] * a.rect[3] >= 0.8 * w * h) return t("Whole slide");
     const kinds = [
       [["button"], t("Button")],
@@ -1049,8 +1120,10 @@ async function showDeck(id) {
   const sentItem = (anchor, text) => ({ board: anchor ? slideLabel(anchor.slide) : state.deck.title, where: anchor ? placeName(anchor) : t("Whole deck"), text });
 
   /** Embedded: the place clicked takes the box; another place than before starts empty, the same one keeps its words. */
-  function takePlace(next) {
+  async function takePlace(next) {
     const key = placeKey(next);
+    // In a shell, what was written for the place before is kept, not dropped.
+    if (shell.on && key !== state.draftKey) await keepDraft();
     if (key !== state.draftKey) {
       state.draftKey = key;
       state.draftText = "";
@@ -1058,9 +1131,12 @@ async function showDeck(id) {
     state.draft = next;
     state.draftEmpty = false;
     state.active = null;
+    if (shell.on) state.held = next.slide;
     renderMarks();
     renderPanel();
     const box = bubble.querySelector(".pin-form textarea");
+    // Presenting, or on a phone, there is no box beside the place: the shell's is the one.
+    if (shell.on && !box) tell("compose");
     if (box) {
       box.focus();
       box.select();
@@ -1068,7 +1144,7 @@ async function showDeck(id) {
   }
 
   /** Embedded: the box's words go to the agent's queue as a comment of their own; the host hears what was sent. */
-  async function sendDraft() {
+  async function sendDraft(send = true) {
     const anchor = state.draft;
     if (!anchor) return;
     const text = state.draftText.trim();
@@ -1085,8 +1161,8 @@ async function showDeck(id) {
     renderMarks();
     renderPanel();
     try {
-      await act({ op: "new", anchor, text, send: true });
-      tell("commentsSent", { items: [item] });
+      await act({ op: "new", anchor, text, send });
+      if (send) tell("commentsSent", { items: [item] });
     } catch (e) {
       state.draft = anchor;
       state.draftKey = placeKey(anchor);
@@ -1130,7 +1206,7 @@ async function showDeck(id) {
       // Interacting stays on: the next place takes the one in hand, whose words are kept pending (none: it goes).
       const next = { slide: file, rect: m.rect, element: m.type === "pick" ? m.element : null, elements: m.type === "area" ? (m.elements ?? []) : [] };
       // Embedded, the box by the place takes it (presenting: the panel, as in the browser).
-      if (EMBED && !state.present) return void takePlace(next);
+      if (EMBED && (shell.on || !state.present)) return void takePlace(next);
       void (async () => {
         await keepDraft();
         state.draft = next;
@@ -1155,6 +1231,7 @@ async function showDeck(id) {
       const what = a.element.text ? `“${a.element.text.slice(0, 120)}”` : "";
       return `${name} · <span class="mono">${esc(a.element.tag ?? "")}</span> ${esc(what)}`;
     }
+    if (isWhole(a)) return `${name} · ${esc(t("Whole slide"))}`;
     return `${name} · ${esc(t("Area"))}${a.elements?.length ? " · " + esc(t("{n} elements", { n: a.elements.length })) : ""}`;
   }
 
@@ -1221,7 +1298,9 @@ async function showDeck(id) {
   /** What the bubble shows: the place in hand ({draft}), or the opened thread ({thread}); null: no bubble (presenting, or another slide shown). */
   function bubbleSubject() {
     if (state.present) return null;
-    const x = state.draft ? null : state.threads.find((th) => th.id === state.active && !th.resolved);
+    // In a shell on a phone there is one box, the shell's; the threads are the shell's everywhere.
+    if (shell.on && phone.matches) return null;
+    const x = state.draft || shell.on ? null : state.threads.find((th) => th.id === state.active && !th.resolved);
     const a = state.draft ?? x?.anchor;
     if (!a?.slide || a.slide !== state.current) return null;
     return state.draft ? { draft: true, a } : { thread: x, a };
@@ -1254,6 +1333,7 @@ async function showDeck(id) {
           `<form class="pin-form" data-key="${esc(state.draftKey)}"><label title="${esc(slideLabel(s.a.slide))}">${esc(name)}</label>` +
           `<textarea rows="1" placeholder="${esc(t("Say how to change it…"))}" aria-label="${esc(name)}" required>${esc(state.draftText)}</textarea>` +
           `<button type="button" class="x" title="${esc(t("Close comment"))}" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+          (shell.on ? `<button type="button" class="keep">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>` : "") +
           `<button type="button" class="up" title="${esc(t("Send comment"))}" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>` +
           `<div class="need" role="alert" hidden>${esc(t("Write how to change it first."))}</div>`;
         bubble.classList.add("pin-bubble");
@@ -1302,6 +1382,19 @@ async function showDeck(id) {
   async function keepDraft() {
     const before = state.draft;
     if (!before) return;
+    if (shell.on) {
+      const words = state.draftText.trim();
+      Object.assign(state, { draft: null, draftKey: "", draftText: "" });
+      if (!words) return;
+      try {
+        await act({ op: "new", anchor: before, text: words, send: false });
+      } catch (e) {
+        // Not saved: the words go back to their place, unless another took over since.
+        if (!state.draft) Object.assign(state, { draft: before, draftKey: placeKey(before), draftText: words });
+        console.error(e);
+      }
+      return;
+    }
     // Embedded, the box by the place keeps its words for that place; nothing is kept pending.
     if (EMBED && !state.present) return void (state.draft = null);
     const text = (state.texts.new ?? "").trim();
@@ -1319,7 +1412,7 @@ async function showDeck(id) {
 
   /** Closes the bubble: the place in hand kept pending (or dropped when empty), the opened thread put down. */
   async function closeBubble() {
-    if (bubbleOn(null)) await keepDraft();
+    if (bubbleOn(null) || (shell.on && state.draft)) await keepDraft();
     else state.active = null;
     renderMarks();
     renderPanel();
@@ -1358,6 +1451,7 @@ async function showDeck(id) {
       (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
       (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map((x) => card(x)).join("") : "");
     renderBubble();
+    tellShell();
     if (focused) {
       const again = page.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
       if (again) {
@@ -1455,7 +1549,7 @@ async function showDeck(id) {
       // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
-        return void sendDraft();
+        return void sendDraft(!(shell.on && e.altKey));
       }
       if (e.key === "Escape" && !e.isComposing) {
         e.preventDefault();
@@ -1494,6 +1588,7 @@ async function showDeck(id) {
   const onClick = (e) => {
     if (EMBED && e.target.closest(".pin-form .x")) return void closeBubble();
     if (EMBED && e.target.closest(".pin-form .up")) return void sendDraft();
+    if (EMBED && e.target.closest(".pin-form .keep")) return void sendDraft(false);
     const thread = e.target.closest(".thread")?.dataset.thread;
     if (e.target.closest(".close")) return void closeBubble();
     if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
@@ -1541,34 +1636,203 @@ async function showDeck(id) {
     sendAll();
   });
 
-  // -- the bar's buttons and the keys --
+  // -- in a shell: what it is told, and what it asks for (docs/EMBED.md, sections 10 and 11) --
 
-  changedButton.addEventListener("click", () => {
+  function seen() {
     state.changed.clear();
     state.touched.clear();
+    state.changes = {};
     renderMarks();
     renderRail();
     renderBar();
-  });
+  }
+
+  const slideNumber = (file) => (numberOf(file) ? t("Slide {n}", { n: numberOf(file) }) : file);
+
+  /** What `selected` says: the place in hand, the slide chosen, and always what the whole deck can be made into. */
+  function shellSelected() {
+    const file = state.draft?.slide ?? state.held;
+    const sl = file ? slideOf(file) : null;
+    const field = (label, value, mono = false) => ({ type: "field", label, value: String(value), mono });
+    const sections = [];
+    if (sl && state.draft) {
+      const { element, rect } = state.draft;
+      sections.push({
+        title: placeName(state.draft),
+        note: element?.tag ?? "",
+        items: [
+          ...(element?.text ? [field(t("Text"), element.text.slice(0, 300))] : []),
+          ...(element?.label ? [field(t("Label"), element.label)] : []),
+          field(t("Place"), rect.slice(0, 2).map(Math.round).join(", ")),
+          field(t("Size"), rect.slice(2).map(Math.round).join(" × ")),
+        ],
+      });
+    }
+    if (sl) {
+      const steps = state.steps[sl.file] ?? 0;
+      sections.push({
+        title: slideNumber(sl.file),
+        note: sl.title ?? "",
+        items: [
+          field(t("File"), sl.file, true),
+          field(t("Comes in"), { fade: t("Fade"), slide: t("Push in"), none: t("At once") }[transitionOf(sl)] ?? transitionOf(sl)),
+          ...(steps ? [field(t("Steps"), steps)] : []),
+          ...(sl.exists ? [] : [{ type: "text", tone: "bad", text: t("This slide's file is missing.") }]),
+          ...(state.present ? [] : [{ type: "button", id: "present", label: t("Present from here"), disabled: !sl.exists }]),
+        ],
+      });
+    }
+    const made = (kind) => state.exports[kind];
+    const button = (kind, label) => ({ type: "button", id: `export:${kind}`, label: made(kind)?.busy ? t("Exporting…") : label, disabled: Boolean(made(kind)?.busy) || !shown().length });
+    sections.push({
+      title: t("Whole deck"),
+      items: [
+        field(t("Slides"), slides().length),
+        field(t("Size"), size().join(" × ")),
+        ...(state.present || sl ? [] : [{ type: "button", id: "present-all", label: t("Present from the start"), disabled: !shown().length }]),
+        button("pdf", t("Export PDF")),
+        button("pptx", t("Export PowerPoint")),
+        ...["pdf", "pptx"].flatMap((kind) => (made(kind)?.file ? [{ type: "text", tone: "dim", text: t("Saved to {file}", { file: made(kind).file }) }] : made(kind)?.error ? [{ type: "text", tone: "bad", text: t("Export failed: {detail}", { detail: made(kind).error }) }] : [])),
+      ],
+    });
+    return { name: sl ? (state.draft ? placeName(state.draft) : slideNumber(sl.file)) : "", board: sl ? slideNumber(sl.file) : "", sections };
+  }
+
+  let shellDue = 0;
+  function tellShell() {
+    if (!shell.on || shellDue) return;
+    shellDue = setTimeout(() => {
+      shellDue = 0;
+      const d = state.deck;
+      const p = state.present;
+      const list = p ? shown() : slides();
+      const at = list.findIndex((s) => s.file === (p ? p.file : state.current)) + 1;
+      const steps = p ? (state.steps[p.file] ?? 0) : 0;
+      shell.tell("work", { kind: "slides", title: d.title, path: d.root, problems: d.problems ?? 0 });
+      shell.tell("views", { items: [{ id: "one", label: t("One slide") }, { id: "present", label: t("Present") }], now: p ? "present" : "one" });
+      shell.tell("tools", {
+        items: [
+          ...(list.length ? [{ type: "text", tone: "dim", text: `${at} / ${list.length}${steps ? ` · ${p.step} / ${steps}` : ""}` }] : []),
+          // Presenting, a click goes on: pointing is asked for (the C key, or this).
+          ...(p ? [{ type: "button", id: "point", label: state.picking ? t("Go on presenting") : t("Point at something"), title: "C", main: state.picking }] : []),
+        ],
+      });
+      shell.tell("selected", shellSelected());
+      shell.tell("threads", shell.threads(state.threads, { active: state.active, listening: state.listening, nameOf: (a) => (a ? { board: slideNumber(a.slide), where: placeName(a) } : { board: "", where: "" }) }));
+      shell.tell("changes", {
+        items: Object.entries(state.changes)
+          .filter(([file]) => slideOf(file))
+          .map(([file, c]) => {
+            const notes = slideOf(file).notes ?? "";
+            return { id: file, title: [slideNumber(file), slideOf(file).title].filter(Boolean).join(" · "), where: file, at: c.at, ...(notes !== c.notes ? { before: c.notes, after: notes } : {}), actions: [{ type: "button", id: `see:${file}`, label: t("Look at it") }] };
+          })
+          .sort((a, b) => cmp(b.at, a.at)),
+        clear: { type: "button", id: "seen", label: t("Mark all as seen") },
+      });
+    }, 30);
+  }
+
+  /** A slide, in the view the person is in. */
+  function goSlide(file) {
+    if (!state.present) return void choose(file);
+    if (slideOf(file)?.exists) presentGo(file, 0, "fresh");
+  }
+  async function shellExport(kind) {
+    if (!["pdf", "pptx"].includes(kind) || state.exports[kind]?.busy) return;
+    state.exports[kind] = { busy: true };
+    tellShell();
+    try {
+      state.exports[kind] = { file: await makeExport(kind) };
+    } catch (e) {
+      state.exports[kind] = { error: e.message };
+    }
+    tellShell();
+  }
+  /** The shell's button took the keys: back to the slides. */
+  const present = (file, fromStart) => {
+    openPresent(file, fromStart);
+    window.focus();
+  };
+  const shellAsks = {
+    setView: (view) => {
+      if (view === "present") return void (!state.present && present(state.current));
+      closePresent();
+      window.focus();
+    },
+    act: (name, value) => {
+      const id = String(name);
+      if (id === "present") present(state.draft?.slide ?? state.held ?? state.current);
+      else if (id === "present-all") present(null, true);
+      else if (id === "point" && state.present) {
+        setPicking(!state.picking);
+        window.focus();
+      } else if (id === "seen") seen();
+      else if (id.startsWith("see:")) goSlide(id.slice("see:".length));
+      else if (id.startsWith("export:")) void shellExport(id.slice("export:".length));
+    },
+    say: async (text, { send = true } = {}) => {
+      const [w, h] = size();
+      const sl = slideOf(state.held);
+      const anchor = state.draft ?? (sl ? { slide: sl.file, rect: [0, 0, w, h], element: null, elements: [] } : null);
+      try {
+        await act({ op: "new", anchor, text, send });
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+      if (send) tell("commentsSent", { items: [sentItem(anchor, text)] });
+      // The place is done with, unless words of its own are still in its box.
+      if (state.draft === anchor && !state.draftText.trim()) Object.assign(state, { draft: null, draftKey: "" });
+      renderMarks();
+      renderPanel();
+      return true;
+    },
+    thread: async (threadId, op, text) => {
+      if (op === "show") return void show(threadId);
+      if (!["reply", "edit", "resolve", "send", "unsend", "drop"].includes(op)) return false;
+      try {
+        await act(op === "reply" ? { op: "say", id: threadId, text, send: true } : op === "edit" ? { op, id: threadId, text } : { op, id: threadId });
+        return true;
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+    },
+    unpoint: async () => {
+      await closeBubble();
+      state.active = null;
+      state.held = null;
+      renderMarks();
+      renderPanel();
+    },
+  };
+
+  // -- the bar's buttons and the keys --
+
+  changedButton.addEventListener("click", seen);
   toggle.addEventListener("click", () => page.classList.toggle("panel-open"));
   pickButton.addEventListener("click", () => setPicking(!state.picking));
   page.querySelector(".present-button").addEventListener("click", () => openPresent(state.current));
-  /** The server makes the file in the deck's exports/; the page downloads it with a plain link. */
+  /** The server makes the file in the deck's exports/; the page downloads it with a plain link. The file's path (null: the print dialog makes it). */
+  async function makeExport(kind) {
+    const res = await fetch("/api/export?" + q({ id, kind }), { method: "POST", headers: WRITE });
+    const body = await res.json().catch(() => null);
+    // No Chrome to make a PDF with: the print dialog makes one.
+    if (body?.code === "NoChrome" && kind === "pdf") return void window.open(`/print/${id}?auto=1`, "_blank");
+    if (!res.ok) throw new Error(body?.detail || `HTTP ${res.status}`);
+    const a = Object.assign(document.createElement("a"), { href: body.download, download: body.file.split("/").pop() });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    return body.file;
+  }
   async function exportAs(b, kind, label) {
     if (b.disabled) return;
     b.disabled = true;
     b.textContent = t("Exporting…");
     try {
-      const res = await fetch("/api/export?" + q({ id, kind }), { method: "POST", headers: WRITE });
-      const body = await res.json().catch(() => null);
-      // No Chrome to make a PDF with: the print dialog makes one.
-      if (body?.code === "NoChrome" && kind === "pdf") return void window.open(`/print/${id}?auto=1`, "_blank");
-      if (!res.ok) throw new Error(body?.detail || `HTTP ${res.status}`);
-      const a = Object.assign(document.createElement("a"), { href: body.download, download: body.file.split("/").pop() });
-      document.body.append(a);
-      a.click();
-      a.remove();
-      b.title = t("Saved to {file}", { file: body.file });
+      const file = await makeExport(kind);
+      if (file) b.title = t("Saved to {file}", { file });
     } catch (err) {
       b.title = t("Export failed: {detail}", { detail: err.message });
       b.dataset.failed = "1";
@@ -1602,7 +1866,7 @@ async function showDeck(id) {
     if (EMBED) {
       // Esc: the box first, else the host's; comments are always taken (no C).
       if (e.key === "Escape") {
-        if (bubbleSubject()) closeBubble();
+        if (bubbleSubject() || (shell.on && (state.draft || state.active))) closeBubble();
         else tell("escapeUnhandled");
         return void e.preventDefault();
       }
@@ -1656,6 +1920,7 @@ async function showDeck(id) {
   const asked = Number(params.get("s"));
   const first = slides()[clamp((Number.isInteger(asked) && asked > 0 ? asked : 1) - 1, 0, Math.max(0, slides().length - 1))];
   state.current = first?.file ?? null;
+  if (shell.on && asked > 0) state.held = state.current;
   if (innerWidth >= 1200 && !EMBED) page.classList.add("panel-open");
   renderBar();
   renderRail();
@@ -1684,6 +1949,7 @@ async function showDeck(id) {
           if (sl.exists) presentGo(sl.file, 0, "fresh");
         } else choose(sl.file);
       },
+      ...(shell.on ? shellAsks : {}),
     };
     if (!slideOf(state.current)?.exists) maybeReady(true);
     setTimeout(() => maybeReady(true), 4000);
@@ -1713,11 +1979,15 @@ async function showDeck(id) {
         state.changed.add(s.file);
         // Kept for the comments the agent answered there, also on the slide shown.
         state.touched.add(s.file);
+        // What the notes said when the person last looked, however often they change.
+        const first = state.changes[s.file];
+        state.changes[s.file] = { at: new Date().toISOString(), notes: first ? first.notes : (o?.notes ?? "") };
       }
     }
     for (const f of [...state.changed]) if (!slideOf(f)) state.changed.delete(f);
     if (state.draft && !slideOf(state.draft.slide)) state.draft = null;
     if (!slideOf(state.current)) state.current = r.slides[0]?.file ?? null;
+    if (state.held && !slideOf(state.held)) state.held = null;
     state.changed.delete(state.current);
     renderRail();
     renderMain(resized);
