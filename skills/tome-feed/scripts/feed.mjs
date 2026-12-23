@@ -303,6 +303,9 @@ export const shell = new PageServer({
   script: path.join(here, "feed.mjs"),
   home: homeDir,
   build: ownBuild,
+  // The page can be the work alone in an app (docs/EMBED.md), and tells an app's shell what goes around it.
+  embed: true,
+  shell: true,
   // The feeds it has open: where each is on disk, and its address on the page.
   works: () => feeds().map((f) => ({ id: f.id, root: f.root, url: `/d/${f.id}`, title: f.title })),
 });

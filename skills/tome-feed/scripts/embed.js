@@ -46,3 +46,18 @@ export function shellOf(host, tell) {
     },
   };
 }
+
+/**
+ * Where a box of `w` × `h` goes beside `place` inside `room` (both {left, top, right, bottom}, in the same
+ * numbers): right of it, left of it, under it, over it; on it only when nothing else has the room.
+ */
+export function beside(place, room, w, h, gap = 10, edge = 8) {
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+  const x = clamp(place.left, room.left + edge, room.right - w - edge);
+  const y = clamp(place.top - 8, room.top + edge, room.bottom - h - edge);
+  if (place.right + gap + w <= room.right - edge) return { left: place.right + gap, top: y };
+  if (place.left - gap - w >= room.left + edge) return { left: place.left - gap - w, top: y };
+  if (place.bottom + gap + h <= room.bottom - edge) return { left: x, top: place.bottom + gap };
+  if (place.top - gap - h >= room.top + edge) return { left: x, top: place.top - gap - h };
+  return { left: x, top: y };
+}

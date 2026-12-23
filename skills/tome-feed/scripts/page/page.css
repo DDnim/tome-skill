@@ -205,3 +205,81 @@ mark.cm { background: var(--pin-wash); color: inherit; box-shadow: inset 0 -2px 
   .side-head .close { display: block; }
   textarea, input, select { font-size: 16px; }
 }
+
+/* -- embedded in an app (`html.embed`, `?embed=team` or the app's host object): the work alone, in the app's colours.
+   The app sets the variables below and those of :root; without it none of this applies. -- */
+html.embed {
+  --soft: var(--wash); --bad: light-dark(#b3362e, #f08b84); --mix-line: color-mix(in srgb, var(--accent) 45%, var(--panel)); --mix-drop: var(--line);
+  --sel-line: var(--sel); --hover: var(--wash); --hover-line: var(--sel); --accent-hover: var(--accent); --shadow-pop: rgba(0, 0, 0, 0.3);
+  --on-mark: #ffffff; --pending-line: var(--queue); --work: var(--new); --work-text: var(--new-text); --replied-text: var(--new-text);
+  --radius-box: 12px; --radius-button: 8px; --font: -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", "Hiragino Sans", sans-serif;
+}
+.embed body { font-family: var(--font); }
+.embed .app, .embed .side-on .app { grid-template-rows: minmax(0, 1fr); }
+.embed .top { display: none; }
+.embed .side { background: var(--panel); }
+.embed .side-head .close { display: block; }
+.embed .agent-pill { display: none; }
+.embed .bd :is(p, li, pre, blockquote, tr) { cursor: default; }
+.embed .pin { user-select: none; -webkit-user-select: none; }
+.embed mark.now { background: var(--sel-wash); box-shadow: inset 0 -2px 0 var(--sel); }
+.embed .it.pinned, .embed .sr.pinned { background: var(--sel-wash); }
+.embed .float { background: var(--accent); border-color: var(--accent); color: var(--accent-text); border-radius: var(--radius-button); }
+.embed .bubble { position: fixed; z-index: 5; width: min(460px, calc(100vw - 16px)); }
+.embed .bubble[hidden] { display: none; }
+.embed .pin-form { display: flex; align-items: center; gap: 6px; padding: 5px 5px 5px 12px; border: 1px solid var(--line); border-radius: var(--radius-box); background: var(--panel); box-shadow: 0 6px 28px var(--shadow-pop); }
+.embed .pin-form:focus-within { border-color: var(--hover-line); }
+.embed .pin-form label { flex: 0 1 auto; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sel); font-size: 12px; }
+.embed .pin-form textarea { flex: 1 1 auto; min-width: 120px; max-height: 120px; margin: 0; padding: 5px 0; border: 0; outline: none; resize: none; background: transparent; color: var(--text); font: inherit; line-height: 19px; }
+.embed .pin-form textarea::placeholder { color: var(--dim); opacity: 1; }
+.embed .pin-form button { flex: none; justify-content: center; width: 28px; height: 28px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-button); background: transparent; color: var(--dim); }
+.embed .pin-form button:hover { background: var(--hover); color: var(--text); }
+.embed .pin-form .keep { width: auto; padding: 0 8px; font-size: 12px; }
+.embed .pin-form .up { background: var(--accent); color: var(--accent-text); }
+.embed .pin-form .up:hover { background: var(--accent-hover); color: var(--accent-text); }
+@media (max-width: 899px) {
+  .embed .app, .embed .side-on .app { grid-template-rows: minmax(0, 1fr) auto; }
+  .embed main { grid-row: 1; }
+  .embed .rail { grid-row: 2; }
+  .embed .side { inset: 0; }
+}
+
+/* -- in an app's shell (docs/EMBED.md, section 12): the app draws the views, the comments and the reasons -- */
+html.embed.shelled { --new-text: var(--replied-text); }
+.embed.shelled .rail, .embed.shelled .side, .embed.shelled .gist { display: none !important; }
+.embed.shelled #root .app { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.embed.shelled main { grid-area: 1 / 1; background: var(--bg); }
+.embed.shelled .it.sel:not(:hover) .tools { display: none; }
+.embed.shelled main.split { display: grid; grid-template-columns: minmax(280px, 34%) minmax(0, 1fr); }
+.embed.shelled .split > section { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.embed.shelled .split > .lst { border-right: 1px solid var(--line); }
+.embed.shelled .split .lhead .back { display: none; }
+.embed.shelled .day { padding: 10px 16px; }
+.embed.shelled .day h1 { font-size: 13px; }
+.embed.shelled .lst .day .cnt { font-size: 12px; }
+.embed.shelled .gh, .embed.shelled .judge, .embed.shelled .dropbar { padding-inline: 16px; }
+.embed.shelled .judge { flex-wrap: wrap; }
+.embed.shelled .lst .scroll { padding-inline: 6px; }
+.embed.shelled .lst .gh { padding-inline: 10px; }
+.embed.shelled .it { grid-template-columns: minmax(0, 1fr) auto; gap: 1px 10px; padding: 6px 10px; border-radius: 8px; min-height: 0; }
+.embed.shelled main:not(.split) .it { border-radius: 0; padding-inline: 16px; }
+.embed.shelled .it.full .l, .embed.shelled .it.kid.full .l { font-size: 13px; font-weight: 600; }
+.embed.shelled .it .l { grid-column: 1; }
+.embed.shelled .it .y { grid-column: 2; max-width: 9em; color: var(--dim); font-size: 11px; }
+.embed.shelled .it .pins { grid-column: 1 / 3; display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 2px 2px; }
+.embed.shelled .it .pins .pin { margin: 0; }
+.embed.shelled .did { color: var(--dim); }
+.embed.shelled .it .o { grid-column: 1 / 3; white-space: normal; }
+.embed.shelled .it.sel { background: var(--sel-wash); box-shadow: none; }
+.embed.shelled .ev { margin: 6px 4px; }
+.embed.shelled .ev .it { margin-inline: 4px; padding-inline: 6px; }
+.embed.shelled .evh { font-size: 13px; flex-wrap: wrap; }
+.embed.shelled .reader h1 { font-size: 20px; }
+.embed.shelled .bd { font-size: 14px; line-height: 1.75; }
+.embed.shelled mark.cm:not(.now) { background: none; box-shadow: inset 0 -1.5px 0 var(--queue); }
+.embed.shelled .pin { min-width: 20px; height: 20px; min-height: 0; border-radius: 11px; line-height: 20px; background: var(--queue); color: var(--on-mark); box-shadow: 0 0 0 1.5px var(--panel); }
+.embed.shelled .pin.pending { background: var(--panel); color: var(--queue-text); border: 1.5px dashed var(--pending-line); line-height: 17px; }
+.embed.shelled .pin.working { background: var(--panel); color: var(--work-text); box-shadow: inset 0 0 0 2px var(--work); }
+.embed.shelled .pin.taken { background: var(--panel); color: var(--dim); box-shadow: inset 0 0 0 1px var(--dim); }
+.embed.shelled .pin.answered { background: var(--new); }
+.embed.shelled .pin.on { outline: 2px solid var(--sel); outline-offset: 2px; }
