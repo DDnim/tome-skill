@@ -19,6 +19,10 @@ const FROM = P.get("from");
  * button) stays a control.
  */
 export const EMBED = P.get("embed") === "1";
+/** The app around the page has the numbers, what they mean and the keys (docs/EMBED.md, section 12): a board tells them (`numbers`) and does not show them. */
+export const SHELL = P.get("shell") === "1";
+/** How a place on a scene's picture is marked: the app's colours in a shell. */
+export const MARK = { line: "#e0892b", wash: "rgba(224,137,43,0.18)" };
 
 // ---- words ----
 
@@ -147,7 +151,7 @@ export const forwardKeys = (own = () => false) =>
 /** A pin of a thread: the numbered mark the page's comments have. */
 export function pinEl(thread) {
   // An agent at work on it: the pin pulses, with what the agent does now beside it.
-  const look = thread.working ? " working" : ({ pending: " pending", answered: " replied" }[thread.state] ?? "");
+  const look = thread.working ? " working" : ({ pending: " pending", answered: " replied", ...(SHELL ? { taken: " taken" } : {}) }[thread.state] ?? "");
   const step = thread.working && thread.step ? `<span class="pin-step">${esc(String(thread.step))}</span>` : "";
   const b = el(`<button class="pin${look}${thread.id === host.active ? " on" : ""}" data-thread="${esc(String(thread.id))}">${Number(thread.n)}${step}</button>`);
   b.addEventListener("click", (e) => {
@@ -234,6 +238,13 @@ export function pickables(root, base, { loose = () => true } = {}) {
 
 const root = document.getElementById("root");
 document.body.classList.add(MODE);
+if (SHELL) {
+  document.documentElement.classList.add("shelled");
+  host.on("theme", (m) => {
+    for (const [k, v] of Object.entries(m.vars ?? {})) if (/^--[a-z-]+$/.test(k)) document.documentElement.style.setProperty(k, String(v));
+    Object.assign(MARK, { line: m.vars?.["--pin"] ?? MARK.line, wash: m.vars?.["--pin-wash"] ?? MARK.wash });
+  });
+}
 // Embedded, a board on the canvas opens alone on a double-click, as its name above it does.
 if (EMBED && MODE === "canvas") addEventListener("dblclick", () => host.send({ type: "open" }));
 

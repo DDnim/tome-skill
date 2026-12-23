@@ -227,3 +227,148 @@ waiting = EMBED ? new AbortController() : null;
 6. The long poll aborted when hidden.
 7. `embed: true` and `works(ctx)` passed to `new PageServer`; then
    `node scripts/sync-shared.mjs --check` and the skill's tests.
+
+## 9. The shell: what the app draws around the work
+
+Sections 1–8 put the work alone in the app. An app that also draws what goes
+around it, the same for every skill, is a *shell*: it says so with
+`tomeHost.shell` (a number, the version of sections 9–12: `1`). The page then
+hands over what it would have drawn itself, as data, and draws only the work,
+its pins and the box beside the place pointed at.
+
+```
+┌ title · views ······· tools · use|point · zoom ┐┌ Selected · Comments · Changes ┐
+│                                                ││                               │
+│                  the page                      ││     what the page told        │
+│                                                ││                               │
+├ what the agent does, in one line ··· Send all n┤│                               │
+└ the reply box, with what is pointed at ────────┘└───────────────────────────────┘
+```
+
+The rule both sides keep: **the shell knows no skill, the page knows no app.**
+A shell never asks which kind of work it shows; a page never asks who draws
+the shell. What fits none of the values below stays in the work itself.
+
+Two shells follow this file: the one every skill brings (`shared/shell.js`,
+section 13), for a browser and a phone; and an app's own, drawn natively.
+
+A page told of no shell (`tomeHost.shell` missing) does as sections 1–8 say.
+A shell given a page that never sends `work` shows it without the right
+column: that page does not follow sections 9–12 yet.
+
+## 10. What the page tells the shell
+
+Each message carries one value whole and replaces the last one of its type:
+send it at the start and again when it changed (not when it did not:
+`shell.tell` of `embed.js` sees to that). The shell ignores types, controls
+and fields it does not know. Every text is plain text: the shell escapes it
+and cuts what is too long. A game's or a board's own code may be behind a
+value, so the shell never takes markup, an address or a style from one.
+
+| `type` | Fields | When |
+|---|---|---|
+| `work` | `kind`, `title`, `path?`, `problems?: number` | Always, first. |
+| `views` | `items: [{id, label}]` (at most 6), `now: id` | The ways to see the same work. One way: leave it out. |
+| `tools` | `items: [Control]` (at most 3; `button`, `choice` or `text`) | What only this skill has, and only what is used all the time. |
+| `mode` | `now: "use" \| "point"` | The work can be used as well as pointed at (a game, a prototype, an app). Left out: a click always points. |
+| `zoom` | `now: number \| null` | 1 is 100 %. `null`, or left out: nothing to zoom. |
+| `selected` | `name: string`, `board?`, `sections: [{title, note?, items: [Control]}]` | What is pointed at or chosen. `name: ""`: nothing is, and the sections are about the whole work. |
+| `threads` | `items: [Thread]`, `active: id \| null`, `listening: boolean` | The comments. `active`: the one opened from its pin; the shell brings its list to it. |
+| `changes` | `items: [Change]`, `clear?: Control` | What changed since the person last looked. `clear`: a button for “seen”. |
+| `compose` | — | The person pointed at a place the page has no box for (presenting, or on a phone): the shell puts the caret in its reply box. |
+
+**Thread**: `{id, n, state, board, where, messages: [{from: "user" \| "agent", text, at}], steps: [{text, at}], at, actions?: [Control]}`.
+`actions`: buttons for what only this skill can do with a comment (“show that
+moment”). `state` is one of six, and each has one look in every shell:
+
+| `state` | What | Colour |
+|---|---|---|
+| `pending` | Kept, not sent | blue, dashed |
+| `queued` | Sent, no agent has it yet | blue |
+| `working` | An agent is on it now | green |
+| `taken` | An agent took it and has been quiet for a while | grey |
+| `answered` | The agent spoke last: the person looks | amber |
+| `resolved` | Done (leave it out of `items`) | grey |
+
+**Change**: `{id, title, where?, at?, before?, after?, actions?: [Control]}`.
+Offer “put back” as an action only when the page can do it.
+
+**Control**, one of seven:
+
+| `type` | Fields | `act` gets |
+|---|---|---|
+| `text` | `text`, `tone?: "dim" \| "wait" \| "bad"` | — |
+| `field` | `label`, `value`, `mono?` | — |
+| `button` | `id`, `label`, `title?`, `main?`, `disabled?` | nothing |
+| `choice` | `id`, `label?`, `options: [{id, label}]`, `now` | the option's `id` |
+| `slider` | `id`, `label`, `value`, `min`, `max`, `step?`, `unit?`, `was?`, `note?` | the number, many times while it moves |
+| `list` | `id`, `items: [{id, label, note?, mark?, now?}]` | the item's `id` |
+| `code` | `text` | — |
+
+`mark` is one of `run`, `wait`, `bad`, `ok`, `idle`. A new control is added
+here, for every skill, or not at all.
+
+## 11. What the shell asks of the page
+
+More methods of `window.tomeEmbed`, called only when they are functions:
+
+| Method | What |
+|---|---|
+| `setView(id)` | Show that view. |
+| `setMode("use" \| "point")` | |
+| `zoomBy(k)` | Zoom around the middle; `fit()` (section 6) fits. |
+| `act(id, value, {done, thread})` | A control was used. `done: false` while a slider is being dragged; `thread`: the comment whose `actions` it is in. |
+| `say(text, {send})` | A comment on what `selected` names, else on the whole work; `send: false` keeps it. Gives a promise: `true` once it is saved, `false` when it was not (the shell keeps the words). |
+| `thread(id, op, text)` | `op`: `show`, `reply`, `edit`, `resolve`, `send`, `unsend`, `drop`. A promise, as `say`. |
+| `unpoint()` | Let go of what is pointed at. |
+
+`sendAll`, `closeBubble`, `closeFocus`, `fit` and `setTheme` stay as they are.
+`showPanel` is not called: the shell has the comments.
+
+## 12. The page in a shell
+
+- `html.shelled` beside `html.embed`; its CSS under `.shelled`.
+- No bar, no list of comments, no thread's bubble, no panel of details, no
+  “agent is online”. A click on a pin makes that thread `active`.
+- The box beside the place stays the page's (it knows where the place is):
+  ↵ sends, ⌥↵ keeps. Pointing at the next place keeps what was written.
+  Narrower than 700 px there is none: `compose`, and the reply box is the one.
+- `C` changes `mode`; ⇧⌘↵ sends all.
+- Colours come from the theme (section 6). In a shell they mean:
+  `--sel`/`--pin` where the person is, `--work` an agent at work,
+  `--new`/`--replied-text` something to look at, `--accent` the main button.
+  A page adds no colour of its own to say one of these.
+
+`/__tome/embed.js` (`shared/embed.js`, a copy in every skill) does the parts
+that are the same everywhere:
+
+```js
+import { shellOf } from "/__tome/embed.js";
+const shell = shellOf(host, tell);
+// shell.on: a shell is there. shell.tell(type, value): only when it changed.
+shell.tell("work", { kind: "design", title, path });
+shell.tell("threads", shell.threads(state.threads, { active, listening, nameOf }));
+```
+
+## 13. The shell every skill brings
+
+`?shell=1` on a page's address (`/d/<id>?shell=1`) answers `shared/shell.js`
+instead of the page. It draws the shell and shows the page in a frame of the
+same origin with `embed=team&host=shell` added; the server then puts
+`/__tome/host.js` before the page's scripts, which gives it the
+`window.tomeHost` the shell made. So a skill used without any app looks and
+works the same, and a page can be tried against this file without one. Only a
+page with `embed: true` has it.
+
+The colours are WTome's (`apps/shared/tokens.json` of agent-tome), copied into
+`shared/shell.css`.
+
+A skill is ready for a shell when, at `?shell=1`:
+
+1. the title, the views and the right column are there, and nothing of the
+   page's own is there twice;
+2. a comment can be written, kept, sent, answered to, and resolved, from the
+   box on the work and from the reply box;
+3. every control in the right column does what it says, and the work follows;
+4. it reads well in light and dark, and at the width of a phone;
+5. without `?shell=1` and `?embed=team`, the page is as it was.

@@ -279,6 +279,8 @@ export function cleanAnchor(a) {
   if (str(a.key, 200)) out.key = a.key.slice(0, 200);
   if (str(a.tweak, 60)) out.tweak = a.tweak.slice(0, 60);
   if (str(a.row, 200)) out.row = a.row.slice(0, 200);
+  // About the board itself, no place on it (said in a shell's reply box).
+  if (a.whole === true) out.whole = true;
   if (a.tweaks && typeof a.tweaks === "object") {
     const changed = {};
     for (const [k, v] of Object.entries(a.tweaks).slice(0, 60)) if (/^[\w.-]{1,60}$/.test(k) && Array.isArray(v) && v.length === 2 && v.every(num)) changed[k] = v;

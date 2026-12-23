@@ -5,9 +5,23 @@
 // of a board, on an area of it, or on the whole design. An agent that waits
 // for them answers in the thread.
 
+import { shellOf } from "/__tome/embed.js";
+
 // ---- words ----
 
 const zh = {
+  "Canvas": "画布",
+  "One board": "单张",
+  "Boards": "画板",
+  "Board": "画板",
+  "File": "文件",
+  "Size": "大小",
+  "Place": "位置",
+  "Label": "标签",
+  "See it alone": "单独看",
+  "Present from here": "从这张演示",
+  "Look at it": "看这张",
+  "Mark all as seen": "都看过了",
   "Designs": "设计稿",
   "No design is open. An agent opens one with the tome-design skill.": "还没有打开的设计稿。让 agent 用 tome-design skill 打开一个。",
   "{n} boards": "{n} 张画板",
@@ -94,6 +108,18 @@ const zh = {
   "Comment on the screen": "批注画面",
 };
 const ja = {
+  "Canvas": "キャンバス",
+  "One board": "1 枚",
+  "Boards": "ボード",
+  "Board": "ボード",
+  "File": "ファイル",
+  "Size": "サイズ",
+  "Place": "位置",
+  "Label": "ラベル",
+  "See it alone": "単独で見る",
+  "Present from here": "ここから表示",
+  "Look at it": "これを見る",
+  "Mark all as seen": "すべて確認済みにする",
   "Designs": "デザイン",
   "No design is open. An agent opens one with the tome-design skill.": "開いているデザインはありません。agent が tome-design skill で開きます。",
   "{n} boards": "ボード {n} 枚",
@@ -209,6 +235,8 @@ if (EMBED) {
   document.documentElement.classList.add("embed");
   applyTheme(host?.theme);
 }
+/** The app draws the bar, the comments and the details itself (docs/EMBED.md, sections 9–12): it is told them. */
+const shell = shellOf(EMBED ? host : null, tell);
 const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
@@ -346,7 +374,8 @@ async function showDesign(id) {
   try {
     design = await api.design(id);
   } catch (e) {
-    root.innerHTML = `<div class="center"><div>${esc(t("The design could not be opened."))} ${esc(e.message)}</div><a href="/">${esc(t("All designs"))}</a></div>`;
+    root.innerHTML = `<div class="center"><div>${esc(t("The design could not be opened."))} ${esc(e.message)}</div><a href="/" target="_top">${esc(t("All designs"))}</a></div>`;
+    if (shell.on) tell("ready", { boards: 0 });
     return;
   }
   root.innerHTML = `
@@ -400,6 +429,8 @@ async function showDesign(id) {
     selected: null,
     picking: false,
     changed: new Set(),
+    // When each changed board did, by file.
+    changedAt: {},
     threads: [],
     listening: false,
     active: null,
@@ -462,6 +493,7 @@ async function showDesign(id) {
       pres.querySelector(".p-pick").classList.toggle("on", state.picking);
       pres.querySelector(".p-toggle").textContent = toggle.textContent;
     }
+    tellShell();
   }
 
   // -- the canvas --
@@ -478,9 +510,12 @@ async function showDesign(id) {
       stage.classList.toggle("strip-none", s < 0.1);
     }
     const g = (EMBED ? 16 : 24) * s;
+    // Dots this close together are only a darker ground.
+    if (shell.on) stage.classList.toggle("no-dots", g < 7);
     stage.style.backgroundSize = `${g}px ${g}px`;
     stage.style.backgroundPosition = `${x}px ${y}px`;
     zoomButton.textContent = Math.round(s * 100) + "%";
+    tellShell();
     placeBubble();
   }
 
@@ -591,6 +626,7 @@ async function showDesign(id) {
       if (n.w) node.style[n.kind === "title" ? "maxWidth" : "width"] = n.w + "px";
       world.prepend(node);
     }
+    tellShell();
     renderMarks();
   }
 
@@ -615,7 +651,7 @@ async function showDesign(id) {
       if (busy) spot(r, " working");
       else if (x.id === state.active) spot(r);
       else if (st === "answered" && state.changed.has(file)) spot(r, " changed");
-      const look = busy ? " working" : ({ pending: " pending", answered: " replied" }[st] ?? "");
+      const look = busy ? " working" : ({ pending: " pending", answered: " replied", ...(shell.on ? { taken: " taken" } : {}) }[st] ?? "");
       const step = busy && x.steps?.length && !bubbleOn(x.id) ? `<span class="pin-step">${esc(x.steps[x.steps.length - 1].text)}</span>` : "";
       const pin = el(`<button class="pin${look}${x.id === state.active ? " on" : ""}" data-thread="${esc(x.id)}">${x.n}${step}</button>`);
       const b = boardOf(file);
@@ -708,6 +744,7 @@ async function showDesign(id) {
     url.searchParams.set("b", file);
     history.replaceState(null, "", url);
     renderFocus(true);
+    tellShell();
     tell("board", { open: true });
   }
 
@@ -803,8 +840,9 @@ async function showDesign(id) {
   function openPresent(file) {
     const start = boardOf(file)?.exists ? file : existing()[0];
     if (!start) return;
+    const pointed = state.picking;
     if (state.picking) setPicking(false);
-    state.present = { file: null, trail: [], start };
+    state.present = { file: null, trail: [], start, pointed };
     const node = el(`
       <div class="present">
         <div class="present-bar">
@@ -822,6 +860,7 @@ async function showDesign(id) {
         </div>
       </div>`);
     page.append(node);
+    if (shell.on) state.selected = start;
     // The comments go along: the same panel, beside the board.
     node.querySelector(".present-body").append(panel);
     node.querySelector(".exit").addEventListener("click", closePresent);
@@ -836,6 +875,7 @@ async function showDesign(id) {
 
   function closePresent() {
     if (!state.present) return;
+    const { pointed } = state.present;
     if (state.picking) setPicking(false);
     state.present = null;
     page.querySelector(".body").append(panel);
@@ -843,6 +883,8 @@ async function showDesign(id) {
     const url = new URL(location.href);
     url.searchParams.delete("present");
     history.replaceState(null, "", url);
+    // In a shell, pointing is on as it was before.
+    if (shell.on) setPicking(pointed);
     renderBar();
   }
 
@@ -860,6 +902,10 @@ async function showDesign(id) {
     if (how === "fresh") p.trail = [];
     else if (how === "forward" && p.file && p.file !== file) p.trail.push({ file: p.file, kind: move });
     p.file = file;
+    if (shell.on && how !== "same") {
+      state.selected = file;
+      tellShell();
+    }
     const node = page.querySelector(".present");
     const files = existing();
     node.querySelector(".name").textContent = boardName(b);
@@ -943,7 +989,8 @@ async function showDesign(id) {
     const files = existing();
     const at = files.indexOf(p.file);
     if (e.key === "Escape") {
-      if (state.picking) setPicking(false);
+      if (shell.on && (state.draft || state.active)) closeBubble();
+      else if (state.picking) setPicking(false);
       else if (state.draft) {
         state.draft = null;
         renderPanel();
@@ -1014,6 +1061,7 @@ async function showDesign(id) {
   /** Embedded: what a place is, in a person's words (`Button “Sign in”`, `Screen`, `Area`). */
   function placeName(a) {
     const b = boardOf(a.board);
+    if (!a.element && b && !a.elements?.length && a.rect[2] >= b.w && a.rect[3] >= b.h) return t("Screen");
     if (!a.element) return t("Area") + (a.elements?.length ? " · " + t("{n} elements", { n: a.elements.length }) : "");
     const tag = a.element.tag ?? "";
     if (["body", "html", "main"].includes(tag) || (b && a.rect[2] * a.rect[3] >= 0.8 * b.w * b.h)) return t("Screen");
@@ -1034,8 +1082,10 @@ async function showDesign(id) {
   }
 
   /** Embedded: the place clicked takes the box; another place than before starts empty, the same one keeps its words. */
-  function takePlace(next) {
+  async function takePlace(next) {
     const key = placeKey(next);
+    // In a shell, what was written for the place before is kept, not dropped.
+    if (shell.on && key !== state.draftKey) await keepDraft();
     if (key !== state.draftKey) {
       state.draftKey = key;
       state.draftText = "";
@@ -1043,9 +1093,12 @@ async function showDesign(id) {
     state.draft = next;
     state.draftEmpty = false;
     state.active = null;
+    if (shell.on) state.selected = next.board;
     renderMarks();
     renderPanel();
     const box = bubble.querySelector(".pin-form textarea");
+    // Presenting, or on a phone, there is no box beside the place: the shell's is the one.
+    if (shell.on && !box) tell("compose");
     if (box) {
       box.focus();
       box.select();
@@ -1053,7 +1106,7 @@ async function showDesign(id) {
   }
 
   /** Embedded: the box's words go to the agent's queue as a comment of their own; the host hears what was sent. */
-  async function sendDraft() {
+  async function sendDraft(send = true) {
     const anchor = state.draft;
     if (!anchor) return;
     const text = state.draftText.trim();
@@ -1070,8 +1123,8 @@ async function showDesign(id) {
     renderMarks();
     renderPanel();
     try {
-      await act({ op: "new", anchor, text, send: true });
-      tell("commentsSent", { items: [item] });
+      await act({ op: "new", anchor, text, send });
+      if (send) tell("commentsSent", { items: [item] });
     } catch (e) {
       state.draft = anchor;
       state.draftKey = placeKey(anchor);
@@ -1202,7 +1255,9 @@ async function showDesign(id) {
   /** What the bubble shows: the place in hand ({draft}), or the opened thread ({thread}); null: no bubble (presenting, or another board shown alone). */
   function bubbleSubject() {
     if (state.present) return null;
-    const x = state.draft ? null : state.threads.find((th) => th.id === state.active && !th.resolved);
+    // In a shell on a phone there is one box, the shell's.
+    if (shell.on && matchMedia("(max-width: 699px)").matches) return null;
+    const x = state.draft || shell.on ? null : state.threads.find((th) => th.id === state.active && !th.resolved);
     const a = state.draft ?? x?.anchor;
     if (!a?.board || (state.focus && state.focus !== a.board)) return null;
     return state.draft ? { draft: true, a } : { thread: x, a };
@@ -1235,6 +1290,7 @@ async function showDesign(id) {
           `<form class="pin-form" data-key="${esc(state.draftKey)}"><label title="${esc(boardName(boardOf(s.a.board)))}">${esc(name)}</label>` +
           `<textarea rows="1" placeholder="${esc(t("Say how to change it…"))}" aria-label="${esc(name)}" required>${esc(state.draftText)}</textarea>` +
           `<button type="button" class="x" title="${esc(t("Close comment"))}" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+          (shell.on ? `<button type="button" class="keep">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>` : "") +
           `<button type="button" class="up" title="${esc(t("Send comment"))}" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>` +
           `<div class="need" role="alert" hidden>${esc(t("Write how to change it first."))}</div>`;
         bubble.classList.add("pin-bubble");
@@ -1283,7 +1339,19 @@ async function showDesign(id) {
   async function keepDraft() {
     const before = state.draft;
     if (!before) return;
-    if (EMBED) return void (state.draft = null);
+    if (EMBED && !shell.on) return void (state.draft = null);
+    if (shell.on) {
+      const words = state.draftText.trim();
+      Object.assign(state, { draft: null, draftKey: "", draftText: "" });
+      if (!words) return;
+      try {
+        await act({ op: "new", anchor: before, text: words, send: false });
+      } catch (e) {
+        Object.assign(state, { draft: before, draftKey: placeKey(before), draftText: words });
+        console.error(e);
+      }
+      return;
+    }
     const text = (state.texts.new ?? "").trim();
     state.draft = null;
     if (!text) return;
@@ -1299,7 +1367,7 @@ async function showDesign(id) {
 
   /** Closes the bubble: the place in hand kept pending (or dropped when empty), the opened thread put down. */
   async function closeBubble() {
-    if (bubbleOn(null)) await keepDraft();
+    if (bubbleOn(null) || (shell.on && state.draft)) await keepDraft();
     else state.active = null;
     renderMarks();
     renderPanel();
@@ -1338,6 +1406,7 @@ async function showDesign(id) {
       (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
       (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map((x) => card(x)).join("") : "");
     renderBubble();
+    tellShell();
     if (focused) {
       const again = page.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
       if (again) {
@@ -1442,7 +1511,7 @@ async function showDesign(id) {
       // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
-        return void sendDraft();
+        return void sendDraft(!(shell.on && e.altKey));
       }
       if (e.key === "Escape" && !e.isComposing) {
         e.preventDefault();
@@ -1481,6 +1550,7 @@ async function showDesign(id) {
   const onClick = (e) => {
     if (EMBED && e.target.closest(".pin-form .x")) return void closeBubble();
     if (EMBED && e.target.closest(".pin-form .up")) return void sendDraft();
+    if (EMBED && e.target.closest(".pin-form .keep")) return void sendDraft(false);
     const thread = e.target.closest(".thread")?.dataset.thread;
     if (e.target.closest(".close")) return void closeBubble();
     if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
@@ -1528,12 +1598,143 @@ async function showDesign(id) {
     sendAll();
   });
 
-  // -- the bar's buttons and the keys --
+  // -- in a shell: what it is told, and what it asks for (docs/EMBED.md, sections 10 and 11) --
 
-  changedButton.addEventListener("click", () => {
+  function seen() {
     state.changed.clear();
     renderWorld();
     renderBar();
+  }
+
+  /** What `selected` says: the place in hand, else the board chosen, and always the boards to go to. */
+  function shellSelected() {
+    const file = state.draft?.board ?? state.selected;
+    const b = file ? boardOf(file) : null;
+    const field = (label, value, mono = false) => ({ type: "field", label, value: String(value), mono });
+    const sections = [];
+    if (b && state.draft) {
+      const { element, rect } = state.draft;
+      sections.push({
+        title: placeName(state.draft),
+        note: element?.tag ?? "",
+        items: [
+          ...(element?.text ? [field(t("Text"), element.text.slice(0, 300))] : []),
+          ...(element?.label ? [field(t("Label"), element.label)] : []),
+          field(t("Place"), rect.slice(0, 2).map(Math.round).join(", ")),
+          field(t("Size"), rect.slice(2).map(Math.round).join(" × ")),
+        ],
+      });
+    }
+    if (b) {
+      sections.push({
+        title: state.draft ? t("Board") : boardName(b),
+        items: [
+          ...(state.draft ? [field(t("Board"), boardName(b))] : []),
+          field(t("File"), b.file, true),
+          field(t("Size"), `${Math.round(b.w)} × ${Math.round(b.h)}`),
+          ...(state.focus || state.present ? [] : [{ type: "button", id: "alone", label: t("See it alone"), disabled: !b.exists }]),
+          ...(state.present ? [] : [{ type: "button", id: "present", label: t("Present from here"), disabled: !b.exists }]),
+        ],
+      });
+    }
+    sections.push({
+      title: t("Boards"),
+      note: String(state.design.boards.length),
+      items: [{ type: "list", id: "board", items: state.design.boards.map((x) => ({ id: x.file, label: boardName(x), now: x.file === file, mark: x.exists ? (state.changed.has(x.file) ? "wait" : "") : "bad" })) }],
+    });
+    return { name: b ? (state.draft ? placeName(state.draft) : boardName(b)) : "", board: b ? boardName(b) : "", sections };
+  }
+
+  let shellDue = 0;
+  function tellShell() {
+    if (!shell.on || shellDue) return;
+    shellDue = setTimeout(() => {
+      shellDue = 0;
+      const d = state.design;
+      shell.tell("work", { kind: "design", title: d.title, path: d.root, problems: d.problems ?? 0 });
+      shell.tell("views", { items: [{ id: "canvas", label: t("Canvas") }, { id: "one", label: t("One board") }, { id: "present", label: t("Present") }], now: state.present ? "present" : state.focus ? "one" : "canvas" });
+      shell.tell("mode", { now: state.picking ? "point" : "use" });
+      shell.tell("zoom", { now: state.focus || state.present ? null : Math.round(state.view.s * 100) / 100 });
+      shell.tell("selected", shellSelected());
+      shell.tell("threads", shell.threads(state.threads, { active: state.active, listening: state.listening, nameOf: (a) => (a ? { board: boardName(boardOf(a.board)) || a.board, where: placeName(a) } : { board: "", where: "" }) }));
+      shell.tell("changes", {
+        items: [...state.changed].map((f) => ({ id: f, title: boardName(boardOf(f)) || f, where: f, at: state.changedAt[f] ?? null, actions: [{ type: "button", id: `see:${f}`, label: t("Look at it") }] })).reverse(),
+        clear: { type: "button", id: "seen", label: t("Mark all as seen") },
+      });
+    }, 30);
+  }
+
+  /** A board, in the view the person is in. */
+  function goBoard(file) {
+    const b = boardOf(file);
+    if (!b) return;
+    if (state.present) return void presentGo(file, "fresh", "fade");
+    if (state.focus) return void (b.exists && openFocus(file));
+    state.selected = file;
+    renderWorld();
+    reveal(b);
+    // From far away the board is a stamp: near enough to read it, then.
+    const r = stage.getBoundingClientRect();
+    if (b.w * state.view.s < r.width * 0.4) zoomAt(Math.min((r.width * 0.7) / b.w, (r.height * 0.8) / b.h, 1) / state.view.s, r.width / 2, r.height / 2);
+  }
+  const shellAsks = {
+    setView: (view) => {
+      const file = state.draft?.board ?? state.present?.file ?? state.focus ?? state.selected ?? existing()[0];
+      if (view === "present") return void openPresent(file);
+      closePresent();
+      if (view === "one") openFocus(file);
+      else closeFocus();
+      renderBar();
+    },
+    setMode: (mode) => void setPicking(mode === "point"),
+    zoomBy: (k) => void (!state.focus && !state.present && zoomMid(k)),
+    act: (name, value) => {
+      if (name === "board") goBoard(value);
+      else if (name === "seen") seen();
+      else if (name === "alone") openFocus(state.draft?.board ?? state.selected);
+      else if (name === "present") openPresent(state.draft?.board ?? state.selected);
+      else if (String(name).startsWith("see:")) goBoard(name.slice("see:".length));
+    },
+    say: async (text, { send = true } = {}) => {
+      const b = boardOf(state.selected);
+      const anchor = state.draft ?? (b ? { board: b.file, rect: [0, 0, Math.round(b.w), Math.round(b.h)], element: null, elements: [] } : null);
+      try {
+        await act({ op: "new", anchor, text, send });
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+      if (send) tell("commentsSent", { items: [{ board: anchor ? boardName(boardOf(anchor.board)) : "", where: anchor ? placeName(anchor) : t("Whole design"), text }] });
+      // The place is done with, unless words of its own are still in its box.
+      if (state.draft === anchor && !state.draftText.trim()) Object.assign(state, { draft: null, draftKey: "" });
+      renderMarks();
+      renderPanel();
+      return true;
+    },
+    thread: async (threadId, op, text) => {
+      if (op === "show") return void show(threadId);
+      if (!["reply", "edit", "resolve", "send", "unsend", "drop"].includes(op)) return false;
+      try {
+        await act(op === "reply" ? { op: "say", id: threadId, text, send: true } : op === "edit" ? { op, id: threadId, text } : { op, id: threadId });
+        return true;
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+    },
+    unpoint: async () => {
+      await closeBubble();
+      state.active = null;
+      state.selected = null;
+      renderWorld();
+      renderPanel();
+    },
+  };
+
+  // -- the bar's buttons and the keys --
+
+  changedButton.addEventListener("click", () => {
+    seen();
   });
   toggle.addEventListener("click", () => page.classList.toggle("panel-open"));
   pickButton.addEventListener("click", () => setPicking(!state.picking));
@@ -1561,8 +1762,10 @@ async function showDesign(id) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (state.present) return presentKey(e);
     if (EMBED) {
+      if (shell.on && ["c", "C"].includes(e.key)) return void setPicking(!state.picking);
+      if (shell.on && ["p", "P"].includes(e.key)) return void openPresent(state.focus ?? state.selected);
       if (e.key === "Escape") {
-        if (bubbleSubject()) closeBubble();
+        if (bubbleSubject() || (shell.on && state.active)) closeBubble();
         else if (state.focus) closeFocus();
         else tell("escapeUnhandled");
         return void e.preventDefault();
@@ -1642,6 +1845,7 @@ async function showDesign(id) {
       showPanel: (on) => void page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open")),
       closeFocus: () => void closeFocus(),
       sendAll: () => void sendAll(),
+      ...(shell.on ? shellAsks : {}),
     };
     if (!state.design.boards.some((b) => b.exists)) maybeReady(true);
     setTimeout(() => maybeReady(true), 4000);
@@ -1684,7 +1888,7 @@ async function showDesign(id) {
       waiting = EMBED ? new AbortController() : null;
       const r = await api.wait(id, state.design.rev, waiting?.signal);
       if (r.rev === null) {
-        root.innerHTML = `<div class="center"><div>${esc(t("This design was removed."))}</div><a href="/">${esc(t("All designs"))}</a></div>`;
+        root.innerHTML = `<div class="center"><div>${esc(t("This design was removed."))}</div><a href="/" target="_top">${esc(t("All designs"))}</a></div>`;
         return;
       }
       if (r.rev === state.design.rev) continue;
@@ -1693,7 +1897,10 @@ async function showDesign(id) {
       state.design = r;
       for (const b of r.boards) {
         const old = before.get(b.file);
-        if (!old || old.rev !== b.rev || old.x !== b.x || old.y !== b.y || old.w !== b.w || old.h !== b.h) state.changed.add(b.file);
+        if (!old || old.rev !== b.rev || old.x !== b.x || old.y !== b.y || old.w !== b.w || old.h !== b.h) {
+          state.changed.add(b.file);
+          state.changedAt[b.file] = new Date().toISOString();
+        }
       }
       for (const f of [...state.changed]) if (!boardOf(f)) state.changed.delete(f);
       if (state.draft && !boardOf(state.draft.board)) state.draft = null;
