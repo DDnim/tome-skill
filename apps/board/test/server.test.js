@@ -161,6 +161,8 @@ test("an app embeds its page and finds a drawing's page by its file (/__tome/use
   const { dir, ctx } = vault();
   const shell = shellOf(dir);
   assert.equal(shell.embed, true);
+  // It follows the shell's contract too (docs/EMBED.md, sections 9–12).
+  assert.equal(shell.contract, 1);
   assert.deepEqual(await shell.worksOf(ctx), []);
   await handle(ctx, req("POST", "/api/boards", { title: "流程", text: "v1" }));
   fs.mkdirSync(path.join(dir, "Excalidraw/sub"));
@@ -247,6 +249,19 @@ test("comments: saved, sent, taken by a waiting agent, answered", async () => {
   }
   assert.equal((await post("Task/card.md", { op: "new", rect, text: "x" })).status, 403);
   assert.equal((await handle(ctx, req("POST", at(a), { op: "send", id }, { "x-tome-board": null }))).status, 403);
+});
+
+test("a comment on the whole board: no part of it, for the page and for the agent", async () => {
+  const { ctx } = vault();
+  await handle(ctx, req("POST", "/api/boards", { title: "a", text: "v1" }));
+  const at = "/api/comments?path=" + encodeURIComponent("Excalidraw/a.excalidraw.md");
+  const made = json(await handle(ctx, req("POST", at, { op: "new", whole: true, text: "make it clearer", send: true }))).thread;
+  assert.deepEqual([made.n, made.whole, made.elements, made.region], [1, true, [], false]);
+  const taken = json(await handle(ctx, req("POST", "/api/comments/take?ms=300"))).thread;
+  assert.deepEqual([taken.id, taken.whole, taken.rect, taken.elements, taken.region], [made.id, true, null, [], null]);
+  // One on a part says nothing of it.
+  const part = json(await handle(ctx, req("POST", at, { op: "new", rect: { x: 1, y: 2, width: 3, height: 4 }, elements: [], text: "x" }))).thread;
+  assert.equal("whole" in part, false);
 });
 
 test("review: pending ones change, go together, queue in order, and come back", async () => {
