@@ -257,3 +257,35 @@ html.embed[data-scheme="dark"] {
 .embed .ask-form .up:hover { background: var(--accent-hover); color: var(--accent-text); }
 .embed .ask-form button:active { transform: scale(0.94); }
 .embed .ask .need { margin-top: 6px; padding: 5px 12px; border-radius: var(--radius-button); background: var(--panel); color: var(--pin-text); font-size: 12px; box-shadow: 0 2px 10px var(--shadow-pop); }
+
+/* In an app's shell (`html.shelled`, docs/EMBED.md section 12): the shell has the sheets' names, Check, Changes and the comments. */
+html.embed.shelled[data-scheme] { --grid: var(--inner-line); --formula: var(--dim); --warn: var(--new); --warn-wash: var(--new-wash); --new-text: var(--replied-text); }
+.embed.shelled .side, .embed.shelled .fx .views, .embed.shelled .tabs .tab { display: none !important; }
+.embed.shelled .main { grid-template-rows: 34px minmax(0, 1fr) 28px; }
+.embed.shelled .app.panel-open { grid-template-columns: minmax(0, 1fr); }
+.embed.shelled .fx { font-size: 12px; }
+.embed.shelled .fx .addr { min-width: 72px; }
+.embed.shelled .tabs { background: var(--panel); }
+.embed.shelled .tabs .meta { order: -1; margin-left: 0; padding: 0 14px; font-family: var(--font); }
+.embed.shelled .tabs .not { max-width: none; }
+.embed.shelled .box.sel { border-color: var(--sel); }
+.embed.shelled .box.pin { border-color: var(--sel); background: var(--sel-wash); }
+.embed.shelled .ch.all, .embed.shelled .rh.all { color: var(--on-mark); }
+.embed.shelled .heads-c, .embed.shelled .heads-r, .embed.shelled .corner { background: linear-gradient(var(--wash), var(--wash)), var(--bg); }
+.embed.shelled .pf .bar i { background: var(--dim); }
+.embed.shelled .pf.warn .bar i { background: var(--warn); }
+/* The pins: one look for each state, as in the shell's list. */
+.embed.shelled .pin { border-radius: 11px; background: var(--queue); color: var(--on-mark); box-shadow: 0 0 0 1.5px var(--panel); }
+.embed.shelled .pin.pending { background: var(--panel); color: var(--queue-text); border: 1.5px dashed var(--pending-line); }
+.embed.shelled .pin.working { background: var(--panel); color: var(--work-text); box-shadow: inset 0 0 0 2px var(--work); }
+.embed.shelled .pin.taken { background: var(--panel); color: var(--dim); box-shadow: inset 0 0 0 1px var(--dim); }
+.embed.shelled .pin.replied { background: var(--new); }
+.embed.shelled .pin.on { outline: 2px solid var(--sel); outline-offset: 2px; }
+/* The box beside the place: as low as the shell's own. */
+.embed.shelled .ask { width: min(460px, calc(100vw - 16px)); }
+.embed.shelled .ask-form { padding: 5px 5px 5px 12px; }
+.embed.shelled .ask-form label { font: 12px/20px var(--font); }
+.embed.shelled .ask-form textarea { font-size: 13px; min-width: 120px; padding: 5px 0; line-height: 19px; }
+.embed.shelled .ask-form button { height: 28px; }
+.embed.shelled .ask-form button:not(.keep) { width: 28px; }
+.embed.shelled .ask-form .keep { width: auto; padding: 0 8px; font-size: 12px; white-space: nowrap; }

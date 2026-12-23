@@ -32,6 +32,8 @@ function ask(port, p) {
 
 test("an app embeds its page and finds a file's page by its path (/__tome/use, /__tome/works)", async () => {
   assert.equal(shell.embed, true);
+  // And follows the shell's contract (docs/EMBED.md, sections 9-12).
+  assert.equal(shell.contract, 1);
   const dir = folder();
   const file = path.join(dir, "prices.csv");
   fs.writeFileSync(file, "item,price\napple,120\npear,90\n");
@@ -45,6 +47,7 @@ test("an app embeds its page and finds a file's page by its path (/__tome/use, /
     const use = await ask(state.port, "/__tome/use");
     assert.equal(use.status, 200);
     assert.equal(use.body.embed, true);
+    assert.equal(use.body.shell, 1);
     // Asking does not count as the page being in use.
     assert.equal(use.body.inUse, false);
     const listed = await ask(state.port, "/__tome/works");
