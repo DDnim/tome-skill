@@ -88,6 +88,22 @@ const zh = {
   "the whole file": "整个文件",
   "Click a thing, a line or a field, or select a passage, to comment. Moves and checks are on the right.": "点一个东西、一条关系或一个字段，或选中一段文字，就能评论；动作和检查在右边。",
   "Pick a work.": "选一个作品。",
+  "Say how to change it…": "说说怎么改…",
+  "Add to pending": "加入待发",
+  "Close comment": "关闭批注",
+  "Send comment": "发送批注",
+  "Open the text": "打开正文",
+  "Close the text": "收起",
+  "Open it": "打开",
+  "Its links": "连着的",
+  "Point at": "指着",
+  "File": "文件",
+  "All of them": "全部",
+  "In {view}": "{view}里的",
+  "Look at it": "看它",
+  "Mark all as seen": "都看过了",
+  "Check: {id}": "查：{id}",
+  "No rule found anything.": "规则没有查出什么。",
 };
 const ja = {
   "Works": "作品",
@@ -166,6 +182,22 @@ const ja = {
   "the whole file": "ファイル全体",
   "Click a thing, a line or a field, or select a passage, to comment. Moves and checks are on the right.": "もの・線・フィールドをクリックするか、文章を選ぶとコメントできます。アクションとチェックは右側。",
   "Pick a work.": "作品を選んでください。",
+  "Say how to change it…": "どう直すか書く…",
+  "Add to pending": "保留に追加",
+  "Close comment": "コメントを閉じる",
+  "Send comment": "コメントを送信",
+  "Open the text": "本文を開く",
+  "Close the text": "閉じる",
+  "Open it": "開く",
+  "Its links": "つながり",
+  "Point at": "指す先",
+  "File": "ファイル",
+  "All of them": "一覧",
+  "In {view}": "{view}の中",
+  "Look at it": "見る",
+  "Mark all as seen": "すべて確認済みにする",
+  "Check: {id}": "チェック：{id}",
+  "No rule found anything.": "ルールでは何も見つかっていません。",
 };
 // ---- embedded in an app ----
 // `?embed=team`, or a host object an app put in before the page's scripts
@@ -196,8 +228,13 @@ if (EMBED) {
   document.documentElement.classList.add("embed");
   applyTheme(host?.theme);
 }
-/** A path of the page, embedded still when this one is. */
-const here = (p) => (EMBED ? `${p}?embed=team` : p);
+/**
+ * The app draws the bar, the comments and the details itself (docs/EMBED.md, sections 9–12): it is told them.
+ * Asked for only in a shell: a server that still runs from before this file has no such file.
+ */
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
+/** A path of the page, embedded still when this one is (and still in the shell's frame). */
+const here = (p) => (EMBED ? `${p}?embed=team${new URLSearchParams(location.search).get("host") === "shell" ? "&host=shell" : ""}` : p);
 /** Embedded: `ready` once the work is drawn, after the next paint or a short timer (a page off screen paints no frame). */
 let toldReady = false;
 function sayReady(hint) {
@@ -295,6 +332,14 @@ function keyAction(e) {
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? "") || e.target?.isContentEditable;
 const isText = (p) => /\.(md|markdown|txt|log|csv|yaml|yml|json)$/i.test(p);
+const X_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const UP_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3.5M3.8 7.6L8 3.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+/** A box as tall as what it holds (up to its limit). */
+function growBox(box) {
+  if (!box) return;
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 120) + "px";
+}
 const isImage = (p) => /\.(png|jpe?g|gif|webp|svg)$/i.test(p);
 
 // ---- the list of works ----
@@ -357,6 +402,11 @@ async function showWork(id) {
     toldAlone: false,
     toldBubble: false,
     toldCounts: null,
+    // In a shell: the text of the thing in hand is open below the view; the graph's camera; when the page was opened.
+    reading: false,
+    camera: null,
+    box: null,
+    opened: new Date().toISOString(),
   };
   root.innerHTML = `
     <div class="studio">
@@ -365,6 +415,7 @@ async function showWork(id) {
       <main class="middle"><div class="stage"></div><section class="docpane" hidden></section></main>
       <aside class="panel"></aside>
       <div class="toast" hidden></div>
+      ${shell.on ? '<div class="pins"></div>' : ""}
       <div class="bubble" hidden></div>
     </div>`;
   const page = root.firstElementChild;
@@ -395,7 +446,21 @@ async function showWork(id) {
   /** The last turn the page marks: ended, not undone, not dismissed, with something to show. */
   const shownTurn = () => state.data.turns.find((x) => x.ended && !x.undone && (x.changes.length || x.proposals.length)) ?? null;
   const undoable = () => state.data.turns.find((x) => x.ended && !x.undone && x.changes.length) ?? null;
+  /** In a shell: the turns with changes the person has not said they saw (the last one, and any since the page was opened), the last first. */
+  const unseenTurns = () => {
+    const all = state.data.turns;
+    const at = state.seenTurn ? all.findIndex((x) => x.id === state.seenTurn) : -1;
+    const since = (at >= 0 ? all.slice(0, at) : all).filter((x) => x.ended && !x.undone && x.changes.length);
+    return at >= 0 ? since : since.filter((x, i) => i === 0 || x.ended > state.opened);
+  };
+  /** The change of a file the page marks now. */
+  const changeOf = (path) => {
+    if (shell.on) return unseenTurns().flatMap((x) => x.changes).find((c) => c.path === path) ?? null;
+    const turn = shownTurn();
+    return turn && turn.id !== state.seenTurn ? turn.changes.find((c) => c.path === path) : null;
+  };
   const changedPaths = () => {
+    if (shell.on) return new Set(unseenTurns().flatMap((x) => x.changes.map((c) => c.path)));
     const turn = shownTurn();
     return turn && turn.id !== state.seenTurn ? new Set(turn.changes.map((c) => c.path)) : new Set();
   };
@@ -446,6 +511,7 @@ async function showWork(id) {
   function renderTop() {
     const d = state.data;
     const turn = shownTurn();
+    if (shell.on) return;
     const fresh = turn && turn.id !== state.seenTurn;
     const byScript = turn?.why?.move && !turn.why.threads;
     const queued = inState("queued").length;
@@ -484,6 +550,7 @@ async function showWork(id) {
   }
 
   function renderRail() {
+    if (shell.on) return;
     const d = state.data;
     const cur = currentView();
     const counts = {};
@@ -543,6 +610,7 @@ async function showWork(id) {
     stage.className = `stage ${v.type}`;
     stage.innerHTML = out.html;
     state.drawn = { view: v, ...out };
+    state.camera = null;
     if (v.type === "graph") wireGraph(out);
     if (v.type === "doc" && out.file) loadManuscriptFile(out.file);
     [stage.scrollLeft, stage.scrollTop] = scroll;
@@ -563,6 +631,7 @@ async function showWork(id) {
 
   /** Marks what is selected and pointed at, without drawing again. */
   function mark() {
+    if (shell.on) docpane.hidden = !paneOpen();
     for (const el of page.querySelectorAll(".sel, .pointed")) el.classList.remove("sel", "pointed");
     for (const el of [...stage.querySelectorAll(".working"), ...docpane.querySelectorAll(".working")]) el.classList.remove("working");
     // What the agent works on now.
@@ -573,6 +642,8 @@ async function showWork(id) {
       const i = state.drawn.edges.findIndex((e) => e.from === p.link.from && e.to === p.link.to && e.field === p.link.field);
       stage.querySelector(`[data-edge="${i}"]`)?.classList.add("pointed");
     }
+    if (shell.on && p?.quote) for (const el of placesOf(p)) if (el.matches(".blk")) el.classList.add("pointed");
+    if (shell.on && p?.field) stage.querySelector(`tr[data-thing="${CSS.escape(p.thing)}"] td[data-field="${CSS.escape(p.field)}"]`)?.classList.add("pointed");
     if (p?.field) docpane.querySelector(`.field[data-field="${CSS.escape(p.field)}"]`)?.classList.add("pointed");
     // Embedded: the thing in hand is the part shown alone (Esc closes it before the host's own).
     const alone = !docpane.hidden && Boolean(state.selected || state.file);
@@ -592,6 +663,10 @@ async function showWork(id) {
       b.title = ok ? b.dataset.say : t("Point at one first: {kind}", { kind });
     }
     renderBubble();
+    if (shell.on) {
+      renderPins();
+      tellShell();
+    }
   }
 
   /** The elements that show a place on the page now (a thing in the view, a link, a field of the thing in hand). */
@@ -603,12 +678,27 @@ async function showWork(id) {
       return edge ? [edge] : [];
     }
     const out = [];
+    if (shell.on && a.quote) {
+      // The passage itself, where its text is on the page (the view's, or the one open below it).
+      const of = a.thing ? `[data-thing="${CSS.escape(a.thing)}"]` : `[data-file="${CSS.escape(a.file ?? "")}"]`;
+      const [from, to] = a.lines ?? [0, 0];
+      const found = [...stage.querySelectorAll(`.ms-body${of} .blk`), ...(docpane.hidden ? [] : docpane.querySelectorAll(`.body${of} .blk`))].filter((el) => {
+        const [l1, l2] = el.dataset.lines.split("-").map(Number);
+        return l1 <= to && from <= l2;
+      });
+      if (found.length) return found;
+    }
+    if (shell.on && a.file && a.file === state.file && !docpane.hidden) return [docpane.querySelector("header")].filter(Boolean);
+    if (shell.on && a.field) {
+      const cell = stage.querySelector(`tr[data-thing="${CSS.escape(a.thing ?? "")}"] td[data-field="${CSS.escape(a.field)}"]`);
+      if (cell) return [cell];
+    }
     if (a.field && a.thing === state.selected) {
       const f = docpane.querySelector(`.field[data-field="${CSS.escape(a.field)}"]`);
       if (f && !docpane.hidden) out.push(f);
     }
     if (a.thing) {
-      const el = stage.querySelector(`[data-thing="${CSS.escape(a.thing)}"]`);
+      const el = (shell.on ? stage.querySelector(`h2[data-thing="${CSS.escape(a.thing)}"]`) : null) ?? stage.querySelector(`[data-thing="${CSS.escape(a.thing)}"]`);
       if (el) out.push(el);
     }
     return out;
@@ -616,6 +706,8 @@ async function showWork(id) {
 
   /** What the bubble shows: the words in hand at what is pointed at ({draft}), or the opened thread ({thread}); null: none. */
   function bubbleSubject() {
+    // In a shell the threads are the shell's, and on a phone there is one box, the shell's.
+    if (shell.on) return state.writing && !NARROW() && state.pointer && placesOf(state.pointer).length ? { draft: true, a: state.pointer } : null;
     if (state.writing && state.pointer && placesOf(state.pointer).length) return { draft: true, a: state.pointer };
     const x = state.active ? state.data.threads.find((u) => u.id === state.active && !u.resolved) : null;
     if (x?.anchor && placesOf(x.anchor).length) return { thread: x, a: x.anchor };
@@ -629,7 +721,7 @@ async function showWork(id) {
   function renderBubble() {
     const s = bubbleSubject();
     const key = s ? (s.draft ? "new" : `t:${s.thread.id}`) : "";
-    const sig = s ? JSON.stringify([key, s.draft ? label(s.a) : s.thread, state.texts]) : "";
+    const sig = s ? JSON.stringify(shell.on ? [key, s.a] : [key, s.draft ? label(s.a) : s.thread, state.texts]) : "";
     if (EMBED && Boolean(s) !== Boolean(state.toldBubble)) {
       state.toldBubble = Boolean(s);
       tell("bubble", { open: state.toldBubble });
@@ -644,7 +736,10 @@ async function showWork(id) {
     if (bubble.dataset.sig !== sig) {
       const focused = document.activeElement?.closest?.(".bubble .composer")?.dataset.key;
       const caret = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
-      bubble.innerHTML = s.draft
+      bubble.classList.toggle("pin-bubble", shell.on);
+      bubble.innerHTML = shell.on
+        ? formHtml(s.a)
+        : s.draft
         ? `<div class="thread on"><div class="thread-head"><span class="chip pending">${esc(t("New"))}</span><span class="right"><button class="link close" title="${esc(t("Close"))} (esc)">×</button></span></div>` +
           `<div class="target">${esc(label(s.a))}</div>` +
           `<div class="composer" data-key="new"><textarea rows="3" placeholder="${esc(t("Ask about it, or say what to change…"))}">${esc(state.texts.new ?? "")}</textarea>` +
@@ -655,7 +750,7 @@ async function showWork(id) {
       bubble.dataset.sig = sig;
       bubble.dataset.key = key;
       // Embedded: a new place takes the words at once.
-      if (EMBED && s.draft && opened && !focused) requestAnimationFrame(() => bubble.querySelector('.composer[data-key="new"] textarea')?.focus());
+      if (EMBED && s.draft && (opened || shell.on) && !focused) requestAnimationFrame(() => bubble.querySelector('.composer[data-key="new"] textarea')?.focus());
       if (focused) {
         const box = bubble.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
         if (box) {
@@ -665,6 +760,22 @@ async function showWork(id) {
       }
     }
     placeBubble();
+    // Measured once it is in sight.
+    if (shell.on) growBox(bubble.querySelector("textarea"));
+  }
+
+  /** In a shell: the box beside the place, one line that grows (the same as the other tome skills'). */
+  function formHtml(a) {
+    const name = a.field ?? (a.quote ? `“${a.quote.replace(/\s+/g, " ").slice(0, 24)}”` : a.link ? a.link.label || a.link.field : a.thing ? state.w.name(thing(a.thing)) : a.file ?? "");
+    const icon = (cls, title, svg) => `<button type="button" class="${cls}" title="${esc(title)}" aria-label="${esc(title)}">${svg}</button>`;
+    return (
+      `<form class="pin-form composer" data-key="new"><label title="${esc(label(a))}">${esc(name)}</label>` +
+      `<textarea rows="1" placeholder="${esc(t("Say how to change it…"))}" aria-label="${esc(label(a))}">${esc(state.texts.new ?? "")}</textarea>` +
+      icon("x close", t("Close comment"), X_ICON) +
+      `<button type="button" class="keep pend">${esc(t("Add to pending"))} <kbd>${KEY.pend}</kbd></button>` +
+      icon("up submit", t("Send comment"), UP_ICON) +
+      `</form>`
+    );
   }
 
   /** Puts the bubble beside its place, inside the middle of the page; out of sight: hidden. */
@@ -672,7 +783,7 @@ async function showWork(id) {
     const s = bubble.firstChild ? bubbleSubject() : null;
     const el = s ? placesOf(s.a)[0] : null;
     if (!el) return void (bubble.hidden = true);
-    let r = el.getBoundingClientRect();
+    let r = shell.on ? rectOf(el) : el.getBoundingClientRect();
     // Embedded: a field's row has no box of its own (display: contents): the box of its name and value.
     if (EMBED && !r.width && !r.height && el.children.length) {
       const rs = [...el.children].map((c) => c.getBoundingClientRect());
@@ -689,6 +800,16 @@ async function showWork(id) {
     }
     const w = bubble.offsetWidth;
     const h = bubble.offsetHeight;
+    if (shell.on) {
+      // Under its place (over it when there is no room), where the place is in sight.
+      const seen = (docpane.contains(el) ? docpane : stage).getBoundingClientRect();
+      if (r.bottom < seen.top || r.top > seen.bottom) return void (bubble.hidden = true);
+      const under = Math.min(r.bottom, seen.bottom) + 8;
+      const y = under + h <= box.bottom - 8 ? under : Math.max(r.top, seen.top) - h - 8;
+      bubble.style.left = clamp(r.left, box.left + 8, Math.max(box.left + 8, box.right - w - 8)) + "px";
+      bubble.style.top = clamp(y, box.top + 8, Math.max(box.top + 8, box.bottom - h - 8)) + "px";
+      return;
+    }
     let left = r.right + 10;
     if (left + w > box.right - 8) left = r.left - w - 10;
     left = clamp(left, box.left + 8, Math.max(box.left + 8, box.right - w - 8));
@@ -696,9 +817,12 @@ async function showWork(id) {
     bubble.style.left = left + "px";
     bubble.style.top = top + "px";
   }
+  /** In a shell: the comments' pins on the work now, each with the element it is on. */
+  let pins = [];
   // The graph pans and zooms, the views scroll: the bubble follows its place.
   (function follow() {
     if (bubble.firstChild) placeBubble();
+    if (shell.on) placePins();
     requestAnimationFrame(follow);
   })();
 
@@ -707,7 +831,13 @@ async function showWork(id) {
     const text = (state.texts.new ?? "").trim();
     if (!before || !text) return;
     state.texts.new = "";
-    await act(() => api.comment(id, { op: "new", anchor: { ...before, label: label(before) }, text, send: false }));
+    const kept = await act(() => api.comment(id, { op: "new", anchor: { ...before, label: label(before) }, text, send: false }));
+    if (!kept && shell.on && !(state.texts.new ?? "").trim()) {
+      // Not saved: the words come back, at the place they were for.
+      Object.assign(state, { pointer: before, writing: true });
+      state.texts.new = text;
+      renderPanel();
+    }
   }
   /** Called with the pointer before a change of it: while writing beside a place, the next place takes over. */
   function repointed(before) {
@@ -718,6 +848,14 @@ async function showWork(id) {
 
   /** Closes the bubble: words in hand stay in the panel's box; the opened thread is put down. */
   function closeBubble() {
+    if (shell.on) {
+      // In a shell the words are kept pending at their place, as when the next place is pointed at.
+      const at = state.pointer;
+      if (state.writing) state.writing = false;
+      else state.active = null;
+      renderPanel();
+      return void keepWords(at);
+    }
     if (bubbleOn(null)) state.writing = false;
     else state.active = null;
     renderPanel();
@@ -729,7 +867,38 @@ async function showWork(id) {
     const svg = stage.querySelector("svg.graph");
     if (!svg) return;
     let box = svg.dataset.box.split(" ").map(Number);
-    const setBox = () => svg.setAttribute("viewBox", box.join(" "));
+    const setBox = () => {
+      svg.setAttribute("viewBox", box.join(" "));
+      if (shell.on) {
+        state.box = box;
+        tellShell();
+      }
+    };
+    if (shell.on) {
+      // Drawn again (a file changed): the camera stays where the person put it.
+      if (state.moved && state.box) box = state.box;
+      const size = () => svg.getBoundingClientRect();
+      state.camera = {
+        scale: () => Math.min(size().width / box[2], size().height / box[3]) || 1,
+        zoomBy: (k) => {
+          const f = 1 / k;
+          box = [box[0] + (box[2] * (1 - f)) / 2, box[1] + (box[3] * (1 - f)) / 2, box[2] * f, box[3] * f];
+          state.moved = true;
+          setBox();
+        },
+        /** Brings a thing that is out of sight to the middle. */
+        show: (tid) => {
+          const p = out.positions[tid];
+          const n = svg.querySelector(`[data-thing="${CSS.escape(tid)}"]`)?.getBoundingClientRect();
+          const s = size();
+          if (!p || !n || (n.left >= s.left && n.right <= s.right && n.top >= s.top && n.bottom <= s.bottom)) return;
+          box = [p[0] - box[2] / 2, p[1] - box[3] / 2, box[2], box[3]];
+          state.moved = true;
+          setBox();
+        },
+      };
+      setBox();
+    }
     const toSvg = (e) => {
       const r = svg.getBoundingClientRect();
       const s = Math.max(box[2] / r.width, box[3] / r.height);
@@ -794,7 +963,8 @@ async function showWork(id) {
       else if (edge) {
         const x = state.drawn.edges[Number(edge.dataset.edge)];
         if (x) pointAt({ link: { from: x.from, to: x.to, field: x.field, label: x.label } });
-      } else pointAt(null);
+      } else if (shell.on) closeFocus();
+      else pointAt(null);
     });
     // From the keyboard (or a click that came without a pointer): Enter on a thing or a line.
     svg.addEventListener("keydown", (e) => {
@@ -803,9 +973,10 @@ async function showWork(id) {
       if (node) select(node.dataset.thing);
     });
     svg.addEventListener("click", (e) => {
-      if (e.detail !== 0) return;
-      const node = e.target.closest(".node");
       const edge = e.target.closest(".edge");
+      // A press on a line begins no drag, so it comes here (in a shell; elsewhere it is not heard).
+      if (e.detail !== 0 && !(shell.on && edge)) return;
+      const node = e.target.closest(".node");
       if (node) select(node.dataset.thing);
       else if (edge) {
         const x = state.drawn.edges[Number(edge.dataset.edge)];
@@ -863,7 +1034,6 @@ async function showWork(id) {
     const fields = Object.keys(def.fields ?? {});
     for (const l of state.data.studio.links) if (l.from === x.kind && !fields.includes(l.field)) fields.push(l.field);
     const extra = Object.keys(x.values).filter((f) => !fields.includes(f));
-    const turn = shownTurn();
     const proposal = x.proposed ? state.data.proposals.find((p) => p.path === x.path && p.turn === x.proposed) : null;
     const incoming = state.data.edges.filter((e) => e.to === x.id);
     const hits = state.data.checks.flatMap((c) => (c.hits ?? []).filter((h) => h.thing === x.id).map((h) => ({ ...h, check: c })));
@@ -873,7 +1043,7 @@ async function showWork(id) {
       if (isImage(x.path)) media = `<img class="media" src="${esc(api.file(id, x.path, x.proposed))}" alt="${esc(x.name)}">`;
       else if (isText(x.path)) media = `<pre class="media-text" data-src="${esc(api.file(id, x.path, x.proposed))}"></pre>`;
     }
-    const changed = turn && turn.id !== state.seenTurn ? turn.changes.find((c) => c.path === (x.note ?? x.path)) : null;
+    const changed = changeOf(x.note ?? x.path);
     let changedSet = new Set();
     if (changed?.was && x.body !== undefined) {
       const key = changed.was;
@@ -910,8 +1080,7 @@ async function showWork(id) {
       text = "";
     }
     if (state.file !== file) return;
-    const turn = shownTurn();
-    const changed = turn && turn.id !== state.seenTurn ? turn.changes.find((c) => c.path === file) : null;
+    const changed = changeOf(file);
     let changedSet = new Set();
     if (changed && /\.md$/i.test(file)) {
       const old = changed.was ? await api.blob(id, changed.was) : "";
@@ -921,9 +1090,18 @@ async function showWork(id) {
     docpane.innerHTML =
       `<header><span class="kind">${esc(t("Outputs"))}</span><b>${esc(file)}</b><button class="path mono" data-path="${esc(state.data.work.dir + "/" + file)}">${esc(file)}</button><span class="grow"></span><button class="link close">×</button></header>` +
       (text ? (md ? `<div class="body" data-file="${esc(file)}">${bodyHtml(text, 1, changedSet).html}</div>` : `<pre class="media-text${changed ? " changed" : ""}">${esc(text)}</pre>`) : `<p class="dim pad">${esc(t("not written yet"))}</p>`);
+    if (shell.on) mark();
   }
 
   // -- the panel: moves, checks, comments --
+
+  function tellCounts() {
+    const pending = inState("pending").length;
+    const counts = `${pending}/${threads().length}`;
+    if (!EMBED || counts === state.toldCounts) return;
+    state.toldCounts = counts;
+    tell("counts", { pending, open: threads().length });
+  }
 
   function renderPanel() {
     const focused = document.activeElement?.closest?.(".composer")?.dataset.key;
@@ -946,14 +1124,11 @@ async function showWork(id) {
     }
     for (const p of d.problems) checkRows.push(`<div class="check bad"${p.thing ? ` data-go="${esc(p.thing)}"` : ""}><span class="tag">${esc(t("format"))}</span><span class="say">${esc(p.thing ? state.w.name(thing(p.thing)) || p.thing : p.path)}${p.field ? ` · ${esc(p.field)}` : ""}: ${esc(p.problem)}</span></div>`);
     const grammar = d.grammarProblems ?? [];
+    if (shell.on) return tellCounts(), mark();
     const okRules = d.checks.filter((c) => !c.ask && !c.error && c.hits.length === 0).map((c) => c.id);
     const pending = threads().filter((x) => stateOf(x) === "pending").sort(byQueue);
     const queued = inState("queued").sort(byQueue);
-    const counts = `${pending.length}/${threads().length}`;
-    if (EMBED && counts !== state.toldCounts) {
-      state.toldCounts = counts;
-      tell("counts", { pending: pending.length, open: threads().length });
-    }
+    tellCounts();
     const rest = threads()
       .filter((x) => ["taken", "answered", "running"].includes(stateOf(x)))
       .sort((a, b) => cmp(lastOf(b)?.at ?? "", lastOf(a)?.at ?? "") || b.n - a.n);
@@ -1046,18 +1221,27 @@ async function showWork(id) {
     state.toast = setTimeout(() => (toastEl.hidden = true), 3200);
   }
 
+  /** Does it and reads the work again; whether it was done (what went wrong is said on the page). */
   async function act(fn) {
+    let done = true;
     try {
       await fn();
     } catch (e) {
+      done = false;
       toast(e.message);
     }
     await reload();
+    return done;
   }
 
   /** Embedded: pointing at a place starts a comment there, in the box beside it (no key first). */
   function writeHere() {
     if (!EMBED || !state.downOnWork || !state.pointer || !placesOf(state.pointer).length) return false;
+    if (shell.on && NARROW()) {
+      state.active = null;
+      tell("compose");
+      return false;
+    }
     state.writing = true;
     state.active = null;
     renderPanel();
@@ -1074,7 +1258,7 @@ async function showWork(id) {
       repointed(before);
     }
     renderDoc();
-    docpane.hidden = currentView().type === "doc" ? true : false;
+    docpane.hidden = shell.on ? !paneOpen() : currentView().type === "doc";
     if (!(point && writeHere())) mark();
   }
 
@@ -1097,6 +1281,11 @@ async function showWork(id) {
   }
 
   function setView(v, adhoc = null) {
+    if (shell.on && state.writing) {
+      // The next view may not show the place: its words are kept.
+      state.writing = false;
+      void keepWords(state.pointer);
+    }
     state.adhoc = adhoc;
     state.moved = false;
     if (!adhoc) {
@@ -1125,10 +1314,16 @@ async function showWork(id) {
       const anchor = state.pointer ? { ...state.pointer, label: label(state.pointer) } : null;
       // Embedded: the words went with their place; the box beside it closes.
       if (EMBED && bubbleOn(null)) state.writing = false;
-      await act(async () => {
+      const at = state.pointer;
+      const saved = await act(async () => {
         await api.comment(id, { op: "new", anchor, text, send });
         if (send) tellSent([sentItem(anchor, text)]);
       });
+      if (!saved && shell.on && !(state.texts.new ?? "").trim()) {
+        Object.assign(state, { pointer: at, writing: true });
+        state.texts.new = text;
+        renderPanel();
+      } else if (saved && shell.on) placeDone(at);
     } else if (key.startsWith("reply:")) {
       await act(async () => {
         await api.comment(id, { op: "say", id: key.slice(6), text, send });
@@ -1140,7 +1335,7 @@ async function showWork(id) {
   /** Sends one kept comment (or every one), and tells the host what went. */
   async function sendKept(only = null) {
     const kept = threads().filter((x) => stateOf(x) === "pending" && (only === null || x.id === only));
-    await act(async () => {
+    return act(async () => {
       await api.comment(id, only === null ? { op: "send-all" } : { op: "send", id: only });
       tellSent(kept.sort(byQueue).map((x) => sentItem(x.anchor, lastOf(x)?.text ?? "")));
     });
@@ -1240,7 +1435,8 @@ async function showWork(id) {
     const go = e.target.closest("[data-go]");
     if (go) return select(go.dataset.go);
     const el = e.target.closest("[data-thing]");
-    if (!el) return;
+    if (shell.on && e.target.closest(".blk")) return pointAtBlock(e.target.closest(".blk"));
+    if (!el) return void (shell.on && closeFocus());
     if (e.target.closest(".blk")) return; // a passage: the selection points
     select(el.dataset.thing);
     const td = e.target.closest("td[data-field]");
@@ -1248,6 +1444,12 @@ async function showWork(id) {
   });
 
   docpane.addEventListener("click", (e) => {
+    if (shell.on && e.target.closest(".close")) {
+      // The text is put away; the thing stays in hand.
+      state.reading = false;
+      if (state.file) return closeFocus();
+      return mark();
+    }
     if (e.target.closest(".close")) {
       state.selected = null;
       state.file = null;
@@ -1269,6 +1471,7 @@ async function showWork(id) {
     }
     const f = e.target.closest(".field[data-field]");
     if (f && state.selected) return pointAt({ thing: state.selected, field: f.dataset.field });
+    if (shell.on && e.target.closest(".blk") && getSelection()?.isCollapsed !== false) pointAtBlock(e.target.closest(".blk"));
   });
 
   panel.addEventListener("input", (e) => {
@@ -1358,11 +1561,15 @@ async function showWork(id) {
   bubble.addEventListener("input", (e) => {
     const c = e.target.closest(".composer");
     if (c && e.target.tagName === "TEXTAREA") state.texts[c.dataset.key] = e.target.value;
+    if (shell.on) growBox(e.target);
   });
+  bubble.addEventListener("submit", (e) => e.preventDefault());
   bubble.addEventListener("keydown", (e) => {
     const c = e.target.closest(".composer");
     if (!c) return;
-    const a = keyAction(e);
+    // In a shell ↵ sends and ⇧↵ is a new line; nothing while a word is being composed (an input method).
+    const plain = shell.on && e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.target.tagName === "TEXTAREA";
+    const a = plain ? "send" : keyAction(e);
     if (a === "all") {
       e.preventDefault();
       return void sendAll();
@@ -1391,6 +1598,10 @@ async function showWork(id) {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (shell.on && !e.defaultPrevented && keyAction(e) === "all") {
+      e.preventDefault();
+      return void sendAll();
+    }
     if (typing(e)) return;
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
       e.preventDefault();
@@ -1406,6 +1617,7 @@ async function showWork(id) {
         state.active = null;
         renderPanel();
       }
+      if (shell.on && !bubbleSubject()) return tell("compose");
       return page.querySelector('.composer[data-key="new"] textarea')?.focus();
     }
     if (e.key === "/") {
@@ -1413,7 +1625,7 @@ async function showWork(id) {
       return rail.querySelector(".find")?.focus();
     }
     if (e.key === "Escape") {
-      if (bubbleSubject()) return closeBubble();
+      if (bubbleSubject() || (shell.on && state.active)) return closeBubble();
       if (EMBED) {
         // Embedded: the box, then the thing in hand; else the host closes its own.
         e.preventDefault();
@@ -1435,9 +1647,480 @@ async function showWork(id) {
     repointed(before);
     state.selected = null;
     state.file = null;
+    state.reading = false;
     docpane.hidden = true;
     mark();
   }
+
+  // -- in a shell: what it is told, and what it asks for (docs/EMBED.md, sections 10 and 11) --
+  // All of it is read from the studio's own model: its kinds, views, checks, moves and outputs.
+
+  /** What is in hand: the place pointed at, else the thing chosen, else the file open. */
+  const inHand = () => state.pointer ?? (state.selected ? { thing: state.selected } : state.file ? { file: state.file } : null);
+  /** A thing with a text (or a picture, a file) to read, which the view does not show already. */
+  const readable = (x) => Boolean(x) && (Boolean(x.body?.trim()) || state.data.studio.things[x.kind]?.source === "files") && !(currentView().type === "doc" && currentView().things?.[0] === x.kind);
+  /** Whether the pane below the view is open: a file, or the text of the thing in hand when the person opened it. */
+  const paneOpen = () => Boolean(state.file) || Boolean(state.reading && state.selected && readable(thing(state.selected)));
+  const inStage = (tid) => stage.querySelector(`[data-thing="${CSS.escape(tid)}"]`);
+
+  /** A paragraph clicked or tapped: the passage pointed at is the whole of it. */
+  function pointAtBlock(blk) {
+    const of = blk.closest("[data-thing], [data-file]");
+    if (!of) return;
+    if (of.dataset.thing) Object.assign(state, { selected: of.dataset.thing, file: null });
+    const quote = blk.textContent.trim();
+    if (!quote) return;
+    pointAt({ ...(of.dataset.thing ? { thing: of.dataset.thing } : { file: of.dataset.file }), quote: quote.slice(0, 4000), lines: blk.dataset.lines.split("-").map(Number) });
+  }
+
+  /** Takes a thing in hand and shows it: in this view, else in the first one that has its kind, else in the table of its kind. */
+  function goThing(tid) {
+    const x = thing(tid);
+    if (!x) return;
+    if (!inStage(tid)) {
+      const v = views().find((u) => u.things?.includes(x.kind)) ?? views().find((u) => u.spans?.some((sp) => sp.things === x.kind));
+      if (v && v.id !== currentView().id) setView(v.id);
+      if (!inStage(tid)) setView(null, tableOf(x.kind));
+    }
+    select(tid);
+    if (currentView().type === "graph") state.camera?.show(tid);
+    else (stage.querySelector(`h2[data-thing="${CSS.escape(tid)}"]`) ?? inStage(tid))?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  const tableOf = (kind) => ({ id: `#${kind}`, type: "table", things: [kind] });
+
+  /** Brings what a comment is about into sight. */
+  function goAnchor(a) {
+    if (a?.file) openFile(a.file);
+    else if (a?.link) {
+      if (!placesOf(a).length) {
+        const v = views().find((u) => u.type === "graph" && u.id !== currentView().id && [a.link.from, a.link.to].every((tid) => u.things.includes(thing(tid)?.kind)));
+        if (v) setView(v.id);
+      }
+      state.camera?.show(a.link.from);
+    } else if (a?.thing) {
+      goThing(a.thing);
+      if (a.quote && !placesOf(a)[0]?.matches(".blk")) {
+        state.reading = true;
+        renderDoc();
+      }
+      if (a.quote) placesOf(a)[0]?.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  /** A comment on a place is saved: the place is let go of, its thing stays in hand. */
+  function placeDone(at) {
+    if (at && at === state.pointer) state.pointer = at.thing ? { thing: at.thing } : null;
+    renderPanel();
+  }
+
+  // What a control does is kept here and named by a number: a path or an id may be longer than a control's id.
+  const deeds = [];
+  const deedAt = new Map();
+  function deed(...what) {
+    const key = JSON.stringify(what);
+    if (!deedAt.has(key)) {
+      deedAt.set(key, String(deeds.length));
+      deeds.push(what);
+    }
+    return deedAt.get(key);
+  }
+  const press = (label, what, more = {}) => ({ type: "button", id: deed(...what), label, ...more });
+  const list = (id, items) => ({ type: "list", id, items });
+  const says = (text, tone) => ({ type: "text", text, ...(tone ? { tone } : {}) });
+
+  /** A field's value in plain words. */
+  function plain(x, f) {
+    const linked = state.w.linked(x, f);
+    if (linked.length) return linked.map((l) => state.w.name(l.thing) + (l.label ? ` ${l.label}` : "")).join("、");
+    const v = x.values?.[f];
+    if (v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length)) return "—";
+    if (typeof v === "boolean") return v ? "✓" : "✗";
+    if (typeof v === "number") return String(Math.round(v * 100) / 100);
+    if (Array.isArray(v)) return v.join("、");
+    return typeof v === "object" ? JSON.stringify(v) : String(v);
+  }
+  function fieldsOf(x) {
+    const fields = Object.keys(state.data.studio.things[x.kind]?.fields ?? {});
+    for (const l of state.data.studio.links) if (l.from === x.kind && !fields.includes(l.field)) fields.push(l.field);
+    return [...fields, ...Object.keys(x.values).filter((f) => !fields.includes(f))];
+  }
+  /** The links that point at a thing, those of one kind through one field together. */
+  function incoming(x) {
+    const groups = new Map();
+    for (const e of state.data.edges) {
+      if (e.to !== x.id || !thing(e.from)) continue;
+      const k = JSON.stringify([thing(e.from).kind, e.field]);
+      groups.set(k, [...(groups.get(k) ?? []), e]);
+    }
+    return [...groups.values()];
+  }
+  const settles = (p) => [press(t("Take"), ["settle", p.turn, p.path, true], { main: true }), press(t("Drop"), ["settle", p.turn, p.path, false])];
+  /** Findings of the rules, a row each that goes to its thing. */
+  const markOf = (level) => (level === "bad" ? "bad" : "wait");
+  /** The checks the agent is asked: beside the views while they are few, else with the other checks. */
+  const askChecks = () => state.data.checks.filter((c) => c.ask);
+  const askButton = (c) => press(t("Check: {id}", { id: c.id }), ["ask", c.id], { title: c.ask });
+  const FEW_ASKS = 2;
+
+  function thingSections(x, a) {
+    const d = state.data;
+    const fields = fieldsOf(x);
+    const proposal = x.proposed ? d.proposals.find((p) => p.path === x.path && p.turn === x.proposed) : null;
+    const found = d.checks.flatMap((c) => (c.hits ?? []).filter((h) => h.thing === x.id).map((h) => says(h.say, c.level === "bad" ? "bad" : "wait")));
+    const broken = d.problems.filter((p) => p.thing === x.id).map((p) => says(`${p.field ? `${p.field}: ` : ""}${p.problem}`, "bad"));
+    const goes = [
+      ...fields.flatMap((f) => state.w.linked(x, f).map((l) => ({ id: deed("go", l.thing.id), label: state.w.name(l.thing), note: `${f}${l.label ? ` · ${l.label}` : ""}` }))),
+      ...incoming(x).flatMap((es) => {
+        const { kind } = thing(es[0].from);
+        if (es.length > 8) return [{ id: deed("many", kind, es.map((e) => e.from)), label: `${kind} × ${es.length}`, note: `← ${es[0].field}` }];
+        return es.map((e) => ({ id: deed("go", e.from), label: state.w.name(thing(e.from)), note: `← ${kind} · ${e.label || e.field}` }));
+      }),
+    ];
+    const open = paneOpen();
+    return {
+      about: {
+        title: state.w.name(x),
+        note: x.kind,
+        items: [
+          ...(proposal ? [says(t("proposed by the agent, not in the work yet"), "wait"), ...settles(proposal)] : []),
+          ...found,
+          ...broken,
+          ...(a.quote ? [{ type: "code", text: a.quote }] : []),
+          ...fields.map((f) => ({ type: "field", label: f, value: plain(x, f) })),
+          { type: "field", label: t("File"), value: `${x.path}${x.row ? `:${x.row}` : ""}`, mono: true },
+          ...(readable(x) ? [press(open ? t("Close the text") : x.body?.trim() ? t("Open the text") : t("Open it"), ["read"])] : []),
+          ...(fields.length && !a.quote ? [{ type: "choice", id: "field", label: t("Point at"), options: [{ id: "", label: t("the whole thing") }, ...fields.map((f) => ({ id: f, label: f }))], now: a.field ?? "" }] : []),
+        ],
+      },
+      links: goes.length ? [{ title: t("Its links"), note: String(goes.length), items: [list("do", goes)] }] : [],
+    };
+  }
+
+  /** What `selected` says: what is in hand, what can be done with it, what the rules found, and everything to go to. */
+  function shellSelected() {
+    const d = state.data;
+    const a = inHand();
+    const x = a?.thing ? thing(a.thing) : null;
+    const sections = [];
+    let links = [];
+    if (a?.link) {
+      const ends = [a.link.from, a.link.to].map(thing).filter(Boolean);
+      sections.push({ title: a.link.label || a.link.field, items: [list("do", ends.map((e) => ({ id: deed("go", e.id), label: state.w.name(e), note: e.kind })))] });
+    } else if (a?.file) sections.push({ title: a.file, items: [...(a.quote ? [{ type: "code", text: a.quote }] : []), press(t("Close the text"), ["put-down"])] });
+    else if (x) {
+      const of = thingSections(x, a);
+      sections.push(of.about);
+      links = of.links;
+    }
+
+    const running = new Set(threads().filter((u) => u.run?.state === "running").map((u) => u.move?.id));
+    const moves = d.studio.moves.map((m) => {
+      const ok = !m.on || (x && x.kind === m.on && !x.proposed);
+      return press(`${m.run ? "▶ " : ""}${m.id}${running.has(m.id) ? ` · ${t("Running")}` : ""}`, ["move", m.id], { title: ok ? m.say ?? "" : t("Point at one first: {kind}", { kind: m.on }), disabled: !ok || running.has(m.id) });
+    });
+    if (moves.length) sections.push({ title: t("Moves"), items: moves });
+    sections.push(...links);
+
+    const asks = askChecks();
+    const found = d.checks.flatMap((c) => (c.hits ?? []).map((h) => ({ c, h })));
+    const goes = found.filter(({ h }) => h.thing).map(({ c, h }) => ({ id: deed("go", h.thing), label: h.say, note: h.proposed ? t("not taken yet") : "", mark: markOf(c.level), now: h.thing === x?.id }));
+    const broken = [
+      ...found.filter(({ h }) => !h.thing).map(({ c, h }) => says(h.say, c.level === "bad" ? "bad" : "wait")),
+      ...d.checks.filter((c) => c.error).map((c) => says(`${c.id}: ${c.error}`, "bad")),
+      ...d.problems.map((p) => says(`${(p.thing && state.w.name(thing(p.thing))) || p.thing || p.path}${p.field ? ` · ${p.field}` : ""}: ${p.problem}`, "bad")),
+      ...(d.grammarProblems ?? []).map((g) => says(`studio.json: ${g}`, "bad")),
+    ];
+    const rules = d.checks.some((c) => !c.ask);
+    if (rules || broken.length || asks.length > FEW_ASKS) {
+      sections.push({
+        title: t("Checks"),
+        note: goes.length + broken.length ? String(goes.length + broken.length) : "",
+        items: [...(goes.length ? [list("do", goes)] : []), ...broken, ...(goes.length + broken.length ? [] : [says(t("No rule found anything."), "dim")]), ...(asks.length > FEW_ASKS ? asks.map(askButton) : [])],
+      });
+    }
+    // The views past the six the bar holds.
+    const rest = views().slice(6);
+    if (rest.length) sections.push({ title: t("Views"), items: [list("do", rest.map((v) => ({ id: deed("view", v.id), label: v.id, now: !state.adhoc && v.id === currentView().id })))] });
+
+    const here = d.things.filter((u) => inStage(u.id));
+    const flags = flagged();
+    const changed = changedPaths();
+    if (here.length) {
+      sections.push({
+        title: t("In {view}", { view: currentView().id.replace(/^#/, "") }),
+        note: String(here.length),
+        items: [list("do", here.slice(0, 200).map((u) => ({ id: deed("go", u.id), label: state.w.name(u), note: u.kind, now: u.id === x?.id, mark: u.proposed || changed.has(u.path) || flags.has(u.id) ? "wait" : "" })))],
+      });
+    }
+    const counts = {};
+    for (const u of d.things) if (!u.proposed) counts[u.kind] = (counts[u.kind] ?? 0) + 1;
+    sections.push({ title: t("All of them"), items: [list("do", Object.keys(d.studio.things).map((k) => ({ id: deed("kind", k), label: k, note: String(counts[k] ?? 0), now: state.adhoc?.things?.[0] === k })))] });
+    if (d.studio.outputs.length) {
+      const there = d.studio.outputs.filter((o) => d.files.includes(o.file));
+      const not = d.studio.outputs.filter((o) => !d.files.includes(o.file));
+      sections.push({ title: t("Outputs"), items: [...(there.length ? [list("do", there.map((o) => ({ id: deed("file", o.file), label: o.file, now: state.file === o.file })))] : []), ...not.map((o) => says(`${o.file} · ${t("not written yet")}`, "dim"))] });
+    }
+    return { name: a ? label(a) : "", board: x?.kind ?? "", sections };
+  }
+
+  // -- the threads, as the shell shows them, and their pins on the work --
+
+  /** Which part of the work a comment is about, and the place on it, in words. */
+  function placeOf({ x }) {
+    const a = x.anchor;
+    const at = a ? sentItem(a, "") : { board: "", where: "" };
+    const what = x.move ? `${t("Move")} · ${x.move.id}` : x.check ? `${t("Check")} · ${x.check}` : "";
+    const whole = Boolean(a?.thing || a?.file) && !a.field && !a.quote;
+    const turn = x.turn ? state.data.turns.find((u) => u.id === x.turn && u.ended && !u.undone) : null;
+    const waits = (turn?.proposals ?? []).map((path) => ({ turn: turn.id, path }));
+    return {
+      board: at.board,
+      where: [whole ? "" : at.where, what].filter(Boolean).join(" · "),
+      actions: [
+        ...(waits.length === 1 ? settles(waits[0]) : waits.length ? [press(t("{n} new things wait for you", { n: waits.length }), ["see", waits[0].path])] : []),
+        ...(turn?.changes.length && undoable()?.id === turn.id ? [press(t("Undo"), ["undo", turn.id])] : []),
+      ],
+    };
+  }
+  function shellThreads() {
+    const told = shell.threads(
+      state.data.threads.map((x) => ({ ...x, anchor: { x }, messages: x.messages.map((m) => ({ ...m, from: m.from === "user" ? "user" : "agent" })) })),
+      { active: state.active, listening: state.data.listening, nameOf: placeOf },
+    );
+    // A move or a check may have been sent without a word.
+    for (const x of told.items) x.messages = x.messages.filter((m) => m.text);
+    return told;
+  }
+
+  function renderPins() {
+    const box = page.querySelector(".pins");
+    const look = { pending: " pending", working: " working", taken: " taken", answered: " replied" };
+    const had = new Map();
+    pins = [];
+    box.innerHTML = "";
+    for (const x of shellThreads().items) {
+      const el = placesOf(state.data.threads.find((u) => u.id === x.id)?.anchor)[0];
+      if (!el) continue;
+      const node = document.createElement("button");
+      node.className = `pin${look[x.state] ?? ""}${x.id === state.active ? " on" : ""}`;
+      node.dataset.thread = x.id;
+      node.textContent = String(x.n);
+      node.setAttribute("aria-label", `${t("Comments")} ${x.n}`);
+      box.append(node);
+      // Pins on one place stand side by side.
+      const nth = had.get(el) ?? 0;
+      had.set(el, nth + 1);
+      pins.push({ node, el, nth });
+    }
+    placePins();
+  }
+  /** Where an element is; a line between two things: around its middle. */
+  function rectOf(el) {
+    const line = el.matches(".edge") ? el.querySelector(".line") : null;
+    if (!line) return el.getBoundingClientRect();
+    const p = line.getPointAtLength(line.getTotalLength() / 2).matrixTransform(line.getScreenCTM());
+    return new DOMRect(p.x - 24, p.y - 10, 48, 20);
+  }
+  function placePins() {
+    for (const { node, el, nth } of pins) {
+      const seen = (docpane.contains(el) ? docpane : stage).getBoundingClientRect();
+      const r = rectOf(el);
+      const x = Math.min(r.right, seen.right - 14) - nth * 24;
+      const y = Math.max(r.top, seen.top + 12);
+      node.hidden = !el.isConnected || !(r.width || r.height) || r.bottom < seen.top + 12 || r.top > seen.bottom - 6 || x < seen.left + 6 || r.left > seen.right - 6;
+      node.style.transform = `translate(${Math.round(x - 11)}px, ${Math.round(y - 11)}px)`;
+    }
+  }
+  /** Opens a comment: its place in sight, its thread the active one. Opened again: told again, the shell may show something else by now. */
+  function showThread(tid) {
+    const x = state.data.threads.find((u) => u.id === tid);
+    if (!x) return;
+    state.downOnWork = false;
+    if (state.active === tid) {
+      state.active = null;
+      shell.tell("threads", shellThreads());
+    }
+    state.active = tid;
+    goAnchor(x.anchor);
+    renderPanel();
+  }
+  if (shell.on) {
+    page.querySelector(".pins").addEventListener("click", (e) => {
+      const pin = e.target.closest(".pin");
+      if (pin) showThread(pin.dataset.thread);
+    });
+  }
+
+  // -- the changes --
+
+  // What a changed file says now and did not, and the other way round: {before, after}, by the two contents.
+  const diffs = new Map();
+  function diffOf(c) {
+    if (!isText(c.path)) return {};
+    const key = `${c.was}:${c.now}`;
+    if (!diffs.has(key)) {
+      diffs.set(key, {});
+      void (async () => {
+        const [was, is] = await Promise.all([c.was, c.now].map((h) => (h ? api.blob(id, h) : "")));
+        const lines = (s) => (s ?? "").split("\n").filter((l) => l.trim() && l.trim() !== "---");
+        const minus = (p, q) => {
+          const n = new Map();
+          for (const l of q) n.set(l, (n.get(l) ?? 0) + 1);
+          return p.filter((l) => !n.get(l) || (n.set(l, n.get(l) - 1), false));
+        };
+        const cut = (s) => (s.length > 300 ? s.slice(0, 299) + "…" : s);
+        const [gone, come] = [cut(minus(lines(was), lines(is)).join("\n")), cut(minus(lines(is), lines(was)).join("\n"))];
+        diffs.set(key, { ...(gone ? { before: gone } : {}), ...(come ? { after: come } : {}) });
+        tellShell();
+      })().catch(() => {});
+    }
+    return diffs.get(key);
+  }
+  function shellChanges() {
+    const d = state.data;
+    const nameAt = (path) => {
+      const here = d.things.filter((u) => u.path === path || u.note === path);
+      return here.length === 1 ? `${here[0].kind} · ${state.w.name(here[0])}` : path;
+    };
+    const canSee = (path) => d.things.some((u) => u.path === path || u.note === path) || (d.files.includes(path) && isText(path));
+    const waits = d.proposals.map((p) => ({ id: `p:${deed("see", p.path)}`, title: nameAt(p.path), where: `${p.path} · ${t("proposed by the agent, not in the work yet")}`, at: d.turns.find((u) => u.id === p.turn)?.ended ?? null, actions: [...settles(p), press(t("Look at it"), ["see", p.path], { look: true })] }));
+    const unseen = unseenTurns();
+    const items = unseen.flatMap((turn) => {
+      const byScript = turn.why?.move && !turn.why.threads;
+      // Undo puts a whole turn back: beside its one file, else on a line of its own.
+      const undo = undoable()?.id === turn.id ? [press(t("Undo"), ["undo", turn.id])] : [];
+      const one = turn.changes.length === 1;
+      return [
+        ...(undo.length && !one ? [{ id: turn.id, title: t(byScript ? "A script changed {n} files" : "The agent changed {n} files", { n: turn.changes.length }), at: turn.ended, actions: undo }] : []),
+        ...turn.changes.map((c) => ({ id: `${turn.id}:${deed("see", c.path)}`, title: nameAt(c.path), where: c.path, at: turn.ended, ...diffOf(c), actions: [...(canSee(c.path) ? [press(t("Look at it"), ["see", c.path], { look: true })] : []), ...(one ? undo : [])] })),
+      ];
+    });
+    return { items: [...waits, ...items], ...(unseen.length ? { clear: press(t("Mark all as seen"), ["seen"]) } : {}) };
+  }
+
+  let shellDue = 0;
+  function tellShell() {
+    if (!shell.on || shellDue) return;
+    shellDue = setTimeout(() => {
+      shellDue = 0;
+      const d = state.data;
+      const v = currentView();
+      shell.tell("work", { kind: d.studio.name.replace(/^tome-/, ""), title: d.work.title, path: d.work.dir, problems: d.problems.length + (d.grammarProblems?.length ?? 0) });
+      shell.tell("views", { items: views().slice(0, 6).map((u) => ({ id: u.id, label: u.id })), now: state.adhoc ? "" : v.id });
+      shell.tell("tools", { items: askChecks().length <= FEW_ASKS ? askChecks().map(askButton) : [] });
+      shell.tell("zoom", { now: state.camera ? Math.round(state.camera.scale() * 100) / 100 : null });
+      shell.tell("selected", shellSelected());
+      shell.tell("threads", shellThreads());
+      shell.tell("changes", shellChanges());
+    }, 30);
+  }
+
+  /** A move's button, or a check for the agent: the words in the box beside the place go with it. */
+  async function pressMove(mid) {
+    const move = state.data.studio.moves.find((m) => m.id === mid);
+    if (!move) return;
+    const text = state.writing ? boxText("new") : "";
+    const on = move.on ? inHand()?.thing : null;
+    const done = await act(async () => {
+      await api.move(id, { move: mid, on, text });
+      if (!move.run) tellSent([sentItem(on ? { thing: on } : null, text || move.say || move.id, `${t("Move")} · ${move.id}`)]);
+    });
+    if (done && text) wordsGone();
+  }
+  async function pressAsk(cid) {
+    const text = state.writing ? boxText("new") : "";
+    const check = state.data.checks.find((c) => c.id === cid);
+    const done = await act(async () => {
+      await api.comment(id, { op: "new", anchor: null, text, check: cid, send: true });
+      tellSent([sentItem(null, text || check?.ask || cid, `${t("Check")} · ${cid}`)]);
+    });
+    if (done && text) wordsGone();
+  }
+  function wordsGone() {
+    Object.assign(state, { writing: false });
+    state.texts.new = "";
+    renderPanel();
+  }
+
+  const doing = {
+    go: (tid) => goThing(tid),
+    view: (vid) => setView(vid),
+    kind: (kind) => setView(null, tableOf(kind)),
+    many: (kind, ids) => setView(null, { ...tableOf(kind), id: `#${kind}←`, ids }),
+    file: (file) => openFile(file),
+    see: (path) => {
+      const x = state.data.things.find((u) => u.path === path || u.note === path);
+      if (x) goThing(x.id);
+      else if (state.data.files.includes(path)) openFile(path);
+    },
+    read: () => {
+      state.reading = !paneOpen();
+      const tid = inHand()?.thing;
+      if (tid) state.selected = tid;
+      renderDoc();
+      mark();
+    },
+    "put-down": () => closeFocus(),
+    move: (mid) => pressMove(mid),
+    ask: (cid) => pressAsk(cid),
+    settle: (turn, path, take) => act(() => api.proposal(id, { turn, path, take })),
+    // Only the turn the button was drawn for: another one may have ended meanwhile.
+    undo: (turn) => (undoable()?.id === turn ? undoLast() : undefined),
+    seen: () => {
+      state.seenTurn = state.data.turns.find((x) => x.ended && !x.undone && x.changes.length)?.id ?? state.seenTurn;
+      saved("seenTurn", state.seenTurn);
+      render();
+    },
+  };
+  const shellAsks = {
+    setView: (vid) => void (views().some((v) => v.id === vid) && setView(vid)),
+    zoomBy: (k) => void state.camera?.zoomBy(k),
+    act: (name, value) => {
+      // Asked for from outside the work: no box opens beside the place.
+      state.downOnWork = false;
+      if (name === "field") {
+        const tid = inHand()?.thing;
+        if (tid) pointAt(value ? { thing: tid, field: value } : { thing: tid });
+        return;
+      }
+      const what = deeds[Number(name === "do" ? value : name)];
+      if (what) void doing[what[0]]?.(...what.slice(1));
+    },
+    say: async (text, { send = true } = {}) => {
+      const a = inHand();
+      const anchor = a ? { ...a, label: label(a) } : null;
+      const done = await act(async () => {
+        await api.comment(id, { op: "new", anchor, text, send });
+        if (send) tellSent([sentItem(anchor, text)]);
+      });
+      // The place is done with, unless words of its own are still in its box; its thing stays in hand.
+      if (done && !(state.texts.new ?? "").trim()) {
+        state.writing = false;
+        placeDone(a);
+      }
+      return done;
+    },
+    thread: async (tid, op, text) => {
+      if (op === "show") return void showThread(tid);
+      const x = state.data.threads.find((u) => u.id === tid);
+      if (!x) return false;
+      if (op === "send") return sendKept(tid);
+      if (op === "reply") {
+        return act(async () => {
+          await api.comment(id, { op: "say", id: tid, text, send: true });
+          tellSent([sentItem(x.anchor, text)]);
+        });
+      }
+      if (op === "resolve") return act(() => api.comment(id, { op, id: tid, resolved: true }));
+      if (op === "edit") return act(() => api.comment(id, { op, id: tid, text }));
+      if (op === "unsend" || op === "drop") return act(() => api.comment(id, { op, id: tid }));
+      return false;
+    },
+    unpoint: () => {
+      state.active = null;
+      closeFocus();
+    },
+  };
 
   // -- following the files --
 
@@ -1465,12 +2148,16 @@ async function showWork(id) {
         placeBubble();
       },
       fit: () => {
+        if (shell.on) state.moved = false;
         if (currentView().type === "graph" && !state.moved) renderStage();
         placeBubble();
       },
       closeFocus: () => closeFocus(),
       focusBoard: (tid) => void (thing(tid) && select(tid, { point: false })),
+      ...(shell.on ? shellAsks : {}),
     });
+    // The graph's scale follows the window.
+    if (shell.on) addEventListener("resize", () => tellShell());
     sayReady(t("Click a thing, a line or a field, or select a passage, to comment. Moves and checks are on the right."));
     setTimeout(() => sayReady(), 4000);
   }

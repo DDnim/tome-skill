@@ -466,7 +466,7 @@ export class Turns {
       fs.mkdirSync(path.dirname(to), { recursive: true });
       fs.renameSync(from, to);
       // What was taken is a change of that turn: undo removes it again.
-      turn.changes = [...turn.changes.filter((c) => c.path !== rel), { path: rel, was: null, now: hashOf(fs.readFileSync(to)) }];
+      turn.changes = [...turn.changes.filter((c) => c.path !== rel), { path: rel, was: null, now: this.keep(fs.readFileSync(to)) }];
     } else fs.rmSync(from, { force: true });
     turn.proposals = (turn.proposals ?? []).filter((p) => p !== rel);
     (turn[take ? "taken" : "dropped"] ??= []).push(rel);
