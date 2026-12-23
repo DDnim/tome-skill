@@ -498,7 +498,7 @@ function openedWorks(ctx) {
 }
 
 // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a project's page by its data folder.
-export const shell = new PageServer({ name: "tome-project", kind: "project", script: ME, home: homeDir, build: ownBuild, embed: true, works: openedWorks });
+export const shell = new PageServer({ name: "tome-project", kind: "project", script: ME, home: homeDir, build: ownBuild, embed: true, shell: true, works: openedWorks });
 
 export function serve(firstPort = DEFAULT_PORT) {
   const ctx = {};
