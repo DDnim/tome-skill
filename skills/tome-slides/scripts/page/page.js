@@ -271,6 +271,8 @@ if (EMBED) {
 const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
 /** In a shell on a phone: one box, the shell's; the slides in a strip over the one shown. */
 const phone = matchMedia("(max-width: 699px)");
+/** The work beside an app's own columns: a narrower rail, its pictures with it. */
+const narrow = matchMedia("(max-width: 899px)");
 const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
@@ -600,7 +602,7 @@ async function showDeck(id) {
   // -- the slides down the side --
 
   const thumbs = new Map();
-  const thumbW = () => (shell.on && phone.matches ? 104 : 168);
+  const thumbW = () => (!shell.on ? 168 : phone.matches ? 104 : narrow.matches ? 120 : 168);
 
   function renderRail() {
     const [w, h] = size();
@@ -649,7 +651,7 @@ async function showDeck(id) {
     }
   }
 
-  if (shell.on) phone.addEventListener("change", renderRail);
+  if (shell.on) for (const m of [phone, narrow]) m.addEventListener("change", renderRail);
   rail.addEventListener("click", (e) => {
     const th = e.target.closest(".thumb");
     if (th) choose(th.dataset.file);
@@ -1370,6 +1372,12 @@ async function showDeck(id) {
     }
     const w = bubble.offsetWidth;
     const h = bubble.offsetHeight;
+    if (shell.beside) {
+      const at = shell.beside(r, box, w, h);
+      bubble.style.left = at.left + "px";
+      bubble.style.top = at.top + "px";
+      return;
+    }
     let left = r.right + 10;
     if (left + w > box.right - 8) left = r.left - w - 10;
     left = clamp(left, box.left + 8, Math.max(box.left + 8, box.right - w - 8));

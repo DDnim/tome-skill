@@ -1325,6 +1325,12 @@ async function showDesign(id) {
     }
     const w = bubble.offsetWidth;
     const h = bubble.offsetHeight;
+    if (shell.beside) {
+      const at = shell.beside(r, box, w, h);
+      bubble.style.left = at.left + "px";
+      bubble.style.top = at.top + "px";
+      return;
+    }
     let left = r.right + 10;
     if (left + w > box.right - 8) left = r.left - w - 10;
     left = clamp(left, box.left + 8, Math.max(box.left + 8, box.right - w - 8));

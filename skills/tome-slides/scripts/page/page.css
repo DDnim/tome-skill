@@ -298,6 +298,7 @@ html.embed {
   .embed.shelled .pin-form button:not(.keep) { width: 28px; }
   .embed.shelled .pin-form .up svg { width: 16px; height: 16px; }
 }
+@media (min-width: 700px) and (max-width: 899px) { .embed.shelled .rail { width: 164px; } }
 /* On a phone the slides are a strip over the one shown. */
 @media (max-width: 699px) {
   .embed.shelled .body { flex-direction: column; }

@@ -276,7 +276,7 @@ value, so the shell never takes markup, an address or a style from one.
 | `work` | `kind`, `title`, `path?`, `problems?: number` | Always, first. |
 | `views` | `items: [{id, label}]` (at most 6), `now: id` | The ways to see the same work. One way: leave it out. |
 | `tools` | `items: [Control]` (at most 3; `button`, `choice` or `text`) | What only this skill has, and only what is used all the time. |
-| `mode` | `now: "use" \| "point"` | The work can be used as well as pointed at (a game, a prototype, an app). Left out: a click always points. |
+| `mode` | `now: "use" \| "point" \| null` | The work can be used as well as pointed at (a game, a prototype, an app). Left out, or `null`: a click always points. |
 | `zoom` | `now: number \| null` | 1 is 100 %. `null`, or left out: nothing to zoom. |
 | `selected` | `name: string`, `board?`, `sections: [{title, note?, items: [Control]}]` | What is pointed at or chosen. `name: ""`: nothing is, and the sections are about the whole work. |
 | `threads` | `items: [Thread]`, `active: id \| null`, `listening: boolean` | The comments. `active`: the one opened from its pin; the shell brings its list to it. |
@@ -354,6 +354,7 @@ const shell = host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tel
 // shell.on: a shell is there. shell.tell(type, value): only when it changed.
 shell.tell("work", { kind: "design", title, path });
 shell.tell("threads", shell.threads(state.threads, { active, listening, nameOf }));
+// shell.beside(place, room, w, h): where the box goes, not over what is being talked about.
 ```
 
 ## 13. The shell every skill brings

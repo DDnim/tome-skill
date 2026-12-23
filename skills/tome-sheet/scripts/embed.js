@@ -18,7 +18,7 @@ export function threadState(x, now = Date.now()) {
 
 /**
  * The page's side of a shell. `host`: `window.tomeHost`; `tell(type, fields)`: how the page
- * tells it something. → {on, tell, threads}; without a shell nothing is told.
+ * tells it something. → {on, beside, tell, threads}; without a shell nothing is told.
  */
 export function shellOf(host, tell) {
   const on = Number(host?.shell) >= 1;
@@ -26,6 +26,7 @@ export function shellOf(host, tell) {
   const told = {};
   return {
     on,
+    beside,
     /** One of the page's values, told when it is not what was told last. */
     tell(type, value) {
       if (!on) return;

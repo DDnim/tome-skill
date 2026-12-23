@@ -270,7 +270,7 @@ function drawBar() {
   $(".views").hidden = views.length < 2;
   $(".views").innerHTML = views.map((v) => `<button role="tab" aria-selected="${v.id === told.views.now}" class="${v.id === told.views.now ? "on" : ""}" data-view="${esc(v.id)}">${esc(v.label, 40)}</button>`).join("");
   $(".tools").innerHTML = some(told.tools?.items, 3).filter((c) => ["button", "choice", "text"].includes(c.type)).map(control).join("");
-  $(".mode").hidden = !told.mode;
+  $(".mode").hidden = !["use", "point"].includes(told.mode?.now);
   for (const b of root.querySelectorAll("[data-mode]")) b.classList.toggle("on", b.dataset.mode === told.mode?.now);
   const zoom = told.zoom?.now;
   $(".zoom").hidden = typeof zoom !== "number";
@@ -614,7 +614,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey || e.target.matches?.("input, select")) return;
-  if ((e.key === "c" || e.key === "C") && told.mode) ask("setMode", told.mode.now === "use" ? "point" : "use");
+  if ((e.key === "c" || e.key === "C") && told.mode?.now) ask("setMode", told.mode.now === "use" ? "point" : "use");
   else if (e.key === "Escape") {
     if (root.classList.contains("side-open")) root.classList.remove("side-open");
     else ask("unpoint");

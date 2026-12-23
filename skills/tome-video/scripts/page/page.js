@@ -982,12 +982,16 @@ function placeBubble() {
     b.style.left = b.style.top = b.style.maxHeight = "";
     return;
   }
-  const [x, y, w] = s.draft ? s.draft.rect : s.thread.anchor.rect;
+  const [x, y, w, h] = s.draft ? s.draft.rect : s.thread.anchor.rect;
   const W = R.stage.clientWidth;
   const H = R.stage.clientHeight;
   b.style.maxHeight = `${Math.max(120, H - 8)}px`;
   const bw = b.offsetWidth;
   const bh = b.offsetHeight;
+  if (shell.beside) {
+    const at = shell.beside({ left: x * scale, top: y * scale, right: (x + w) * scale, bottom: (y + h) * scale }, { left: 0, top: 0, right: W, bottom: H }, bw, bh);
+    return void Object.assign(b.style, { left: `${at.left}px`, top: `${at.top}px` });
+  }
   let left = (x + w) * scale + 14;
   if (left + bw > W - 4) left = x * scale - bw - 14;
   left = Math.max(4, Math.min(left, W - bw - 4));
