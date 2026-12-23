@@ -523,6 +523,29 @@ test("skill: installed in the project or for every session, as a copy or a link;
   assert.match(checkPipeline(folder([{ id: "a", kind: "sh", run: "true" }], {}, { skill: { name: "Bad Name", results: ["a/x"] } })).problems.join("\n"), /skill: name is lowercase[\s\S]*description says[\s\S]*results "a\/x"/);
 });
 
+test("a step says when its files change: its script or prompt, and what it reads", () => {
+  const dir = folder(
+    [
+      { id: "a", kind: "sh", run: "steps/a.sh", in: ["conf.json"], out: ["a.txt"] },
+      { id: "b", kind: "agent", prompt: "steps/b.md", needs: ["a"], out: ["b.md"] },
+      { id: "c", kind: "human", needs: ["b"] },
+    ],
+    { "steps/a.sh": "true", "conf.json": "{}" },
+  );
+  const now = () => Object.fromEntries(view(dir, "x").steps.map((s) => [s.id, s.source]));
+  const first = now();
+  assert.equal(first.c, null, "a question has no file");
+  assert.deepEqual(now(), first, "nothing changed");
+  fs.writeFileSync(path.join(dir, "steps/a.sh"), "true # again");
+  const second = now();
+  assert.notEqual(second.a, first.a);
+  assert.equal(second.b, first.b);
+  fs.writeFileSync(path.join(dir, "conf.json"), '{"x":1}');
+  assert.notEqual(now().a, second.a);
+  fs.writeFileSync(path.join(dir, "steps/b.md"), "write it");
+  assert.notEqual(now().b, first.b, "written now");
+});
+
 test("one run at a time; a run whose process is gone shows as interrupted", async () => {
   const dir = folder([{ id: "a", kind: "sh", run: "echo > a.txt", out: ["a.txt"] }]);
   fs.mkdirSync(path.join(dir, "runs"));
@@ -740,6 +763,7 @@ test("an app embeds the page and finds a pipeline's page by its folder (/__tome/
     const { port } = await shell.ensure(0);
     const use = JSON.parse((await ask(port, "/__tome/use")).text);
     assert.equal(use.embed, true);
+    assert.equal(use.shell, 1, "and an app may draw its shell around it");
     const listed = await ask(port, "/__tome/works");
     assert.equal(listed.status, 200);
     assert.deepEqual(JSON.parse(listed.text).works.find((w) => w.root === dir), { id: d.id, root: dir, url: `/p/${d.id}`, title: "Test" });
@@ -797,12 +821,16 @@ test("embedded only with ?embed=team or the app's host object: otherwise the pag
 
   // Every rule the page has for it is under .embed, after the rules it had.
   const css = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8");
-  const [before, after] = css.split("/* -- embedded in an app");
+  const [before, embedded] = css.split("/* -- embedded in an app");
+  const [after, shelled] = embedded.split("/* -- in an app's shell");
   assert.ok(after, "the embed rules are in their own part");
   assert.doesNotMatch(before, /embed/);
   const rules = ("/*" + after).replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]+(?=\{)/g).map((x) => x.trim());
   assert.ok(rules.length > 10);
   for (const rule of rules) for (const one of rule.split(",")) assert.match(one.trim(), /^(html)?\.embed\b/, rule);
+  assert.ok(shelled, "the shell's rules are in their own part, all under .shelled");
+  for (const rule of ("/*" + shelled).replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]+(?=\{)/g)) for (const one of rule.replace(/\([^()]*(\([^()]*\)[^()]*)*\)/g, "()").split(",")) assert.match(one.trim(), /^\.shelled\b/, rule);
+  assert.doesNotMatch(before + after, /shelled/);
   // What the page says to the host and what the host may call: only when embedded.
   const js = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
   assert.match(js, /function tell\(type, more = \{\}\) \{\n  if \(!EMBED \|\| typeof host\?\.post !== "function"\) return;/);

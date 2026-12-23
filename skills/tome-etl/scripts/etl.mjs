@@ -893,6 +893,22 @@ function slim(graph, n) {
   };
 }
 
+/** What the project says of each node, in five short hashes (its SQL, columns, tests, what it reads, the rest): changes with them, not with a run's results. */
+const sums = new WeakMap();
+function sumsOf(graph) {
+  const had = sums.get(graph);
+  if (had) return had;
+  const h = (v) => shortHash(JSON.stringify(v ?? null)).slice(0, 8);
+  const out = new Map();
+  for (const n of graph.nodes.values()) {
+    const columns = n.columns.map((c) => [c.name, c.description, c.type, c.constraints]);
+    const tests = n.tests.map((t) => [t.kind, t.column, t.columns, t.detail, t.severity]);
+    out.set(n.id, [n.sql, columns, tests, n.deps, [n.description, n.path, n.materialized, n.config, n.tags, n.key, n.grain, n.note, n.watermark]].map(h).join("."));
+  }
+  sums.set(graph, out);
+  return out;
+}
+
 /** The whole project in the fields the page's lists need. */
 export function summary(root, id) {
   const graph = loadProject(root);
@@ -921,7 +937,7 @@ export function summary(root, id) {
     ran: graph.ran,
     catalog: graph.catalog,
     counts: { model: count("model"), source: count("source"), seed: count("seed"), snapshot: count("snapshot"), exposure: count("exposure"), plan: count("plan"), tests: new Set(nodes.flatMap((n) => n.tests.map((t) => t.id))).size },
-    nodes: nodes.map((n) => slim(graph, n)).sort((a, b) => a.folder.localeCompare(b.folder, "en", { numeric: true }) || a.name.localeCompare(b.name, "en", { numeric: true })),
+    nodes: nodes.map((n) => ({ ...slim(graph, n), sum: sumsOf(graph).get(n.id) })).sort((a, b) => a.folder.localeCompare(b.folder, "en", { numeric: true }) || a.name.localeCompare(b.name, "en", { numeric: true })),
     folders: [...folders].sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true })).map(([name, n]) => ({ name, n })),
     tags: [...tags].sort((a, b) => a[0].localeCompare(b[0])).map(([name, n]) => ({ name, n })),
     findings: graph.findings,
@@ -1592,6 +1608,7 @@ export const shell = new PageServer({
   build: ownBuild,
   // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a project's page by its folder.
   embed: true,
+  shell: true,
   works: (ctx) => (ctx.projects ??= new Projects()).list().map((d) => ({ id: d.id, root: d.root, url: `/p/${d.id}`, title: d.title })),
 });
 

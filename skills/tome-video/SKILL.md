@@ -152,7 +152,8 @@ component, not at module level. A working set is in the chinese-explainer-video 
     the way `howto` says (the timing follows its length), keep the line as it is (what was said may differ from
     it; do not rewrite the line or check the words unless asked), draw the stills again, reply with its length
     against the old one.
-  - `segment`: about the segment as a whole; with no segment, about the whole video.
+  - `segment`: about the segment as a whole.
+  - `project` (`segment` null): about the whole video.
   Also `still`, `layout` (the file), `howto`, `messages`, `steps` (what you said you did on it this round, by
   `comment-status`), `state` and `batch`. `state`: `pending` (kept by the
   user, not sent: leave it), `queued` (sent, no agent has taken it yet), `taken` (an agent got it), `answered`

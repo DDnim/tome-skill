@@ -32,7 +32,10 @@ function ask(port, p) {
     const r = http.request({ host: "127.0.0.1", port, path: p, headers: { host: `127.0.0.1:${port}` } }, (res) => {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
-      res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        resolve({ status: res.statusCode, text, body: /json/.test(res.headers["content-type"] ?? "") ? JSON.parse(text) : null });
+      });
     });
     r.on("error", reject);
     r.end();
@@ -66,6 +69,10 @@ test("a running page answers /__tome/use with embed, and /__tome/works with the 
     const use = await ask(started.port, "/__tome/use");
     assert.equal(use.status, 200);
     assert.equal(use.body.embed, true);
+    assert.equal(use.body.shell, 1);
+    // In a browser the shell every skill brings, and what the page asks for in one.
+    assert.match((await ask(started.port, `/p/${entry.id}?shell=1`)).text, /__tome\/shell\.js/);
+    assert.match((await ask(started.port, "/__tome/embed.js")).text, /export function shellOf/);
     const works = await ask(started.port, "/__tome/works");
     assert.equal(works.status, 200);
     assert.deepEqual(
@@ -131,4 +138,28 @@ test("the hint the app shows is one line of at most 120 characters in each langu
     assert.equal(typeof text, "string");
     assert.ok(text.length <= 120 && !text.includes("\n"), text);
   }
+});
+
+test("in a shell: every value and every ask, told and answered only there, and nothing goes to GitHub without the person's own button", () => {
+  const js = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  assert.match(js, /const shell = EMBED && host\?\.shell \? \(await import\("\/__tome\/embed\.js"\)\)\.shellOf\(host, tell\) : \{ on: false, tell\(\) \{\} \};/);
+  for (const type of ["work", "views", "tools", "selected", "threads", "changes"]) assert.match(js, new RegExp(`shell\\.tell\\("${type}"`), type);
+  const asks = js.slice(js.indexOf("const shellAsks = {"), js.indexOf("const SEEN_CHANGE"));
+  for (const name of ["setView", "act", "say", "thread", "unpoint", "closeBubble", "closeFocus"]) assert.match(asks, new RegExp(`\\n    ${name}: `), name);
+  assert.match(js, /\.\.\.\(shell\.on \? shellAsks : \{\}\)/);
+  // Apply and what cannot be taken back are only in Changes, where each proposal is whole: no control of the shell sends one.
+  const part = js.slice(js.indexOf("// -- in a shell: what the person has in hand"), js.indexOf("  function startShell()"));
+  assert.ok(part.length > 10000);
+  assert.doesNotMatch(part, /applyChecked|sendOwn|api\.(apply|confirm|own|facts)\(/);
+  // Send all, in a shell, is what its button counts: the comments. The marks (GitHub) have their own.
+  const kept = part.match(/async function sendKept\(\) \{\n([\s\S]*?)\n  \}/)[1];
+  assert.match(kept, /send-all/);
+  assert.doesNotMatch(kept, /mark/i);
+  assert.match(js, /if \(!shell\.on && appliesOnKeys\(/);
+});
+
+test("in a shell: every word is in both languages, and 中文 has no 看板 of its own", () => {
+  const js = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  for (const [, text] of js.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) for (const lang of ["zh", "ja"]) assert.equal(typeof tables[lang][text], "string", `${lang}: ${text}`);
+  assert.doesNotMatch(tables.zh["Board columns"], /看板/);
 });

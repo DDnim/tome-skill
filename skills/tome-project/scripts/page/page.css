@@ -649,3 +649,84 @@ html.embed[data-scheme="dark"] { --new-text: #6fd0a2; --bad: #e0735e; --bad-wash
 }
 @media (max-width: 1100px) { .embed .side { top: 40px; box-shadow: -6px 0 24px var(--shadow-pop); } }
 @media (max-width: 899px) { .embed .rail { top: 40px; box-shadow: 6px 0 24px var(--shadow-pop); } }
+
+/* -- in an app's shell (`html.shelled`, docs/EMBED.md section 12): the shell has the views, the filters, the details, the
+   comments and what waits; here are the project, the pins, the box beside a place, and Changes, where each proposal is
+   whole and the person sends it. -- */
+.embed.shelled .top, .embed.shelled .rail, .embed.shelled .selbar, .embed.shelled .side, .embed.shelled .ln[data-part] .hint, .embed.shelled .hint-c { display: none; }
+.embed.shelled .app, .embed.shelled .app.side-off { position: relative; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.embed.shelled .main { background: var(--bg); }
+.embed.shelled .list { flex: 1; border-right: 0; }
+.embed.shelled .read { padding: 14px 24px 40px; }
+/* The filter's box stands where the view's name is without a shell. */
+.embed.shelled .lhead { padding-left: 202px; }
+.embed.shelled .lhead b.h { display: none; }
+.embed.shelled .lhead > .dim:not(.say) { flex: none; white-space: nowrap; }
+.embed.shelled .lhead .filters { display: flex; }
+.embed.shelled .finder { position: absolute; left: 14px; top: 8px; width: 176px; height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-button); background: var(--panel); color: var(--dim); }
+.embed.shelled .finder:focus-within { border-color: var(--hover-line); }
+.embed.shelled .finder input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: var(--text); font-size: 12px; }
+.embed.shelled .app:has(.backline) .finder { display: none; }
+.embed.shelled .read .backline kbd, .embed.shelled .read .backline span { display: none; }
+/* What is in hand: the person's colour; what a finding or a comment lights up: something to look at. */
+.embed.shelled .row.sel, .embed.shelled .tr.sel { background: var(--sel-wash); box-shadow: inset 2px 0 0 var(--sel); }
+.embed.shelled .card.sel { border-color: var(--sel); box-shadow: 0 0 0 1px var(--sel); }
+.embed.shelled :is(.grp, .gh, .ph, .colh).sel { background: var(--sel-wash); box-shadow: inset 0 0 0 1px var(--sel); color: inherit; }
+.embed.shelled :is(.gh, .ph, .colh).pinned:not(.sel) { box-shadow: none; }
+.embed.shelled .ln.pinned { background: transparent; box-shadow: none; }
+.embed.shelled .ln.pinned > .pin { position: static; order: 3; }
+.embed.shelled .ln[data-part]:hover { background: var(--hover); box-shadow: none; }
+.embed.shelled .ln[data-part]:hover .r { visibility: visible; }
+.embed.shelled .ln[data-part].pointed, .embed.shelled .ln[data-part].pointed:hover { background: var(--sel-wash); box-shadow: inset 0 0 0 1px var(--sel); }
+.embed.shelled :is(.row, .tr).lit:not(.sel) { background: var(--new-wash); }
+.embed.shelled .card.lit:not(.sel) { border-color: var(--new); box-shadow: 0 0 0 1px var(--new); }
+/* Words that only lead on are not the person's colour. */
+.embed.shelled :is(.unfold, .cmore, .tclosed, .link), .embed.shelled .ppl :is(.more, .show) { color: var(--dim); }
+.embed.shelled .ppl .sub:not(.done) { background: var(--wash); color: var(--dim); }
+.embed.shelled .ph .st .ask, .embed.shelled .ph .st .ask b { color: inherit; }
+/* What the agent proposed, and what looks odd, waits for the person. */
+.embed.shelled .chip.ghost, .embed.shelled .tree .tr.tn.proposed, .embed.shelled .ln.prop-ln, .embed.shelled .upd.draft, .embed.shelled .prop:not(.own) { border-color: var(--new); }
+.embed.shelled .chip.ghost, .embed.shelled .tn.proposed .new, .embed.shelled .prop .notify, .embed.shelled .prop .tag.fresh { color: var(--replied-text); }
+.embed.shelled .prop .tag.fresh { border-color: var(--new); }
+.embed.shelled .tree .tr.tn.proposed, .embed.shelled .upd.draft { background: transparent; }
+.embed.shelled .prop .op.cur, .embed.shelled .tn.proposed.sel { background: var(--sel-wash); }
+/* The pins: one look for each state, as in the shell's list. */
+.embed.shelled .pin { min-width: 18px; height: 18px; padding: 0 5px; border: 0; border-radius: 9px; font: 700 10.5px/18px var(--font); background: var(--queue); color: var(--on-mark); cursor: pointer; }
+.embed.shelled .pin + .pin { margin-left: 3px; }
+.embed.shelled .pin.pending { background: var(--panel); color: var(--queue-text); box-shadow: none; border: 1.5px dashed var(--pending-line); line-height: 15px; }
+.embed.shelled .pin.working { background: var(--panel); color: var(--work-text); box-shadow: inset 0 0 0 2px var(--work); }
+.embed.shelled .pin.taken { background: var(--panel); color: var(--dim); box-shadow: inset 0 0 0 1px var(--dim); }
+.embed.shelled .pin.replied { background: var(--new); }
+.embed.shelled .pin.on { outline: 2px solid var(--sel); outline-offset: 1px; }
+/* Changes: beside the project, over it when there is no room for both. */
+.embed.shelled .app.deciding { grid-template-columns: minmax(0, 1fr) minmax(380px, 44%); }
+.embed.shelled .app.deciding .side { display: flex; position: static; width: auto; box-shadow: none; }
+.embed.shelled .side > h2 .apply kbd { display: none; }
+/* An added line is an addition, not something that waits. */
+.embed.shelled .prop .dl.add, .embed.shelled .prop .vs .pnew .tx { background: color-mix(in srgb, var(--new-text) 12%, transparent); }
+@media (max-width: 899px) {
+  .embed.shelled .app.deciding { grid-template-columns: minmax(0, 1fr); }
+  .embed.shelled .app.deciding .main, .embed.shelled .app.deciding .finder { display: none; }
+}
+/* The box beside the place: as low as the shell's own. */
+.embed.shelled .pin-bubble { position: fixed; z-index: 8; width: min(460px, calc(100vw - 16px)); }
+.embed.shelled .pin-bubble[hidden] { display: none; }
+.embed.shelled .pin-form { display: flex; align-items: center; gap: 6px; margin: 0; padding: 5px 5px 5px 12px; border: 1px solid var(--line); border-radius: var(--radius-box); background: var(--panel); box-shadow: 0 6px 28px var(--shadow-pop); }
+.embed.shelled .pin-form:focus-within { border-color: var(--hover-line); }
+.embed.shelled .pin-form label { flex: 0 1 auto; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 4px; color: var(--sel); font-size: 12px; line-height: 20px; }
+.embed.shelled .pin-form textarea { box-sizing: border-box; flex: 1 1 auto; width: auto; min-width: 120px; max-height: 120px; margin: 0; padding: 5px 0; border: 0; outline: none; resize: none; background: transparent; color: var(--text); font: inherit; font-size: 13px; line-height: 19px; }
+.embed.shelled .pin-form textarea::placeholder { color: var(--dim); opacity: 1; }
+.embed.shelled .pin-form button { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-button); background: transparent; color: var(--dim); }
+.embed.shelled .pin-form button:hover { background: var(--hover); color: var(--text); }
+.embed.shelled .pin-form .keep { width: auto; padding: 0 8px; gap: 5px; font-size: 12px; white-space: nowrap; }
+.embed.shelled .pin-form .up { background: var(--accent); color: var(--accent-text); }
+.embed.shelled .pin-form .up:hover { background: var(--accent-hover); color: var(--accent-text); }
+/* A phone: a finger's size, the filter small beside what the view has. */
+@media (max-width: 699px) {
+  .embed.shelled .lhead { height: 48px; padding: 0 10px 0 128px; overflow-x: auto; }
+  .embed.shelled .finder { left: 10px; width: 108px; height: 32px; }
+  .embed.shelled .finder input { font-size: 16px; }
+  .embed.shelled .pick, .embed.shelled .seg button { height: 32px; flex: none; }
+  .embed.shelled .read { padding: 12px 14px 40px; }
+  .embed.shelled .read .backline button { min-height: 32px; padding: 2px 12px; }
+}

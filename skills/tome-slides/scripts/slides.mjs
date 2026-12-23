@@ -893,6 +893,7 @@ export const shell = new PageServer({
   build: ownBuild,
   // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a deck's page by its folder.
   embed: true,
+  shell: true,
   works: (ctx) => (ctx.decks ??= new Decks()).list().map((d) => ({ id: d.id, root: d.root, url: `/d/${d.id}`, title: d.title })),
 });
 

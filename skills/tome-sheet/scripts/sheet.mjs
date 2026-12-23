@@ -733,6 +733,8 @@ export const shell = new PageServer({
   build: ownBuild,
   // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a file's page by its path.
   embed: true,
+  // And the shell's (sections 9–12).
+  shell: true,
   works: (ctx) => (ctx.files ??= new Files()).list().map((d) => ({ id: d.id, root: d.file, url: `/d/${d.id}`, title: d.name })),
 });
 

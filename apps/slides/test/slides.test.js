@@ -305,6 +305,27 @@ test("an app embeds its page and finds a deck's page by its folder (/__tome/use,
   assert.equal(listed.id, d.id, "/api/decks is as it was");
 });
 
+test("in an app's shell: the page tells it what it drew itself, a comment can be on a slide or on the deck", async () => {
+  assert.equal(shell.contract, 1, "/__tome/use says it follows the shell");
+  const src = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  // Asked for only in a shell: a server from before the file has none.
+  assert.match(src, /host\?\.shell \? \(await import\("\/__tome\/embed\.js"\)\)\.shellOf\(host, tell\)/);
+  for (const type of ["work", "views", "tools", "selected", "threads", "changes"]) assert.match(src, new RegExp(`shell\\.tell\\("${type}"`), type);
+  const asks = src.slice(src.indexOf("const shellAsks = {"));
+  for (const name of ["setView", "act", "say", "thread", "unpoint"]) assert.match(asks.slice(0, 3500), new RegExp(`\\b${name}: `), name);
+  // Said with a slide chosen: the slide's whole size, no element. Said with nothing chosen: no place.
+  const dir = folder();
+  const ctx = {};
+  const d = new Decks().add(dir);
+  const post = (body) => handle(ctx, req("POST", `/api/comments?id=${d.id}`, body));
+  const file = json(await handle(ctx, req("GET", `/api/deck?id=${d.id}`))).slides[0].file;
+  assert.equal((await post({ op: "new", anchor: { slide: file, rect: [0, 0, 1920, 1080], element: null, elements: [] }, text: "too empty", send: true })).status, 200);
+  assert.equal((await post({ op: "new", anchor: null, text: "two slides shorter", send: false })).status, 200);
+  const [one, all] = json(await handle(ctx, req("GET", `/api/comments?id=${d.id}`))).threads;
+  assert.deepEqual([one.anchor.slide, one.anchor.rect, one.anchor.element, threadState(one)], [file, [0, 0, 1920, 1080], null, "queued"]);
+  assert.deepEqual([all.anchor, threadState(all)], [null, "pending"]);
+});
+
 test("the page embedded: it tells the app, the app drives it, nothing waits out of sight", () => {
   const src = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
   // Only with `?embed=team` or the app's host object.

@@ -609,7 +609,7 @@ async function main(argv) {
     port ??= g.port ?? DEFAULT_PORT;
     const me = path.join(here, "studio.mjs");
     const home = () => homeDir(g.name);
-    const shell = new PageServer({ name: g.name, kind: kindOf(g.name), script: me, home, build: ownBuild, embed: true, works: openWorks });
+    const shell = new PageServer({ name: g.name, kind: kindOf(g.name), script: me, home, build: ownBuild, embed: true, shell: true, works: openWorks });
     const works = new Works(home());
     const opened = (dir) => works.byDir(dir) ?? fail(`not an opened work: ${dir} (open it first)`);
     const urlOf = (state, w) => (state ? `${state.url}w/${w.id}` : null);

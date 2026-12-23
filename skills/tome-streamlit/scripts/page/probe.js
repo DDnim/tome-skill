@@ -14,6 +14,8 @@
   // A block's own box, as Streamlit 1.40 to 1.67 mark it (several boxes can be one block: the outermost names it).
   const BLOCK = ["stLayoutWrapper", "stColumn", "stHorizontalBlock", "stTabs", "stTabPanel", "stExpander", "stForm", "stPopover", "stChatMessage", "stVerticalBlockBorderWrapper"].map((t) => `[data-testid="${t}"]`).join(", ");
   let picking = false;
+  // The pins' colours, when an app's shell shows the page (one look for each state, as in its list); null: the page's own.
+  let shades = null;
 
   // -- Streamlit's tree, as React holds it --
 
@@ -157,9 +159,24 @@
   }
 
   const pins = new Map();
+  /** A pin as the shell draws that state: kept (dashed), sent, at work (ringed), taken, answered. */
+  function shade(pin, m, nth) {
+    const c = shades;
+    const [background, color, border, shadow] =
+      { pending: [c.panel, c["queue-text"], `1.5px dashed ${c.pending}`, ""], working: [c.panel, c["work-text"], "0", `inset 0 0 0 2px ${c.work}`], taken: [c.panel, c.dim, "0", `inset 0 0 0 1px ${c.dim}`], replied: [c.new, c.on, "0", `0 0 0 1.5px ${c.panel}`] }[m.look] ??
+      [c.queue, c.on, "0", `0 0 0 1.5px ${c.panel}`];
+    Object.assign(pin.style, { background, color, border, boxShadow: shadow, borderRadius: "11px", animation: "", outline: m.on ? `2px solid ${c.sel}` : "", outlineOffset: "2px" });
+    const step = pin.querySelector("[data-step]");
+    if (nth) pin.style.left = Math.max(4, parseFloat(pin.style.left) - nth * 28) + "px";
+    // Near the right edge, or beside others, its words go to the left of it.
+    const left = nth > 0 || parseFloat(pin.style.left) > innerWidth - 290;
+    if (step) Object.assign(step.style, { background: c.panel, color: c.text, left: left ? "auto" : "calc(100% + 6px)", right: left ? "calc(100% + 6px)" : "auto" });
+  }
   function frame() {
     const visible = new Set();
-    for (const m of marks) {
+    // In a shell the pins on one part stand side by side, to the left; one that says what the agent does is the last.
+    const beside = new Map();
+    for (const m of shades ? [...marks].sort((a, b) => Boolean(a.step) - Boolean(b.step)) : marks) {
       const d = domOf(m.kind, m.path);
       let pin = pins.get(m.n);
       if (!d) {
@@ -186,6 +203,7 @@
         // What the agent does now, beside its pin.
         const label = document.createElement("span");
         label.textContent = m.step.slice(0, 120);
+        label.dataset.step = "";
         label.style.cssText = "position:absolute;left:calc(100% + 6px);top:0;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 8px;border-radius:11px;background:#fff;color:#5a3fc0;font-weight:500;box-shadow:0 1px 4px rgba(0,0,0,.2);pointer-events:none";
         pin.append(label);
       }
@@ -199,6 +217,12 @@
       pin.style.display = off ? "none" : "block";
       pin.style.left = Math.min(Math.max(r.right - 6, 4), innerWidth - 26) + "px";
       pin.style.top = Math.max(r.top + 2, 24) + "px";
+      if (shades) {
+        const part = `${m.kind}:${m.path.join(",")}`;
+        const nth = beside.get(part) ?? 0;
+        beside.set(part, nth + 1);
+        shade(pin, m, nth);
+      }
       visible.add(m.n);
     }
     for (const [n, pin] of pins) {
@@ -217,6 +241,7 @@
         Object.assign(workBoxes[i].style, { border: "2px dashed #6b4fd6", background: "rgba(107,79,214,.08)" });
         layer.append(workBoxes[i]);
       }
+      if (w && shades) Object.assign(workBoxes[i].style, { borderColor: shades.work, background: shades["work-wash"] });
       if (w) place(workBoxes[i], rectOf(w));
       else if (workBoxes[i]) hide(workBoxes[i]);
     }
@@ -252,6 +277,8 @@
     }
     return out;
   }
+  /** In a shell a pin is clicked while pointing too: its thread opens in the shell's list. */
+  const onPin = (e) => Boolean(shades && e.target?.closest?.("[data-tome-probe] button"));
   const stop = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -260,7 +287,7 @@
   addEventListener(
     "pointerdown",
     (e) => {
-      if (!picking || e.button !== 0) return;
+      if (!picking || e.button !== 0 || onPin(e)) return;
       stop(e);
       start = [e.clientX, e.clientY];
     },
@@ -298,7 +325,7 @@
     true,
   );
   for (const name of ["click", "mousedown", "mouseup", "dblclick", "contextmenu", "submit", "keydown"]) {
-    addEventListener(name, (e) => picking && !(name === "keydown" && e.key !== "Enter" && e.key !== " ") && stop(e), true);
+    addEventListener(name, (e) => picking && !onPin(e) && !(name === "keydown" && e.key !== "Enter" && e.key !== " ") && stop(e), true);
   }
   // Alt pressed or let go while pointing: the outline follows.
   for (const name of ["keydown", "keyup"]) {
@@ -314,6 +341,13 @@
     "keydown",
     (e) => {
       if (e.key === "Escape") send({ type: "key", key: "Escape" });
+      if (!shades || e.isComposing) return;
+      // In a shell: send all from anywhere; C while pointing goes back to using the app (while using it, C is Streamlit's).
+      const all = e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey);
+      const point = picking && (e.key === "c" || e.key === "C") && !e.metaKey && !e.ctrlKey && !e.altKey;
+      if (!all && !point) return;
+      stop(e);
+      send({ type: "key", key: e.key, ...(all ? { all: true } : {}) });
     },
     true,
   );
@@ -329,6 +363,7 @@
         if (look.line) box.style.borderColor = look.line;
         if (look.wash) box.style.background = spot.style.background = look.wash;
         if (look.sel) spot.style.borderColor = look.sel;
+        shades = look.pins ?? null;
       }
       start = null;
       document.documentElement.style.cursor = picking ? "crosshair" : "";

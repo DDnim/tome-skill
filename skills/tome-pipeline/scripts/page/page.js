@@ -10,6 +10,23 @@
 // ---- words ----
 
 const zh = {
+  "Steps": "步骤",
+  "Skill": "Skill",
+  "This run": "这次运行",
+  "Runs": "每次运行",
+  "Started": "开始",
+  "Whole log": "看完整日志",
+  "Look at it": "看这一步",
+  "Mark all as seen": "都看过了",
+  "New step": "新的步骤",
+  "Taken out": "去掉了",
+  "Model": "模型",
+  "Open": "打开",
+  "Title": "名字",
+  "Note": "说明",
+  "Its script or prompt was rewritten.": "脚本或提示词改过了。",
+  "{n} lines": "{n} 行",
+  "The skill is to be updated.": "skill 要更新。",
   "Pipelines": "流水线",
   "No pipeline is open. An agent opens one with the tome-pipeline skill.": "还没有打开的流水线。让 agent 用 tome-pipeline skill 打开一条。",
   "{n} steps": "{n} 步",
@@ -168,6 +185,23 @@ const zh = {
   "Click a step to see its log and files, and to comment on it.": "点一个步骤，看它的日志和产出，也可以直接评论它。",
 };
 const ja = {
+  "Steps": "ステップ",
+  "Skill": "Skill",
+  "This run": "この実行",
+  "Runs": "実行の一覧",
+  "Started": "開始",
+  "Whole log": "ログ全体を見る",
+  "Look at it": "このステップを見る",
+  "Mark all as seen": "すべて確認済みにする",
+  "New step": "新しいステップ",
+  "Taken out": "取り除かれた",
+  "Model": "モデル",
+  "Open": "開く",
+  "Title": "名前",
+  "Note": "説明",
+  "Its script or prompt was rewritten.": "スクリプトかプロンプトが書き直された。",
+  "{n} lines": "{n} 行",
+  "The skill is to be updated.": "skill の更新が必要。",
   "Pipelines": "パイプライン",
   "No pipeline is open. An agent opens one with the tome-pipeline skill.": "開いているパイプラインはありません。agent が tome-pipeline skill で開きます。",
   "{n} steps": "{n} ステップ",
@@ -382,6 +416,8 @@ if (EMBED) {
     if (!closeOnEsc()) tell("escapeUnhandled");
   });
 }
+/** The app draws the bar, the comments and the details itself (docs/EMBED.md, sections 9–12): it is told them. */
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
 const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
@@ -447,7 +483,7 @@ const el = (html) => {
   return d.content.firstElementChild;
 };
 const gone = (text) => {
-  root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All pipelines"))}</a></div>`;
+  root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/"${shell.on ? ' target="_top"' : ""}>${esc(t("All pipelines"))}</a></div>`;
   maybeReady();
 };
 const shortRun = (r) => (r ? r.replace(/^\d{4}-(\d\d)-(\d\d)_(\d\d)(\d\d)(\d\d)(-\d+)?$/, "$1-$2 $3:$4") : "");
@@ -564,7 +600,7 @@ function stepLine(v, s) {
   }
 }
 
-function graphHtml(v, sel, pins = {}) {
+function graphHtml(v, sel, pins = {}, over = {}) {
   if (!v.steps.length) return `<p class="empty" style="margin:12px 16px">${esc(t("No steps yet."))}</p>`;
   const cols = Math.max(...v.steps.map((s) => s.at[0])) + 1;
   const lanes = v.lanes ?? {};
@@ -616,8 +652,10 @@ function graphHtml(v, sel, pins = {}) {
       return `<button class="node ${line.cls}${s.id === sel ? " sel" : ""}" data-step="${esc(s.id)}" style="left:${pos[s.id][0]}px;top:${pos[s.id][1]}px">${pins[s.id] ? `<span class="pin${pins[s.id].look}">${pins[s.id].n}</span>` : ""}<span class="k">${esc(s.kind)}</span>${s.outside ? `<span class="out" title="${esc(t("Writes outside"))}: ${esc(s.outside)}">↗</span>` : ""}<div class="t">${esc(s.title)} ${s.title !== s.id ? `<span class="mono">${esc(s.id)}</span>` : ""}</div><div class="s" title="${esc(line.text)}">${esc(line.text)}</div></button>`;
     })
     .join("");
+  // in a shell: the comments' marks on a step's corner, each a button of its own
+  const marks = v.steps.filter((s) => over[s.id]).map((s) => `<div class="pins" style="left:${pos[s.id][0]}px;top:${pos[s.id][1]}px">${over[s.id]}</div>`).join("");
   const marker = (id, color) => `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:${color};stroke:none"/></marker>`;
-  return `<div class="graph" style="width:${w}px;height:${h}px"><svg width="${w}" height="${h}" aria-hidden="true"><defs>${marker("ah", "var(--edge)")}${marker("ahok", "var(--ok)")}</defs>${edges.join("")}</svg>${nodes}</div>`;
+  return `<div class="graph" style="width:${w}px;height:${h}px"><svg width="${w}" height="${h}" aria-hidden="true"><defs>${marker("ah", "var(--edge)")}${marker("ahok", "var(--ok)")}</defs>${edges.join("")}</svg>${nodes}${marks}</div>`;
 }
 
 function defHtml(s) {
@@ -757,6 +795,7 @@ async function showPipeline(id) {
         `<form class="pin-form" data-step="${esc(s.id)}"><label title="${esc(s.id)}">${esc(s.title)}</label>` +
         `<textarea rows="1" placeholder="${esc(t("Ask, or say what to change…"))}" aria-label="${esc(s.title)}">${esc(cm.texts["step:" + s.id] ?? "")}</textarea>` +
         `<button type="button" class="x" title="${esc(t("Close comment"))}" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+        (shell.on ? `<button type="button" class="keep">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>` : "") +
         `<button type="button" class="up" title="${esc(t("Send comment"))}" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>` +
         `<div class="need" role="alert" hidden>${esc(t("Write the comment first."))}</div>`;
       growBox(bubble.querySelector("textarea"));
@@ -783,12 +822,19 @@ async function showPipeline(id) {
     left = clamp(left, 8, Math.max(8, innerWidth - w - 8));
     // No room on either side: under the step.
     const under = left < r.right && left + w > r.left;
-    const top = under ? r.bottom + 8 : r.top + r.height / 2 - h / 2;
+    let top = under ? r.bottom + 8 : r.top + r.height / 2 - h / 2;
+    if (shell.on) {
+      // Under the step (over it when there is no room): what comes next, on its right, stays in sight.
+      left = clamp(r.left, 8, Math.max(8, innerWidth - w - 8));
+      top = r.bottom + 10 + h > innerHeight - 8 ? r.top - h - 10 : r.bottom + 10;
+    }
     bubble.style.left = left + "px";
     bubble.style.top = clamp(top, 8, Math.max(8, innerHeight - h - 8)) + "px";
   }
 
   function openBubble(step) {
+    // In a shell on a phone there is one box, the shell's.
+    if (shell.on && matchMedia("(max-width: 699px)").matches) return void tell("compose");
     eb.step = step;
     eb.empty = false;
     renderBubble();
@@ -806,8 +852,23 @@ async function showPipeline(id) {
     renderBubble();
   }
 
-  /** The box's words go to the agent's queue as a comment on the step; the host hears what was sent. */
-  async function sendBubble() {
+  /** In a shell: closes the box; what was written in it is kept, not sent. */
+  async function keepDraft() {
+    const step = eb.step;
+    const text = (cm.texts["step:" + step] ?? "").trim();
+    closeBubble();
+    if (!step || !text) return;
+    cm.texts["step:" + step] = "";
+    try {
+      await act({ op: "new", anchor: { step, run: v.run?.run ?? null }, text, send: false });
+    } catch (e) {
+      cm.texts["step:" + step] = text;
+      console.error(e);
+    }
+  }
+
+  /** The box's words go to the agent's queue as a comment on the step (`send` false: kept); the host hears what was sent. */
+  async function sendBubble(send = true) {
     const s = v.steps.find((x) => x.id === eb.step);
     if (!s) return;
     const key = "step:" + s.id;
@@ -822,8 +883,8 @@ async function showPipeline(id) {
     cm.texts[key] = "";
     closeBubble();
     try {
-      await act({ op: "new", anchor: { step: anchor.step, run: anchor.run }, text, send: true });
-      tellSent([sentItem(anchor, text)]);
+      await act({ op: "new", anchor: { step: anchor.step, run: anchor.run }, text, send });
+      if (send) tellSent([sentItem(anchor, text)]);
     } catch (e) {
       console.error(e);
       cm.texts[key] = text;
@@ -846,22 +907,30 @@ async function showPipeline(id) {
       // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
-        return void sendBubble();
+        return void sendBubble(!(shell.on && e.altKey));
       }
       if (e.key === "Escape" && !e.isComposing) {
         e.preventDefault();
         e.stopPropagation();
-        closeBubble();
+        if (shell.on) keepDraft();
+        else closeBubble();
       }
     });
     bubble.addEventListener("click", (e) => {
-      if (e.target.closest(".pin-form .x")) return void closeBubble();
+      if (e.target.closest(".pin-form .x")) return void (shell.on ? keepDraft() : closeBubble());
+      if (e.target.closest(".pin-form .keep")) return void sendBubble(false);
       if (e.target.closest(".pin-form .up")) return void sendBubble();
     });
     bubble.addEventListener("submit", (e) => e.preventDefault());
     closeOnEsc = () => {
-      if (!eb.step) return false;
-      closeBubble();
+      if (!eb.step) {
+        if (!shell.on || !cm.active) return false;
+        cm.active = null;
+        renderTop();
+        return true;
+      }
+      if (shell.on) keepDraft();
+      else closeBubble();
       return true;
     };
     addEventListener("resize", placeBubble);
@@ -914,8 +983,10 @@ async function showPipeline(id) {
     for (const x of openThreads()) if (x.anchor) pins[x.anchor.step] = { n: x.n, look: { pending: " pending", answered: " replied" }[stateOf(x)] ?? "" };
     const wrap = $(".graph-wrap");
     const sx = wrap.scrollLeft;
-    wrap.innerHTML = graphHtml(v, sel, pins);
+    const sy = wrap.scrollTop;
+    wrap.innerHTML = shell.on ? graphHtml(v, sel, {}, shellPins()) : graphHtml(v, sel, pins);
     wrap.scrollLeft = sx;
+    if (shell.on) wrap.scrollTop = sy;
     if (EMBED) {
       // The host's toolbar: Send all n, Comments n.
       if (`${pending}/${n}` !== countsTold) {
@@ -923,13 +994,16 @@ async function showPipeline(id) {
         tell("counts", { pending, open: n });
       }
       renderBubble();
+      tellShell();
     }
   };
 
   const renderLower = async (force) => {
     const left = $(".left");
     const right = $(".right");
+    if (shell.on) page.classList.toggle("at-skill", sel === SKILL && Boolean(v.skill));
     if (sel === SKILL && v.skill) return void (await renderSkill(force));
+    if (shell.on) return void (await renderWork());
     const s = v.steps.find((x) => x.id === sel);
     if (!s) {
       left.innerHTML = `<p class="empty">${esc(t("Select a step."))}</p>`;
@@ -1091,18 +1165,27 @@ async function showPipeline(id) {
     agentPick[x.at] = [...chosen];
   });
   const select = (step) => {
+    if (shell.on && step !== SKILL) steps.last = step;
     sel = step;
     if (EMBED) {
       // Embedded: the address keeps `embed=team`.
       const p = new URLSearchParams(location.search);
-      p.set("step", sel);
+      if (sel === null) p.delete("step");
+      else p.set("step", sel);
       history.replaceState(null, "", `?${p}`);
     } else history.replaceState(null, "", `?step=${encodeURIComponent(sel)}`);
     renderTop();
     renderLower(true);
   };
   root.addEventListener("click", (e) => {
+    const pin = shell.on && e.target.closest(".pins [data-thread]");
+    if (pin) return void showThread(pin.dataset.thread);
     const node = e.target.closest(".node");
+    if (node && shell.on) {
+      // Pointing at the next step keeps what was written about the one before.
+      if (eb.step && eb.step !== node.dataset.step) keepDraft();
+      cm.active = null;
+    }
     if (node && EMBED) {
       // Embedded: a click on a step is a comment on it, no mode to switch on first.
       select(node.dataset.step);
@@ -1361,6 +1444,8 @@ async function showPipeline(id) {
   document.addEventListener("keydown", (e) => {
     if (keyAction(e) !== "all" || e.target.closest?.(".composer, .answer")) return;
     e.preventDefault();
+    // In a shell, what is written beside a step goes too.
+    if (shell.on && eb.step) return void keepDraft().then(sendAll);
     sendAll();
   });
 
@@ -1381,6 +1466,289 @@ async function showPipeline(id) {
     }
   }
 
+  // -- in a shell: what it is told, and what it asks for (docs/EMBED.md, sections 10 and 11) --
+
+  /** The steps as the person last saw them (what `changes` is told against), when each changed, the one to come back to from the skill, and what of a step is shown under the graph, by step. */
+  const steps = { seen: v.steps, at: {}, last: null, shown: {} };
+  const MARK = { running: "run", waiting: "wait", failed: "bad", interrupted: "bad", stopped: "bad", done: "ok", skipped: "ok" };
+  /** The lines of a log the shell shows; the whole of a longer one is shown under the graph when asked for. */
+  const LOG_LINES = 12;
+  /** The whole log, chosen like a file. */
+  const WHOLE_LOG = "@log";
+  const markOf = (s) => MARK[v.run?.steps?.[s.id]?.state] ?? "idle";
+  const stepName = (step) => v.steps.find((x) => x.id === step)?.title ?? step;
+  const field = (label, value, mono = false) => ({ type: "field", label, value: String(value), mono });
+
+  /** The step's definition in words: [label, value, mono]. */
+  function factsOf(s) {
+    const rows = [[t("Kind"), s.kind, true]];
+    if (s.kind === "sh") rows.push([t("Script"), s.run ?? "", true]);
+    if (s.kind === "agent") rows.push([t("Prompt"), s.prompt ?? "", true]);
+    if (s.model) rows.push([t("Model"), s.model, true]);
+    if (s.kind === "human") rows.push([t("Question"), s.ask]);
+    rows.push([t("Makes"), s.out.join(" · ") || t("(none)"), s.out.length > 0]);
+    if (s.retry) rows.push([t("Retries"), s.retry]);
+    if (s.timeoutMs) rows.push([t("Time limit"), dur(s.timeoutMs)]);
+    if (s.fresh) rows.push([t("Always runs"), t("yes (it reads the outside world)")]);
+    if (s.outside) rows.push([t("Writes outside"), "↗ " + s.outside]);
+    return rows;
+  }
+
+  /** What changed in the steps since the person last saw them. */
+  function changedSteps() {
+    const words = (s) => Object.fromEntries([[t("Title"), s.title], ...factsOf(s), [t("Needs"), s.needs.join(", ")], [t("Note"), s.note]].map(([k, x]) => [k, String(x ?? "")]));
+    const before = new Map(steps.seen.map((s) => [s.id, s]));
+    const out = [];
+    for (const s of v.steps) {
+      const old = before.get(s.id);
+      before.delete(s.id);
+      if (!old) {
+        out.push({ id: s.id, title: s.title, where: t("New step") });
+        continue;
+      }
+      const [a, b] = [words(old), words(s)];
+      const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => (a[k] ?? "") !== (b[k] ?? ""));
+      const line = (x) => keys.filter((k) => x[k]).map((k) => `${k}: ${x[k]}`).join("\n");
+      const rewritten = old.source !== s.source;
+      if (keys.length || rewritten) out.push({ id: s.id, title: s.title, where: rewritten ? `${s.prompt ?? s.run ?? s.id} · ${t("Its script or prompt was rewritten.")}` : s.id, ...(keys.length ? { before: line(a), after: line(b) } : {}) });
+    }
+    for (const s of before.values()) out.push({ id: s.id, title: s.title, where: t("Taken out"), gone: true });
+    const known = steps.at;
+    steps.at = Object.fromEntries(out.map((c) => {
+      const what = JSON.stringify([c, v.steps.find((s) => s.id === c.id)?.source]);
+      return [c.id, known[c.id]?.what === what ? known[c.id] : { what, at: new Date().toISOString() }];
+    }));
+    return out
+      .map(({ gone: taken, ...c }) => ({ ...c, at: steps.at[c.id].at, ...(taken ? {} : { actions: [{ type: "button", id: `see:${c.id}`, label: t("Look at it"), look: true }] }) }))
+      .sort((a, b) => cmp(b.at, a.at));
+  }
+
+  /** The files the shown step made (`_prompt.md`: what an agent step was asked). */
+  const stepFiles = (s) => {
+    // Those its definition names first, in its order.
+    const rank = (f) => (s.out.indexOf(f.file) + 1 || Infinity);
+    return [...(stepData?.files ?? []).filter((f) => !f.file.startsWith("_")).sort((a, b) => (rank(a) === rank(b) ? 0 : rank(a) - rank(b))), ...(stepData?.prompt ? [{ file: "_prompt.md", size: 0 }] : [])];
+  };
+  const logLines = () => (stepData?.log?.text ?? "").trim().split("\n").filter((l, i) => l || i);
+  /** What of the step is under the graph: the file or the log chosen, else its first file, else the log of one that failed. */
+  function shownOf(s) {
+    const files = stepFiles(s);
+    const long = logLines().length > LOG_LINES || stepData?.log?.cut;
+    const chosen = steps.shown[s.id];
+    if (chosen === WHOLE_LOG ? stepData?.log?.text : files.some((f) => f.file === chosen)) return chosen;
+    if (files.length && !files[0].file.startsWith("_")) return files[0].file;
+    return long && ["failed", "interrupted"].includes(v.run?.steps?.[s.id]?.state) ? WHOLE_LOG : null;
+  }
+
+  /** Under the graph: the question that waits for the person, and the file or the log being looked at. What else is known of the step is the shell's. */
+  async function renderWork() {
+    const left = $(".left");
+    const right = $(".right");
+    const s = v.steps.find((x) => x.id === sel);
+    const runName = v.run?.run ?? null;
+    const st = s ? v.run?.steps?.[s.id] : null;
+    const got = s && runName && st && st.state !== "off" ? await api.step(id, runName, s.id).catch(() => null) : null;
+    // Another step was chosen meanwhile: that one's turn.
+    if ((s?.id ?? null) !== sel || (v.run?.run ?? null) !== runName) return;
+    stepData = got;
+    lowerKey = "";
+    const put = (box, key, html) => {
+      if (box.dataset.shows === key) return false;
+      box.dataset.shows = key;
+      box.innerHTML = html;
+      return true;
+    };
+    // What is typed in an answer stays while the question is the same.
+    if (s?.kind === "human" && st?.state === "waiting") {
+      if (put(left, JSON.stringify(["ask", s.id, runName, s.ask, s.choicesList]), answerHtml(s))) wireAnswer(left, s, runName);
+    } else put(left, "", "");
+    const what = s ? shownOf(s) : null;
+    if (what === null) put(right, "", "");
+    else if (what === WHOLE_LOG) {
+      const { text, cut: some, size: bytes } = stepData.log;
+      const at = right.querySelector("pre.log");
+      const end = !at || at.scrollTop + at.clientHeight >= at.scrollHeight - 8;
+      if (put(right, JSON.stringify(["log", s.id, runName, bytes]), `<div class="work-head"><b>${esc(t("Log"))}</b><span class="dim">${esc(size(bytes))}${some ? ` · ${esc(t("beginning cut"))}` : ""}</span></div><pre class="log">${esc(text)}</pre>`) && end) right.querySelector("pre.log").scrollTop = 1e9;
+    } else {
+      const f = stepFiles(s).find((x) => x.file === what);
+      const url = fileUrl(id, runName, s.id, f.file);
+      if (put(right, JSON.stringify(["file", s.id, runName, f, st.endedAt ?? null]), `<div class="work-head"><b class="mono">${esc(f.file)}</b>${f.size ? `<span class="dim">${esc(size(f.size))}</span>` : ""}<span class="grow"></span><a href="${esc(url)}" target="_blank" rel="noopener">${esc(t("Open"))}</a><a href="${esc(fileUrl(id, runName, s.id, f.file, { download: 1 }))}">${esc(t("Download"))}</a></div><div class="preview"></div>`)) previewInto(right.querySelector(".preview"), url, f.file, f.size);
+    }
+    placeBubble();
+    tellShell();
+  }
+
+  /** The comments' marks on the steps: one look for each state, as in the shell's list. */
+  function shellPins() {
+    const look = { pending: " pending", working: " working", taken: " taken", answered: " replied" };
+    const out = {};
+    for (const x of shellThreads().items) {
+      const step = cm.threads.find((y) => y.id === x.id)?.anchor?.step;
+      if (step) out[step] = (out[step] ?? "") + `<button class="pin${look[x.state] ?? ""}${x.id === cm.active ? " on" : ""}" data-thread="${esc(x.id)}" aria-label="${esc(t("Comment"))} ${x.n}">${x.n}</button>`;
+    }
+    return out;
+  }
+  const shellThreads = () => shell.threads(cm.threads, { active: cm.active, listening: cm.listening, nameOf: (a) => (a ? { board: a.title ?? a.step, where: a.run ? t("run {run}", { run: shortRun(a.run) }) : "" } : { board: "", where: "" }) });
+
+  /** What `selected` says: the step chosen (or the skill, or the whole pipeline), and always the run looked at and the others. */
+  function shellSelected() {
+    const s = v.steps.find((x) => x.id === sel);
+    const sections = [];
+    const listOf = (list) => ({ type: "list", id: "step", items: list.map((x) => ({ id: x.id, label: x.title, note: stepLine(v, x).text, mark: markOf(x), now: x.id === sel })) });
+    if (sel === SKILL && v.skill) {
+      const sk = v.skill;
+      const param = (x) => `${x.name} (${x.default === null ? t("must be given") : x.default === "{today}" ? t("default: the day it runs") : `${t("default")}: ${x.default || t("(empty)")}`})`;
+      const outside = v.steps.filter((x) => x.outside);
+      sections.push({
+        title: `/${sk.name}`,
+        note: sk.state === "ok" ? t("{n} places", { n: sk.count }) : sk.state === "stale" ? t("To be updated") : t("Not installed"),
+        items: [
+          { type: "text", text: sk.description },
+          field(t("Params"), v.params.map(param).join(" · ") || t("(none)")),
+          field(t("Writes outside"), outside.map((x) => x.title).join(" · ") || t("(none)")),
+          field(t("Reports when done"), sk.results.join(" · ") || t("(none)"), sk.results.length > 0),
+        ],
+      });
+      return { name: "", sections };
+    }
+    if (s) {
+      const st = v.run?.steps?.[s.id] ?? null;
+      const line = stepLine(v, s);
+      const text = (words, tone) => ({ type: "text", text: words, ...(tone ? { tone } : {}) });
+      const hint = !s.implemented
+        ? [text(t("Not written yet: {file}", { file: s.kind === "sh" ? (s.run ?? "").split(/\s/)[0] : s.prompt }), "dim")]
+        : ["failed", "interrupted"].includes(st?.state)
+          ? [...(st.error ? [text(st.error, "bad")] : []), text(t("After fixing it, carry the run on:"), "dim"), { type: "code", text: `pipeline.mjs resume "${v.root}"` }]
+          : st?.state === "skipped"
+            ? [text(t("Taken from run {run}: its inputs did not change.", { run: shortRun(st.from) }), "dim")]
+            : [];
+      sections.push({ title: s.title, note: line.cls === "done" ? `${t("done")}${st.ms !== undefined ? ` · ${line.text}` : ""}` : line.cls === "failed" ? t("failed") : line.text, items: [...(s.note ? [text(s.note)] : []), ...hint, ...factsOf(s).map((x) => field(...x))] });
+      if (s.needs.length) sections.push({ title: t("Needs"), items: [listOf(v.steps.filter((x) => s.needs.includes(x.id)))] });
+      const files = stepFiles(s);
+      const shown = stepData ? shownOf(s) : null;
+      if (files.length) sections.push({ title: t("Files"), note: String(files.length), items: [{ type: "list", id: "file", items: files.map((f) => ({ id: f.file, label: f.file, note: f.size ? size(f.size) : t("Prompt"), now: f.file === shown })) }] });
+      const log = logLines();
+      if (log.length) sections.push({ title: t("Log"), note: stepData.log.cut ? size(stepData.log.size) : t("{n} lines", { n: log.length }), items: [{ type: "code", text: log.slice(-LOG_LINES).join("\n").slice(-3900) }, ...(log.length > LOG_LINES ? [{ type: "button", id: "log", label: t("Whole log"), disabled: shown === WHOLE_LOG }] : [])] });
+    } else {
+      if (v.problems.length) sections.push({ title: t("{n} problems in pipeline.json", { n: v.problems.length }), items: v.problems.slice(0, 8).map((x) => ({ type: "text", text: x, tone: "bad" })) });
+      const about = [];
+      if (v.skill?.state === "stale") about.push({ type: "text", text: t("The skill is to be updated."), tone: "wait" });
+      if (!v.skill && !v.problems.length && v.steps.length) about.push({ type: "button", id: "make-skill", label: t("Make it a skill…"), title: t("Ask the agent to make this pipeline a skill") });
+      if (v.steps.length) sections.push({ title: t("Steps"), note: String(v.steps.length), items: [listOf(v.steps)] });
+      if (about.length) sections.push({ title: "", items: about });
+    }
+    if (v.run) {
+      const on = Object.values(v.run.steps ?? {}).filter((x) => x.state !== "off");
+      const value = (n, x) => `${x === "" ? t("(empty)") : x} (${Object.hasOwn(v.run.was ?? {}, n) ? t("was {v}", { v: v.run.was[n] === "" ? t("(empty)") : v.run.was[n] }) : (v.run.set ?? []).includes(n) ? "--set" : t("default")})`;
+      sections.push({
+        title: t("This run"),
+        note: t(v.run.state),
+        items: [
+          ...(v.busy ? [{ type: "text", text: t("Running now (pid {pid})", { pid: v.busy.pid }), tone: "dim" }] : []),
+          ...(v.run.startedAt ? [field(t("Started"), new Date(v.run.startedAt).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))] : []),
+          field(t("Done"), `${on.filter((x) => ["done", "skipped"].includes(x.state)).length} / ${on.length}`),
+          ...Object.entries(v.run.params ?? {}).map(([n, x]) => field(n, value(n, x), true)),
+        ],
+      });
+    }
+    if (v.runs.length > 1) sections.push({ title: t("Runs"), note: String(v.runs.length), items: [{ type: "list", id: "run", items: v.runs.map((r) => ({ id: r.run, label: shortRun(r.run), note: r.state ? t(r.state) : "", mark: MARK[r.state] ?? "idle", now: r.run === v.run?.run })) }] });
+    return { name: s ? s.title : "", sections };
+  }
+
+  let shellDue = 0;
+  function tellShell() {
+    if (!shell.on || shellDue) return;
+    shellDue = setTimeout(() => {
+      shellDue = 0;
+      shell.tell("work", { kind: "pipeline", title: v.title, path: v.root, problems: v.problems.length });
+      if (v.skill || steps.views) {
+        steps.views = true;
+        shell.tell("views", { items: v.skill ? [{ id: "steps", label: t("Steps") }, { id: "skill", label: t("Skill") }] : [], now: sel === SKILL && v.skill ? "skill" : "steps" });
+      }
+      shell.tell("selected", shellSelected());
+      shell.tell("threads", shellThreads());
+      shell.tell("changes", { items: changedSteps(), clear: { type: "button", id: "seen", label: t("Mark all as seen") } });
+    }, 30);
+  }
+
+  /** A step, with the graph brought to it. */
+  function goStep(step) {
+    if (!v.steps.some((x) => x.id === step)) return;
+    if (eb.step && eb.step !== step) keepDraft();
+    select(step);
+    nodeOf(step)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  /** A comment opened from its mark or from the shell's list: its step is chosen too. */
+  function showThread(threadId) {
+    if (eb.step) keepDraft();
+    cm.active = threadId;
+    const step = cm.threads.find((x) => x.id === threadId)?.anchor?.step;
+    if (v.steps.some((x) => x.id === step)) goStep(step);
+    else renderTop();
+  }
+
+  const shellAsks = {
+    setView: (view) => {
+      if (eb.step) keepDraft();
+      if (view === "skill" && v.skill) select(SKILL);
+      else if (view === "steps" && sel === SKILL) select(steps.last);
+    },
+    act: async (name, value) => {
+      if (name === "step") goStep(value);
+      else if (String(name).startsWith("see:")) goStep(name.slice("see:".length));
+      else if (name === "file" || name === "log") {
+        steps.shown[sel] = name === "log" ? WHOLE_LOG : value;
+        await renderWork();
+      } else if (name === "run") {
+        chosenRun = value === v.runs[0]?.run ? null : value;
+        await refresh(true);
+      } else if (name === "seen") {
+        steps.seen = v.steps;
+        tellShell();
+      } else if (name === "make-skill") {
+        // Kept, not sent: the person reads it, changes it, and sends it from the list.
+        const text = t("Make this pipeline a skill: write skill in pipeline.json (a name, and a description in the words people say), then install it for all my sessions.");
+        const asked = () => openThreads().find((x) => !x.anchor && x.messages[0].text === text);
+        if (!asked()) await act({ op: "new", anchor: null, text, send: false }).catch((e) => console.error(e));
+        cm.active = asked()?.id ?? null;
+        renderTop();
+      }
+    },
+    say: async (text, { send = true } = {}) => {
+      const s = v.steps.find((x) => x.id === sel);
+      const anchor = s ? { step: s.id, title: s.title, run: v.run?.run ?? null } : null;
+      try {
+        await act({ op: "new", anchor: anchor && { step: anchor.step, run: anchor.run }, text, send });
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+      if (send) tellSent([sentItem(anchor, text)]);
+      // The box beside the step is done with, unless it holds words of its own.
+      if (eb.step && !(cm.texts["step:" + eb.step] ?? "").trim()) closeBubble();
+      return true;
+    },
+    thread: async (threadId, op, text) => {
+      if (op === "show") return void showThread(threadId);
+      if (!["reply", "edit", "resolve", "send", "unsend", "drop"].includes(op)) return false;
+      const x = cm.threads.find((y) => y.id === threadId);
+      try {
+        await act(op === "reply" ? { op: "say", id: threadId, text, send: true } : op === "edit" ? { op, id: threadId, text } : { op, id: threadId });
+        if (x && (op === "reply" || op === "send")) tellSent([sentItem(x.anchor, op === "reply" ? text : lastOf(x).text)]);
+        return true;
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+    },
+    unpoint: () => {
+      keepDraft();
+      cm.active = null;
+      select(null);
+    },
+  };
+
   let lastRev = "";
   const refresh = async (force, signal) => {
     try {
@@ -1394,16 +1762,24 @@ async function showPipeline(id) {
       lastRev = v.rev;
       renderTop();
       await renderLower(force);
-    }
+    } else tellShell();
   };
-  if (!sel) sel = v.steps.find((s) => ["failed", "waiting", "running", "interrupted"].includes(v.run?.steps?.[s.id]?.state))?.id ?? v.steps[0]?.id ?? null;
+  // In a shell nothing is pointed at until the person points, but for the step that needs a look.
+  if (!sel && shell.on) sel = v.steps.find((s) => ["failed", "waiting", "running", "interrupted"].includes(v.run?.steps?.[s.id]?.state))?.id ?? null;
+  else if (!sel) sel = v.steps.find((s) => ["failed", "waiting", "running", "interrupted"].includes(v.run?.steps?.[s.id]?.state))?.id ?? v.steps[0]?.id ?? null;
   if (innerWidth >= 1500 && !EMBED) page.classList.add("panel-open");
   renderPanel();
   await Promise.all([refresh(true), loadComments()]);
+  if (shell.on) {
+    // The step chosen stays in sight, also when the shell's right column comes and goes.
+    const inSight = () => void (sel && nodeOf(sel)?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+    inSight();
+    addEventListener("resize", inSight);
+  }
   if (EMBED) {
     window.tomeEmbed = {
       setTheme: (theme) => void applyTheme(theme),
-      closeBubble: () => void closeBubble(),
+      closeBubble: () => void (shell.on ? keepDraft() : closeBubble()),
       sendAll: () => void sendAll().catch((e) => console.error(e)),
       showPanel: (on) => void page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open")),
       focusBoard: (step) => {
@@ -1411,6 +1787,7 @@ async function showPipeline(id) {
         select(step);
         nodeOf(step)?.scrollIntoView({ block: "nearest", inline: "nearest" });
       },
+      ...(shell.on ? shellAsks : {}),
     };
     maybeReady({ boards: v.steps.length, hint: t("Click a step to see its log and files, and to comment on it.") });
   }

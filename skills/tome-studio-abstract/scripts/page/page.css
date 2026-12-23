@@ -379,3 +379,60 @@ html.embed {
   .embed .rail { border-right: 0; border-bottom: 1px solid var(--line); max-height: 120px; }
   .embed .panel { border-left: 0; border-top: 1px solid var(--line); max-height: 45vh; }
 }
+
+/* -- in an app's shell (`html.shelled`, docs/EMBED.md section 12): the shell has the bar, the views, the moves, the checks,
+   the comments and the details; here are the view, the text the person opened below it, the pins and the box beside a place. -- */
+.shelled .top, .shelled .rail, .shelled .panel { display: none !important; }
+.shelled .studio, .shelled .studio.panel-off { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.shelled .legend { background: color-mix(in srgb, var(--canvas) 90%, transparent); }
+.shelled .edge .elabel { stroke: var(--canvas); }
+.shelled .edge:focus { outline: none; }
+.shelled .edge.good .elabel { fill: var(--dim); }
+.shelled .opt { color: color-mix(in srgb, var(--c) 60%, var(--text)); }
+/* What is in hand, also while the agent works on it. */
+.shelled .node.sel rect { stroke: var(--sel) !important; stroke-dasharray: none; }
+.shelled .sel.working:not(.node):not(tr) { box-shadow: 0 0 0 2px var(--sel) !important; }
+.shelled .stage.doc, .shelled .stage.table, .shelled .stage.table .legend { background: var(--bg); }
+/* The text below the view: its name and its words; what is known about it is in the shell. */
+.shelled .docpane { border-top: 1px solid var(--line); }
+.shelled .docpane .kind, .shelled .docpane .path, .shelled .docpane .fields, .shelled .docpane .hits, .shelled .docpane .proposal-bar { display: none; }
+.shelled .docpane header { padding: 7px 8px 7px 18px; }
+.shelled .docpane header b { font-size: 13px; }
+.shelled .docpane .close { width: 28px; height: 28px; border-radius: var(--radius-button); }
+.shelled .docpane .close:hover { background: var(--hover); }
+.shelled .blk { cursor: text; }
+.shelled .blk:hover { background: var(--hover); }
+.shelled .blk.pointed { background: var(--sel-wash); }
+.shelled table.grid td.pointed { box-shadow: inset 0 0 0 2px var(--sel) !important; }
+.shelled .ms-part.working { box-shadow: none !important; }
+.shelled .ms-part .sel { box-shadow: none !important; }
+.shelled .ms-part.sel .ms-body h2 { color: inherit; }
+/* What a rule found is something to look at, not where the person is. */
+.shelled .flagged::after { background: var(--replied-text); }
+.shelled .tl-span.flagged { outline-color: var(--replied-text); }
+.shelled .tl-span.sel { outline: 2px solid var(--sel); outline-offset: 1px; }
+.shelled .tl-span.flagged::after { top: 10px; right: 5px; width: 7px; height: 7px; background: var(--c); }
+.shelled .node.flagged rect { filter: drop-shadow(0 0 3px var(--replied-text)); }
+.shelled table.grid tr.flagged td.name { box-shadow: inset 3px 0 0 var(--replied-text); }
+.shelled .ms-part.proposed { border-color: var(--dim); }
+/* The pins: one look for each state, as in the shell's list. */
+.shelled .pins .pin { position: fixed; left: 0; top: 0; z-index: 5; min-width: 22px; height: 22px; border-radius: 11px; font: 700 11px var(--font); background: var(--queue); color: var(--on-mark); box-shadow: 0 0 0 1.5px var(--panel); }
+.shelled .pins .pin[hidden] { display: none; }
+.shelled .pins .pin.pending { background: var(--panel); color: var(--queue-text); border: 1.5px dashed var(--pending-line); }
+.shelled .pins .pin.working { background: var(--panel); color: var(--work-text); box-shadow: inset 0 0 0 2px var(--work) !important; }
+.shelled .pins .pin.taken { background: var(--panel); color: var(--dim); box-shadow: inset 0 0 0 1px var(--dim); }
+.shelled .pins .pin.replied { background: var(--new); }
+.shelled .pins .pin.on { outline: 2px solid var(--sel); outline-offset: 2px; }
+/* The box beside the place: as low as the shell's own; a finger's size on a phone. */
+.shelled .bubble.pin-bubble { width: min(460px, calc(100vw - 16px)); max-height: none; overflow: visible; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.shelled .pin-form { display: flex; align-items: center; gap: 6px; padding: 5px 5px 5px 12px; border: 1px solid var(--line); border-radius: var(--radius-box); background: var(--panel); box-shadow: 0 6px 28px var(--shadow-pop); }
+.shelled .pin-form:focus-within { border-color: var(--hover-line); }
+.shelled .pin-form label { flex: 0 1 auto; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 4px; color: var(--sel); font-size: 12px; line-height: 20px; }
+.shelled .pin-form textarea { box-sizing: border-box; flex: 1 1 auto; width: auto; min-width: 120px; max-height: 120px; margin: 0; padding: 5px 0; border: 0; border-radius: 0; outline: none; resize: none; background: transparent; font: inherit; font-size: 13px; line-height: 19px; }
+.shelled .pin-form textarea:focus { outline: none; }
+.shelled .pin-form textarea::placeholder { color: var(--dim); opacity: 1; }
+.shelled .pin-form button { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-button); background: transparent; color: var(--dim); }
+.shelled .pin-form button:hover { background: var(--hover); color: var(--text); }
+.shelled .pin-form .keep { width: auto; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+.shelled .pin-form .up { background: var(--accent); color: var(--accent-text); }
+.shelled .pin-form .up:hover { background: var(--accent-hover); color: var(--accent-text); }

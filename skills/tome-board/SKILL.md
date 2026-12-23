@@ -101,7 +101,8 @@ change that part, or asking a question about it; text drawn on the board stays d
 
 - `comments ["<name>"]` → the open threads (of that board; no name: of every board), each with `id`, `n` (the
   number on its pin), `board`, `file`, `png` (the whole board), `region` (a picture of just the shapes it is
-  about; null: an empty area), `rect` (the area, in the drawing's px), `elements` (`id`, `type`, a text's
+  about; null: an empty area), `rect` (the area, in the drawing's px; null with `whole: true`: about the whole
+  board, no part of it), `elements` (`id`, `type`, a text's
   `text`: the entries to look for in the file's JSON), `messages`, `state` and `batch`. `state`: `pending`
   (kept by the user, not sent: leave it), `queued` (sent, no agent has taken it yet), `taken` (an agent got
   it), `answered` (you spoke last). `batch`: the same id on the threads sent together; null for one sent

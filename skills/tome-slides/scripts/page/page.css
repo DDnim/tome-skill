@@ -271,6 +271,42 @@ html.embed {
   .embed .bubble.pin-bubble { left: 16px; right: 16px; bottom: 16px; width: auto; }
 }
 
+/* -- in an app's shell (`html.shelled`, docs/EMBED.md section 12): the shell has the bar, the comments and the details. -- */
+.embed.shelled .panel, .embed.shelled .present-bar { display: none !important; }
+.embed.shelled .thumb .badge { background: var(--queue); color: var(--on-mark); }
+.embed.shelled .present { background: var(--canvas); color: var(--text); }
+.embed.shelled .device { background: transparent; box-shadow: 0 12px 36px var(--shadow), 0 0 0 1px var(--inner-line); }
+.embed.shelled .present-end { background: var(--canvas); color: var(--dim); }
+.embed.shelled .present-tip { background: var(--panel); color: var(--dim); box-shadow: 0 2px 10px var(--shadow); }
+/* The pins: one look for each state, as in the shell's list. */
+.embed.shelled .pin { border-radius: 11px; background: var(--queue); color: var(--on-mark); box-shadow: 0 0 0 1.5px var(--panel); }
+.embed.shelled .pin.pending { background: var(--panel); color: var(--queue-text); border: 1.5px dashed var(--pending-line); }
+.embed.shelled .pin.working { background: var(--panel); color: var(--work-text); box-shadow: inset 0 0 0 2px var(--work); animation: none; }
+.embed.shelled .pin.taken { background: var(--panel); color: var(--dim); box-shadow: inset 0 0 0 1px var(--dim); }
+.embed.shelled .pin.replied { background: var(--new); }
+.embed.shelled .pin.on { outline: 2px solid var(--sel); outline-offset: 2px; }
+/* The box beside the place: as low as the shell's own; a finger's size on a phone. */
+.embed.shelled .bubble.pin-bubble { width: min(460px, calc(100vw - 16px)); }
+.embed.shelled .pin-form { padding: 5px 5px 5px 12px; }
+.embed.shelled .pin-form label { font-size: 12px; }
+.embed.shelled .pin-form textarea { box-sizing: border-box; font-size: 13px; min-width: 120px; }
+.embed.shelled .pin-form .keep { width: auto; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+.embed.shelled .pin-form .up { border-radius: var(--radius-button); }
+@media (min-width: 700px) {
+  .embed.shelled .pin-form textarea { padding: 5px 0; line-height: 19px; }
+  .embed.shelled .pin-form button { height: 28px; }
+  .embed.shelled .pin-form button:not(.keep) { width: 28px; }
+  .embed.shelled .pin-form .up svg { width: 16px; height: 16px; }
+}
+@media (min-width: 700px) and (max-width: 899px) { .embed.shelled .rail { width: 164px; } }
+/* On a phone the slides are a strip over the one shown. */
+@media (max-width: 699px) {
+  .embed.shelled .body { flex-direction: column; }
+  .embed.shelled .rail { display: flex; gap: 10px; width: auto; padding: 8px 12px; overflow: auto hidden; border-right: 0; border-bottom: 1px solid var(--line); }
+  .embed.shelled .thumb { flex: none; grid-template-columns: 16px auto; width: auto; margin: 0; padding: 3px 0; }
+  .embed.shelled .thumb .tname { display: none; }
+}
+
 @media print {
   .printing, .printing body { background: #ffffff; }
   .print-bar { display: none; }

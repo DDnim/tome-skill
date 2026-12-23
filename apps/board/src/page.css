@@ -169,3 +169,24 @@ html.embed {
 .embed .board-comments .board-composer textarea:focus { outline-color: var(--hover-line); }
 .embed .board-thread.on, .embed .board-thread.pending.on { border-color: var(--sel-line); }
 .embed .board-agent-line { display: none; }
+
+/* -- in an app's shell (`html.shelled`, docs/EMBED.md section 12): the shell has the name, the zoom, the comments and what changed;
+   the drawing keeps Excalidraw's own tools. -- */
+.embed.shelled .excalidraw .zoom-actions { display: none; }
+.embed.shelled .board-changed { border-color: var(--new); box-shadow: 0 0 0 3px var(--new-wash); }
+/* The pins: one look for each state, as in the shell's list. */
+.embed.shelled .board-pin { border: 0; line-height: 22px; background: var(--queue); color: var(--on-mark, #ffffff); box-shadow: 0 0 0 1.5px var(--panel); }
+.embed.shelled .board-pin.pending { background: var(--panel); color: var(--queue-text); border: 1.5px dashed var(--pending-line); line-height: 19px; box-shadow: none; }
+.embed.shelled .board-pin.working { background: var(--panel); color: var(--work-text); box-shadow: inset 0 0 0 2px var(--work); }
+.embed.shelled .board-pin.taken { background: var(--panel); color: var(--dim); box-shadow: inset 0 0 0 1px var(--dim); }
+.embed.shelled .board-pin.replied { background: var(--new); }
+.embed.shelled .board-pin.on { outline: 2px solid var(--sel); outline-offset: 2px; }
+/* The box beside the place: as low as the shell's own. */
+.embed.shelled .board-pin-form { padding: 5px 5px 5px 12px; }
+.embed.shelled .board-pin-form label { font-size: 12px; }
+.embed.shelled .board-pin-form textarea { box-sizing: border-box; padding: 5px 0; font-size: 13px; line-height: 19px; }
+.embed.shelled .board-pin-form button { width: 28px; height: 28px; }
+.embed.shelled .board-pin-form .keep { width: auto; gap: 4px; padding: 0 8px; font: 12px/1 var(--font); white-space: nowrap; }
+.embed.shelled .board-pin-form .up { border-radius: var(--radius-button); }
+.embed.shelled .board-pin-form .up svg { width: 16px; height: 16px; }
+.embed.shelled .board-pin-form kbd { font: 500 10px "SF Mono", ui-monospace, Menlo, monospace; opacity: 0.75; }

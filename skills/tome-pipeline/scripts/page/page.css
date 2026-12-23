@@ -274,3 +274,61 @@ html.embed {
 .embed .pin-form .up svg { width: 22px; height: 22px; }
 .embed .pin-form button:active { transform: scale(0.94); }
 .embed .bubble .need { margin-top: 6px; padding: 5px 12px; border-radius: var(--radius-button); background: var(--panel); color: var(--pin-text); font-size: 12px; box-shadow: 0 2px 10px var(--shadow-pop); }
+
+/* -- in an app's shell (`html.shelled`, docs/EMBED.md section 12): the shell has the title, the runs, the comments and what is known of a step;
+   here are the graph, the question that waits, and the file or the log being looked at. A state's colour is the shell's: green runs, amber waits. -- */
+.shelled { --run: var(--work); --wait: var(--replied-text); --ok: var(--dim); --edge: color-mix(in srgb, var(--dim) 45%, transparent); --log-bg: var(--wash); --log-text: var(--text); --log-dim: var(--dim); }
+.shelled body { background: var(--canvas); }
+.shelled a { color: var(--text); }
+.shelled .bar, .shelled .params, .shelled .panel, .shelled .comment-here { display: none !important; }
+.shelled .main { background: var(--canvas) radial-gradient(var(--dot) 0.8px, transparent 0.9px) 0 0 / 16px 16px; }
+.shelled .graph-wrap { flex: 1 1 0; min-height: 40%; max-height: none; border: 0; }
+.shelled .graph { margin: 28px; }
+.shelled .graph path.ok { stroke: var(--dim); }
+.shelled .node { scroll-margin: 28px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.shelled .node.plan { border: 1px dashed var(--dim); background: transparent; }
+.shelled .node.skipped .t { color: var(--dim); }
+.shelled .node.waiting { background: color-mix(in srgb, var(--wait) 8%, var(--panel)); }
+.shelled :is(.node.failed, .node.interrupted) { background: color-mix(in srgb, var(--fail) 8%, var(--panel)); }
+.shelled .node.sel { border-color: var(--sel); box-shadow: 0 0 0 1px var(--sel); }
+.shelled :is(.node.done, .node.skipped) .s::before { content: "✓ "; }
+.shelled :is(.node.failed, .node.interrupted) .s::before { content: "▲ "; }
+.shelled .node.waiting .s::before { content: "● "; }
+.shelled .node .out { color: var(--dim); }
+/* The comments' marks, on the step's corner: one look for each state, as in the shell's list. */
+.shelled .pins { position: absolute; width: 176px; height: 0; display: flex; justify-content: flex-end; gap: 3px; transform: translate(8px, -10px); pointer-events: none; }
+.shelled .pins .pin { pointer-events: auto; min-height: 0; border: 0; line-height: 22px; border-radius: 11px; background: var(--queue); color: var(--on-mark); box-shadow: 0 0 0 1.5px var(--panel); }
+.shelled .pins .pin.pending { background: var(--panel); color: var(--queue-text); border: 1.5px dashed var(--pending-line); line-height: 19px; }
+.shelled .pins .pin.working { background: var(--panel); color: var(--work-text); box-shadow: inset 0 0 0 2px var(--work); }
+.shelled .pins .pin.taken { background: var(--panel); color: var(--dim); box-shadow: inset 0 0 0 1px var(--dim); }
+.shelled .pins .pin.replied { background: var(--new); }
+.shelled .pins .pin.on { outline: 2px solid var(--sel); outline-offset: 2px; }
+/* Under the graph: only what there is to look at. */
+.shelled .lower { flex: 0 1 auto; max-height: 56%; display: flex; flex-direction: column; gap: 12px; padding: 0 16px 16px; overflow: auto; }
+.shelled .lower .pane { flex: none; overflow: visible; padding: 14px 16px; border: 0; border-radius: var(--radius-box); background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
+.shelled .lower .pane:empty, .shelled .lower:not(:has(.pane:not(:empty))) { display: none; }
+.shelled .answer { margin-top: 0 !important; }
+.shelled .answer textarea { background: transparent; }
+.shelled .work-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; font-size: 12px; }
+.shelled .work-head .grow { flex: 1; }
+.shelled .work-head b { overflow-wrap: anywhere; }
+.shelled .preview { margin: 0; }
+.shelled .preview:empty { display: none; }
+.shelled .preview img, .shelled .preview video { max-height: 38vh; }
+.shelled .preview pre, .shelled .preview table, .shelled pre.log { max-height: 34vh; }
+/* The skill made from the pipeline: a view of its own. What it is, is in the right column; here, where it is installed, and its SKILL.md. */
+.shelled .at-skill .graph-wrap, .shelled .at-skill .left > .headline, .shelled .at-skill .left > .note, .shelled .at-skill .left > .kv { display: none; }
+.shelled .at-skill .install { margin-top: 0; }
+.shelled .at-skill .lower { flex: 1; max-height: none; padding-top: 16px; }
+.shelled .at-skill pre.skill-md { max-height: none; }
+/* The box beside the step: as low as the shell's own; a finger's size on a phone. */
+.shelled .bubble { width: min(460px, calc(100vw - 16px)); }
+.shelled .pin-form { padding: 5px 5px 5px 12px; }
+.shelled .pin-form label { font-size: 12px; }
+.shelled .pin-form textarea { box-sizing: border-box; font-size: 13px; min-width: 120px; padding: 5px 0; line-height: 19px; }
+.shelled .pin-form textarea::placeholder { white-space: nowrap; }
+.shelled .pin-form button { width: 28px; height: 28px; }
+.shelled .pin-form .keep { width: auto; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+.shelled .pin-form .keep kbd { margin-left: 4px; }
+.shelled .pin-form .up { border-radius: var(--radius-button); }
+.shelled .pin-form .up svg { width: 16px; height: 16px; }

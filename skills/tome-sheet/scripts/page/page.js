@@ -160,6 +160,17 @@ const zh = {
   "Close comment": "关闭评论",
   "Send comment": "发送评论",
   "Write something first.": "先写点内容。",
+  "Check {n}": "检查 {n}",
+  "Problems found": "检查出的问题",
+  "This file": "这个文件",
+  "Column": "列",
+  "Cells": "格子",
+  "Type": "类型",
+  "Size": "大小",
+  "Before": "原来",
+  "Look at it": "看这处",
+  "Mark all as seen": "都看过了",
+  "Ask to put the file back": "让 Agent 把文件放回原样",
 };
 const ja = {
   "Spreadsheets": "表",
@@ -313,6 +324,17 @@ const ja = {
   "Close comment": "コメントを閉じる",
   "Send comment": "コメントを送信",
   "Write something first.": "先に内容を書いてください。",
+  "Check {n}": "チェック {n}",
+  "Problems found": "見つかった問題",
+  "This file": "このファイル",
+  "Column": "列",
+  "Cells": "セル",
+  "Type": "種類",
+  "Size": "大きさ",
+  "Before": "以前",
+  "Look at it": "これを見る",
+  "Mark all as seen": "すべて確認済みにする",
+  "Ask to put the file back": "ファイルを元に戻すよう頼む",
 };
 export const tables = { zh, ja };
 // ---- embedded in an app ----
@@ -348,6 +370,9 @@ if (EMBED) {
   document.documentElement.classList.add("embed");
   applyTheme(host?.theme);
 }
+/** The app draws the bar, the comments, Check and Changes itself (docs/EMBED.md, sections 9–12): it is told them. */
+// Asked for only in a shell: a server that still runs from before this file has no such file.
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
 // Embedded: the host hears `ready` once the sheet is drawn (or after a few seconds).
 let toldReady = false;
 let readyBoards = 0;
@@ -550,7 +575,7 @@ async function showList() {
       `<div class="list"><h1>${esc(t("Spreadsheets"))}</h1>` +
       (files.length === 0 ? `<p class="dim">${esc(t("No file is open. An agent opens one with the tome-sheet skill."))}</p>` : "") +
       files
-        .map((d) => `<a class="list-row" href="/d/${esc(d.id)}"><b>${esc(d.name)}</b><span class="dim mono">${esc(d.file)}</span>` + (d.open ? `<span class="count">${esc(t("{n} open comments", { n: d.open }))}</span>` : "") + `</a>`)
+        .map((d) => `<a class="list-row" href="/d/${esc(d.id)}${shell.on ? '?shell=1" target="_top' : ""}"><b>${esc(d.name)}</b><span class="dim mono">${esc(d.file)}</span>` + (d.open ? `<span class="count">${esc(t("{n} open comments", { n: d.open }))}</span>` : "") + `</a>`)
         .join("") +
       `</div>`;
   };
@@ -572,7 +597,7 @@ async function showBook(id) {
   try {
     book = await api.book(id);
   } catch (e) {
-    root.innerHTML = `<div class="center"><div>${esc(t("The file could not be opened."))} ${esc(e.message)}</div><a href="/">${esc(t("All files"))}</a></div>`;
+    root.innerHTML = `<div class="center"><div>${esc(t("The file could not be opened."))} ${esc(e.message)}</div><a href="/" target="_top">${esc(t("All files"))}</a></div>`;
     maybeReady(true);
     return;
   }
@@ -648,6 +673,14 @@ async function showBook(id) {
     boxTexts: new Map(),
     boxEmpty: false,
   };
+  // In a shell: the changes the person said they have seen (kept in this browser; the file's own copy stays for Restore).
+  const SEEN = `tome-sheet:seen:${id}`;
+  let seenChanges = new Set();
+  try {
+    if (shell.on) seenChanges = new Set(JSON.parse(localStorage.getItem(SEEN) ?? "[]"));
+  } catch {
+    // Nothing kept, or nowhere to keep it.
+  }
   let geo = null;
 
   const sheet = () => state.book.sheets[state.si];
@@ -755,7 +788,8 @@ async function showBook(id) {
     if (state.mode === "check") {
       for (const x of state.issues) if (x.sheet === s.name) for (const g of ranges(x.cells.join(","))) add(marks, g.r0, g.c0, g.r1, g.c1, x.level === "error" ? "bad" : "warn");
     }
-    for (const x of state.diff?.sheets ?? []) if (x.name === s.name) for (const ch of x.cells) changed.set(ch.r * 16384 + ch.c, ch);
+    const news = seenChanges.size ? new Set(changeList().filter((x) => x.sheet === s.name).map((x) => x.range)) : null;
+    for (const x of state.diff?.sheets ?? []) if (x.name === s.name) for (const ch of x.cells) if (!news || news.has(ch.at)) changed.set(ch.r * 16384 + ch.c, ch);
   }
 
   /** The ranges drawn as outlines: the selection, the comment or problem or change in hand. */
@@ -869,7 +903,7 @@ async function showBook(id) {
         const r = g.r0;
         const c = g.c1 === Infinity ? g.c0 : g.c1;
         if (r < r0 || r > r1 || c < c0 || c > c1) continue;
-        const look = { pending: " pending", answered: " replied" }[stateOf(x)] ?? "";
+        const look = (shell.on ? { pending: " pending", working: " working", taken: " taken", answered: " replied" }[shellState(x)] : { pending: " pending", answered: " replied" }[stateOf(x)]) ?? "";
         h += `<button class="pin${look}${x.id === state.active ? " on" : ""}" data-thread="${esc(x.id)}" style="left:${xIn(c + 1, fCol) - 12}px;top:${Math.max(1, yIn(r, fRow) - 9)}px">${x.n}</button>`;
       }
       if (rowsKey === "body" && colsKey === "body") h += pictures();
@@ -927,6 +961,7 @@ async function showBook(id) {
       (fc ? `<div class="freeze-v" style="left:${RH + FW - 1}px"></div>` : "") +
       headers();
     if (EMBED) placeBox();
+    tellShell();
   }
 
   /** The pictures and charts of the sheet, where their anchors put them. */
@@ -1017,6 +1052,17 @@ async function showBook(id) {
     if (ch) was.textContent = t("was {range}", { range: showCell(ch.before) });
   }
 
+  /** What the file has that the page does not show, in a sentence ("": nothing). */
+  function notShown() {
+    const { has } = state.book;
+    const not = [];
+    if (has.charts) not.push(t("{n} charts", { n: has.charts }));
+    if (has.pivots) not.push(t("{n} pivot tables", { n: has.pivots }));
+    if (has.macros) not.push(t("macros"));
+    if (has.inCellImages) not.push(t("pictures placed in cells"));
+    return not.length ? t("Not shown here: {what}.", { what: not.join(", ") }) : "";
+  }
+
   function showTabs() {
     const b = state.book;
     const s = sheet();
@@ -1026,16 +1072,12 @@ async function showBook(id) {
       if (state.diff?.sheets.some((x) => x.name === name)) h += `<i class="dot new"></i>`;
       return h;
     };
-    const not = [];
-    if (b.has.charts) not.push(t("{n} charts", { n: b.has.charts }));
-    if (b.has.pivots) not.push(t("{n} pivot tables", { n: b.has.pivots }));
-    if (b.has.macros) not.push(t("macros"));
-    if (b.has.inCellImages) not.push(t("pictures placed in cells"));
+    const not = notShown();
     const meta = [t("{rows} rows × {cols} columns", { rows: s.rows, cols: s.allCols }), b.sheets.length > 1 ? t("{n} sheets", { n: b.sheets.length }) : "", b.encoding ? `${b.encoding.toUpperCase()} · ${{ ",": "comma", "\t": "tab", ";": "semicolon", "|": "pipe" }[b.delimiter] ?? b.delimiter}` : ""].filter(Boolean).join(" · ");
     $(".tabs").innerHTML =
       b.sheets.map((x, i) => `<button class="tab${i === state.si ? " on" : ""}${x.hidden ? " hidden" : ""}" data-i="${i}">${esc(x.name)}${x.hidden ? ` <small>${esc(t("hidden"))}</small>` : ""}${dots(x.name)}</button>`).join("") +
       `<span class="meta">${esc(meta)}</span>` +
-      (not.length ? `<span class="not" title="${esc(t("Not shown here: {what}.", { what: not.join(", ") }))}">${esc(t("Not shown here: {what}.", { what: not.join(", ") }))}</span>` : "");
+      (not ? `<span class="not" title="${esc(not)}">${esc(not)}</span>` : "");
   }
 
   let toldCounts = "";
@@ -1060,6 +1102,7 @@ async function showBook(id) {
         tell("counts", { pending, open: openThreads().length });
       }
     }
+    tellShell();
     sendAllButton.disabled = pending === 0;
     sendAllButton.hidden = pending === 0;
     sendAllButton.innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span><kbd>${esc(KEY.all)}</kbd>`;
@@ -1193,8 +1236,10 @@ async function showBook(id) {
     }
     for (const n of d.sheetsAdded) out.push({ sheet: n, range: null, label: t("Sheet added"), after: n, ins: true });
     for (const n of d.sheetsRemoved) out.push({ sheet: n, range: null, label: t("Sheet removed"), before: n, del: true });
-    return out;
+    return seenChanges.size ? out.filter((x) => !seenChanges.has(changeKey(x))) : out;
   }
+  /** One change, told from any other (the same cell changed again is another). */
+  const changeKey = (x) => JSON.stringify([x.sheet, x.where ?? x.range, x.label, x.before, x.after]);
   /** Rows removed, by where they were: the row of the sheet shown they were just above. */
   let removedAt = new Map();
 
@@ -1278,6 +1323,8 @@ async function showBook(id) {
   }
 
   async function sendAll() {
+    // In a shell the words still in the box go too.
+    if (shell.on && state.box) await keepWords(state.box);
     const pending = inState("pending");
     const ids = pending.map((x) => x.id);
     if (!ids.length) return;
@@ -1309,10 +1356,8 @@ async function showBook(id) {
 
   /** Shows a thread, and goes to what it is about. */
   function showThread(threadId) {
-    if (EMBED) {
-      closeBox();
-      setPanel(true);
-    }
+    if (EMBED) closeBox();
+    if (EMBED && !shell.on) setPanel(true);
     state.active = threadId;
     setMode("comments", false);
     const x = state.threads.find((y) => y.id === threadId);
@@ -1379,24 +1424,52 @@ async function showBook(id) {
   function openBox() {
     const a = anchorOfSel(state.sel);
     if (!ask || !a || (a.kind !== "image" && state.sel.r1 === Infinity && state.sel.c1 === Infinity)) return closeBox();
+    // In a shell, what was written for the place before is kept, not dropped; a problem in hand gives way.
+    if (state.box && state.box.key !== placeKey(a)) keepWords(state.box);
     state.box = { key: placeKey(a), anchor: a };
     state.boxEmpty = false;
     renderBox();
+    if (shell.on) {
+      state.active = null;
+      state.issueAt = -1;
+      setMode("comments");
+      // On a phone there is one box, the shell's.
+      if (ask.hidden) tell("compose");
+    }
     ask.querySelector("textarea")?.focus({ preventScroll: true });
   }
 
-  /** Closes the box; what was typed stays with its place. */
+  /** In a shell: the words left in a place's box become a pending comment. */
+  async function keepWords(b) {
+    const text = (state.boxTexts.get(b.key) ?? "").trim();
+    if (!shell.on || !text) return;
+    state.boxTexts.delete(b.key);
+    if (state.box === b) closeBox();
+    try {
+      await act({ op: "new", anchor: b.anchor, text, send: false });
+    } catch (e) {
+      // Not saved: they stay with the place.
+      state.boxTexts.set(b.key, text);
+      console.error(e);
+    }
+  }
+
+  /** Closes the box; what was typed stays with its place (in a shell: as a pending comment). */
   function closeBox() {
     if (!state.box) return;
+    const was = state.box;
     state.box = null;
+    keepWords(was);
     renderBox();
     grid.focus({ preventScroll: true });
   }
 
+  const NARROW = () => matchMedia("(max-width: 699px)").matches;
   let boxTold = false;
   function renderBox() {
     if (!ask) return;
-    const b = state.box;
+    tellShell();
+    const b = shell.on && NARROW() ? null : state.box;
     if (Boolean(b) !== boxTold) {
       boxTold = Boolean(b);
       tell("bubble", { open: boxTold });
@@ -1414,6 +1487,7 @@ async function showBook(id) {
         `<form class="ask-form" data-key="${esc(b.key)}"><label title="${esc(b.anchor.sheet)}">${esc(name)}</label>` +
         `<textarea rows="1" placeholder="${esc(t("Ask, or say what to change…"))}" aria-label="${esc(name)}">${esc(state.boxTexts.get(b.key) ?? "")}</textarea>` +
         `<button type="button" class="x" title="${esc(t("Close comment"))} (esc)" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+        (shell.on ? `<button type="button" class="keep">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>` : "") +
         `<button type="button" class="up" title="${esc(t("Send comment"))} (↵)" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>` +
         `<div class="need" role="alert" hidden>${esc(t("Write something first."))}</div>`;
       grow(ask.querySelector("textarea"));
@@ -1424,7 +1498,7 @@ async function showBook(id) {
 
   /** Puts the box beside the selection (right, else left, else below or above it), inside the cells; out of sight: hidden. */
   function placeBox() {
-    if (!ask || !state.box) return;
+    if (!ask || !state.box || (shell.on && NARROW())) return;
     if (drag) return void (ask.hidden = true);
     const g = grid.getBoundingClientRect();
     const area = { left: g.left + geo.RH, top: g.top + geo.top, right: g.right, bottom: g.bottom };
@@ -1519,6 +1593,7 @@ async function showBook(id) {
     ask.addEventListener("click", (e) => {
       if (e.target.closest(".x")) return void closeBox();
       if (e.target.closest(".up")) return void sendBox();
+      if (e.target.closest(".keep")) return void sendBox(true);
     });
   }
 
@@ -1541,7 +1616,7 @@ async function showBook(id) {
     if (!x) return;
     const text = t("Fix this: {title}. {detail}", { title: issueTitle(x), detail: issueDetail(x) });
     try {
-      const anchor = { sheet: x.sheet, range: x.cells.slice(0, 200).join(","), kind: "cells", check: x.kind };
+      const anchor = issueAnchor(x);
       await act({ op: "new", anchor, text, send });
       if (EMBED && send) tell("commentsSent", { items: [sentItem(anchor, text)] });
     } catch (e) {
@@ -1685,6 +1760,7 @@ async function showBook(id) {
   const endDrag = () => {
     const was = drag;
     drag = null;
+    tellShell();
     return was;
   };
   grid.addEventListener("pointerup", () => {
@@ -1701,6 +1777,7 @@ async function showBook(id) {
   addEventListener("resize", () => {
     resize();
     draw();
+    if (shell.on) renderBox();
   });
 
   function switchSheet(i) {
@@ -1845,6 +1922,7 @@ async function showBook(id) {
       if (e.key === "Escape") {
         e.preventDefault();
         if (state.box) closeBox();
+        else if (shell.on && (state.active || state.mode !== "comments")) shellAsks.unpoint();
         else tell("escapeUnhandled");
         return;
       }
@@ -1904,6 +1982,199 @@ async function showBook(id) {
     navigator.clipboard?.writeText(lines.join("\n")).catch(() => {});
   }
 
+  // -- in a shell: what it is told, and what it asks for (docs/EMBED.md, sections 10 and 11) --
+
+  /** One of the shell's six states. */
+  const shellState = (x) => shell.threads([x], { nameOf: () => ({}) }).items[0]?.state;
+  /** The problem of Check in hand (null: none). */
+  const issueNow = () => (state.mode === "check" ? (state.issues[state.issueAt] ?? null) : null);
+  const issueAnchor = (x) => ({ sheet: x.sheet, range: x.cells.slice(0, 200).join(","), kind: "cells", check: x.kind });
+  /** What is pointed at: the box's place, or the cells of the problem in hand. */
+  const pointed = () => state.box?.anchor ?? (issueNow() ? issueAnchor(issueNow()) : null);
+  /** A place in words; the cells of a problem: the first of them. */
+  function namePlace(a) {
+    const g = a.kind === "image" ? [] : ranges(a.range);
+    if (g.length < 2) return cut(placeName(a), 60);
+    return g.slice(0, 3).map((x) => placeName({ ...a, range: rangeText(x) })).join(", ") + (g.length > 3 ? " " + t("and {n} more", { n: g.length - 3 }) : "");
+  }
+  /** Where a comment is now, in words (its cells may have moved since). */
+  function nameOf(a) {
+    if (!a) return { board: "", where: "" };
+    const p = a.place;
+    const name = namePlace(p?.range ? { ...a, range: p.range } : a);
+    const note = p?.status === "lost" ? t("Moved") : p?.status === "moved" && a.range ? t("was {range}", { range: a.range }) : "";
+    return { board: p?.sheet ?? a.sheet ?? "", where: [name, note].filter(Boolean).join(" · ") };
+  }
+
+  /** What `selected` says: the place in hand, the problems Check found, and the file. */
+  function shellSelected() {
+    const s = sheet();
+    const field = (label, value, mono = false) => ({ type: "field", label, value: cut(value, 900), mono });
+    const button = (bid, label, main = false) => ({ type: "button", id: bid, label, main });
+    const sections = [];
+    const a = state.box?.anchor ?? null;
+    const issue = issueNow();
+    if (a) {
+      const items = [];
+      const sel = a.kind === "image" ? null : ranges(a.range)[0];
+      if (a.kind === "image") {
+        const img = s.images[a.image];
+        if (img?.descr) items.push({ type: "text", text: img.descr });
+        if (img) items.push(field(t("Type"), (img.format || "?").toUpperCase()));
+      } else if (sel) {
+        if (kindOf(sel) === "cell") {
+          const v = cellOf(sel.r0, sel.c0);
+          items.push(field(t("Value"), v?.w || t("empty")));
+          if (v?.f !== undefined) items.push(field(t("Formula"), "=" + v.f, true));
+          else if (v?.x !== undefined && v.x !== v.w) items.push(field(t("Formula"), v.x, true));
+          if (v?.t === "s" && /^\s/.test(v.w)) items.push({ type: "text", tone: "wait", text: t("text, leading space") });
+          else if (v?.t === "s" && /\s$/.test(v.w)) items.push({ type: "text", tone: "wait", text: t("text, trailing space") });
+          else if (v?.n) items.push({ type: "text", tone: "wait", text: t("no result here: Excel works it out when it opens the file") });
+          const ch = changed.get(sel.r0 * 16384 + sel.c0);
+          if (ch) items.push(field(t("Before"), showCell(ch.before), true));
+        } else if (sel.r1 !== Infinity && sel.c1 !== Infinity) items.push(field(t("Size"), t("{rows} rows × {cols} columns", { rows: sel.r1 - sel.r0 + 1, cols: sel.c1 - sel.c0 + 1 })));
+        // The column it is in: what it is called, what it holds.
+        const p = sel.c0 === sel.c1 ? s.profile[sel.c0] : null;
+        if (p?.filled > 0) {
+          const d = describeColumn(p);
+          if (p.name) items.push(field(t("Column"), p.name));
+          items.push(field(t("Type"), [d.type, d.detail].filter(Boolean).join(" · ")));
+        }
+      }
+      sections.push({ title: `${a.sheet} › ${placeName(a)}`, items });
+    }
+    if (state.issues.length) {
+      const multi = state.book.sheets.length > 1;
+      const items = [{ type: "list", id: "issue", items: state.issues.slice(0, 199).map((x, i) => ({ id: String(i), label: issueTitle(x), note: cut((multi ? x.sheet + "!" : "") + x.cells[0], 24), mark: x.level === "error" ? "bad" : "wait", now: x === issue })) }];
+      if (state.issues.length > 199) items.push({ type: "text", tone: "dim", text: t("and {n} more", { n: state.issues.length - 199 }) });
+      const found = { title: t("Problems found"), note: String(state.issues.length), items };
+      if (issue) sections.push({ title: issueTitle(issue), note: issue.cells.length > 4 || issue.more ? t("and {n} more", { n: Math.max(0, issue.cells.length - 1) + (issue.more ?? 0) }) : "", items: [field(t("Cells"), issue.cells.slice(0, 4).join(", "), true), { type: "text", text: issueDetail(issue) }, button("fix", t("Ask agent to fix"), true), button("fix-pend", t("Add to pending"))] });
+      sections.push(found);
+    }
+    // How big it is and what is not shown stay under the sheet.
+    if (state.diff?.count) {
+      const title = t("The copy from {time} is kept. Restore puts the file back as it was: the agent does it.", { time: clock(state.diff.since) });
+      sections.push({ title: t("This file"), items: [{ ...button("restore", t("Ask to put the file back")), title }] });
+    }
+    const at = pointed();
+    return { name: at ? namePlace(at) : "", board: at?.sheet ?? "", sections };
+  }
+
+  const sheetName = (x) => (x.hidden ? `${x.name} (${t("hidden")})` : x.name);
+  let shellDue = 0;
+  function tellShell() {
+    if (!shell.on || shellDue) return;
+    shellDue = setTimeout(() => {
+      shellDue = 0;
+      // Not while a selection is being dragged: once, where it ends.
+      if (drag) return;
+      const b = state.book;
+      const options = b.sheets.map((x, i) => ({ id: String(i), label: sheetName(x) }));
+      const now = String(state.si);
+      // More sheets than a row of views holds: a menu.
+      const few = options.length <= 6;
+      shell.tell("work", { kind: "sheet", title: b.name, path: b.file });
+      shell.tell("views", few ? { items: options, now } : { items: [], now: "" });
+      shell.tell("tools", {
+        items: [
+          ...(few ? [] : [{ type: "choice", id: "sheet", options, now }]),
+          ...(state.issues.length ? [{ type: "button", id: "check", label: t("Check {n}", { n: state.issues.length }), title: t("Next problem") }] : []),
+        ],
+      });
+      shell.tell("selected", shellSelected());
+      shell.tell("threads", shell.threads(state.threads.map((x) => (x.anchor ? { ...x, anchor: { ...x.anchor, place: x.place } } : x)), { active: state.active, listening: state.listening, nameOf }));
+      const multi = b.sheets.length > 1;
+      shell.tell("changes", {
+        items: changeList().map((x, i) => ({
+          id: changeKey(x),
+          title: x.label,
+          where: [multi ? x.sheet : "", x.where ?? x.range ?? ""].filter(Boolean).join(" › "),
+          ...(x.del && x.before !== undefined ? { before: String(x.before) } : {}),
+          ...(x.ins && x.after !== undefined ? { after: String(x.after) } : {}),
+          actions: x.range || x.row !== undefined ? [{ type: "button", id: `change:${i}`, label: t("Look at it"), look: true }] : [],
+        })),
+        clear: { type: "button", id: "seen", label: t("Mark all as seen") },
+      });
+    }, 30);
+  }
+
+  const shellAsks = {
+    setView: (view) => {
+      const i = Number(view);
+      if (!state.book.sheets[i] || i === state.si) return;
+      shellAsks.unpoint();
+      switchSheet(i);
+      renderAll();
+    },
+    act: (name, value) => {
+      const key = String(name);
+      const look = (mode, go) => {
+        closeBox();
+        state.active = null;
+        setMode(mode, false);
+        go();
+      };
+      if (key === "sheet") shellAsks.setView(value);
+      else if (key === "check") look("check", () => goIssue(state.issueAt + 1));
+      else if (key === "issue") look("check", () => goIssue(Number(value)));
+      else if (key === "fix") askFix(true);
+      else if (key === "fix-pend") askFix(false);
+      else if (key.startsWith("change:")) look("changes", () => goChange(Number(key.slice("change:".length))));
+      else if (key === "seen") {
+        const known = JSON.stringify([...seenChanges, ...changeList().map(changeKey)].slice(-5000));
+        seenChanges = new Set(JSON.parse(known));
+        state.changeAt = -1;
+        try {
+          localStorage.setItem(SEEN, known);
+        } catch {
+          // Nowhere to keep it: seen for as long as the page is open.
+        }
+        renderAll();
+      } else if (key === "restore") {
+        // The page never writes the file: a comment on the whole file asks for it, kept for the person to send.
+        act({ op: "new", anchor: null, text: t("Put the file back as it was when I opened it ({time}).", { time: state.diff?.since ? clock(state.diff.since) : "" }), send: false }).catch((e) => console.error(e));
+      }
+    },
+    say: async (text, { send = true } = {}) => {
+      const b = state.box;
+      const anchor = pointed();
+      try {
+        await act({ op: "new", anchor, text, send });
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+      if (send) tell("commentsSent", { items: [sentItem(anchor, text)] });
+      // The place is done with, unless words of its own are still in its box.
+      if (b && state.box === b && !(state.boxTexts.get(b.key) ?? "").trim()) closeBox();
+      if (!b && anchor) shellAsks.unpoint();
+      return true;
+    },
+    thread: async (threadId, op, text) => {
+      if (op === "show") return void showThread(threadId);
+      const x = state.threads.find((y) => y.id === threadId);
+      if (!x || !["reply", "edit", "resolve", "send", "unsend", "drop"].includes(op)) return false;
+      try {
+        if (op === "send") await sendOne(threadId);
+        else if (op === "reply") {
+          await act({ op: "say", id: threadId, text, send: true });
+          tell("commentsSent", { items: [sentItem(x.anchor, text)] });
+        } else await act(op === "edit" ? { op, id: threadId, text } : { op, id: threadId });
+        return true;
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+    },
+    unpoint: () => {
+      closeBox();
+      state.active = null;
+      state.issueAt = -1;
+      state.changeAt = -1;
+      setMode("comments");
+    },
+  };
+
   // -- keeping up --
 
   async function loadComments() {
@@ -1961,10 +2232,11 @@ async function showBook(id) {
         if (i !== state.si) switchSheet(i);
         renderAll();
       },
+      ...(shell.on ? shellAsks : {}),
     };
     if (drawn()) maybeReady();
   }
-  setInterval(() => document.visibilityState === "visible" && loadComments(), 1500);
+  setInterval(() => document.visibilityState === "visible" && loadComments().then(tellShell), 1500);
 
   // Embedded and out of sight (the host shows something else): no request stays open.
   let waiting = null;
@@ -1991,7 +2263,7 @@ async function showBook(id) {
       waiting = EMBED ? new AbortController() : null;
       const r = await api.wait(id, state.book.rev, waiting?.signal);
       if (r.rev === null) {
-        root.innerHTML = `<div class="center"><div>${esc(t("This file was removed."))}</div><a href="/">${esc(t("All files"))}</a></div>`;
+        root.innerHTML = `<div class="center"><div>${esc(t("This file was removed."))}</div><a href="/" target="_top">${esc(t("All files"))}</a></div>`;
         return;
       }
       if (r.rev === state.book.rev) continue;

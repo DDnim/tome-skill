@@ -213,6 +213,9 @@ test("stills: the command's boxes and texts; old after the code or a move change
   assert.deepEqual(Object.keys(v.stills), ["30", "100"]);
   const s = v.stills["30"];
   assert.deepEqual([s.file, s.error, s.old], ["f30.png", null, false]);
+  // The picture itself, and the moves it was drawn with: a shell is told which pictures are others.
+  assert.match(s.sum, /^[0-9a-f]{16}$/);
+  assert.deepEqual(s.drawn, { title: {}, logo: {} });
   assert.deepEqual(s.boxes, [{ id: "title", x: 10, y: 21, w: 100, h: 50, k: 1 }, { id: "logo", x: 0, y: 0, w: 5, h: 5, k: 2 }]);
   assert.deepEqual(s.texts.map((t) => [t.text, t.line]), [["Big Title", undefined], ["hello", true]]);
   assert.equal(read(p.root, "out/tome-video/f30.png"), "png 30");
@@ -353,6 +356,24 @@ test("the page's embed mode: told through the host, driven by it, no request ope
   const rules = css.slice(css.indexOf("html.embed {"));
   assert.ok(rules.length > 0);
   for (const sel of rules.replace(/\/\*[\s\S]*?\*\//g, "").match(/^[^@{}\s][^{}]*\{/gm)) assert.match(sel, /^(html)?\.embed\b/, sel);
+});
+
+test("in an app's shell: the page tells it what it drew itself, a comment can be on a segment or on the whole video", async () => {
+  assert.equal(shell.contract, 1, "/__tome/use says it follows the shell");
+  const src = fs.readFileSync(path.join(path.dirname(script), "page/page.js"), "utf8");
+  // Asked for only in a shell: a server from before the file has none.
+  assert.match(src, /host\?\.shell \? \(await import\("\/__tome\/embed\.js"\)\)\.shellOf\(host, tell\)/);
+  for (const type of ["work", "views", "tools", "selected", "threads", "changes"]) assert.match(src, new RegExp(`shell\\.tell\\("${type}"`), type);
+  const asks = src.slice(src.indexOf("const shellAsks = {"), src.indexOf("// ---- keys ----"));
+  for (const name of ["setView", "act", "say", "thread", "unpoint"]) assert.match(asks, new RegExp(`\\b${name}: `), name);
+  // Said with a segment chosen: that one, no place. Said with nothing chosen: no anchor.
+  const { ctx, id } = await opened();
+  const post = (body) => handle(ctx, req("POST", `/api/comments?id=${id}`, body));
+  assert.equal((await post({ op: "new", anchor: { segment: "S01", frame: 30, kind: "segment", version: null }, text: "too slow", send: true })).status, 200);
+  assert.equal((await post({ op: "new", anchor: null, text: "ten seconds shorter", send: false })).status, 200);
+  const [one, all] = JSON.parse((await handle(ctx, req("GET", `/api/comments?id=${id}`))).body).threads;
+  assert.deepEqual([one.anchor.segment, one.anchor.kind, one.anchor.rect ?? null, threadState(one)], ["S01", "segment", null, "queued"]);
+  assert.deepEqual([all.anchor, threadState(all)], [null, "pending"]);
 });
 
 test("only its own page may ask", async () => {

@@ -16,7 +16,7 @@ process.env.TOME_FEED_HOME = temp("tome-feed-home-");
 process.env.TOME_FEED_ALLOW_LOCAL = "1";
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-feed/scripts");
 const at = (f) => import(path.join(scripts, f));
-const { groupOf, handle, judgeItems, newItems } = await at("feed.mjs");
+const { groupOf, handle, judgeItems, newItems, shell } = await at("feed.mjs");
 const { Comments, threadState } = await at("comments.mjs");
 const { get, isPrivate } = await at("net.mjs");
 const { knownFeed, parseFeed, parseOpml, parsePage, plain, videoId } = await at("parse.mjs");
@@ -295,6 +295,23 @@ test("comments: pending, together, taken in order, answered", async () => {
   assert.equal(threadState(again), "queued");
   assert.equal((await handle(ctx, req("POST", `/api/comments?id=${feed.id}`, { op: "new", anchor: { item: 99 }, text: "x" }))).status, 404);
   assert.equal((await handle(ctx, req("POST", `/api/comments?id=${feed.id}`, { op: "new", anchor: { view: "no" }, text: "x" }))).status, 400);
+});
+
+test("in an app: the page says it can be embedded and follows the shell; a comment on the whole feed", async () => {
+  assert.equal(shell.embed, true);
+  assert.equal(shell.contract, 1);
+  const css = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8");
+  const page = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  // Without an app nothing of it applies: every rule after the mark is under .embed.
+  const rules = css.slice(css.indexOf("/* -- embedded in an app")).replace(/\/\*[\s\S]*?\*\//g, "").match(/^\s*[^\s{}@][^{}]*(?=\{)/gm);
+  assert.ok(rules.length > 40);
+  for (const r of rules) for (const one of r.replace(/\([^)]*\)/g, "").split(",")) assert.match(one.trim(), /^(html)?\.embed\b/);
+  for (const type of ["ready", "commentsSent", "escapeUnhandled", "bubble", "counts", "serverLost", "serverBack", "compose"]) assert.ok(page.includes(`tell("${type}"`), type);
+  for (const type of ["work", "views", "tools", "selected", "threads", "changes"]) assert.ok(page.includes(`shell.tell("${type}"`), type);
+  const feed = await made();
+  const { thread } = json(await handle({}, req("POST", `/api/comments?id=${feed.id}`, { op: "new", anchor: null, text: "all of it", send: true })));
+  assert.equal(thread.anchor, null);
+  assert.equal(json(await handle({}, req("POST", `/api/comments/take?id=${feed.id}&ms=0`))).thread.about, "the whole feed");
 });
 
 // ---- the command line, the words ----

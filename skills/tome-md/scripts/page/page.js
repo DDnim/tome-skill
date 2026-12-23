@@ -4,7 +4,7 @@
 // on the whole file. An agent that waits for them answers in the thread.
 // A part can be rewritten here too (its Markdown): that is a draft laid
 // over the file, saved by handing it to the agent, which writes the file.
-import { changedBlocks, locate, placeEdit, split } from "/doc.js";
+import { changedBlocks, changesOf, locate, placeEdit, split } from "/doc.js";
 
 // ---- words ----
 
@@ -76,6 +76,14 @@ const zh = {
   "Select text to comment on it, or double-click a part to rewrite it.": "选中文字就能评论，双击一段可以直接改。",
   "Close": "关闭",
   "Ask, or say what to change…": "提问，或者说要怎么改…",
+  "Outline": "目录",
+  "Section": "小节",
+  "Lines": "行",
+  "Text": "文字",
+  "Beginning": "开头",
+  "Rewritten": "改写",
+  "Look at it": "看这处",
+  "Mark all as seen": "都看过了",
 };
 const ja = {
   "Markdown files": "Markdown ファイル",
@@ -145,6 +153,14 @@ const ja = {
   "Select text to comment on it, or double-click a part to rewrite it.": "文章を選択するとコメント、ダブルクリックでその部分を書き換えられます。",
   "Close": "閉じる",
   "Ask, or say what to change…": "質問か、どう変えるかを書く…",
+  "Outline": "目次",
+  "Section": "節",
+  "Lines": "行",
+  "Text": "文",
+  "Beginning": "冒頭",
+  "Rewritten": "書き換え",
+  "Look at it": "これを見る",
+  "Mark all as seen": "すべて確認済みにする",
 };
 export const tables = { zh, ja };
 // ---- embedded in an app ----
@@ -176,6 +192,9 @@ if (EMBED) {
   document.documentElement.classList.add("embed");
   applyTheme(host?.theme);
 }
+/** The app draws the bar, the comments and the outline itself (docs/EMBED.md, sections 9–12): it is told them. */
+// Asked for only in a shell: a server that still runs from before this file has no such file.
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
 const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
@@ -304,7 +323,7 @@ async function showList() {
       docs
         .map(
           (d) =>
-            `<a class="list-row" href="/d/${esc(d.id)}"><b>${esc(d.name)}</b><span class="dim mono">${esc(d.file)}</span>` +
+            `<a class="list-row" href="/d/${esc(d.id)}${shell.on ? '?shell=1" target="_top' : ""}"><b>${esc(d.name)}</b><span class="dim mono">${esc(d.file)}</span>` +
             (d.open ? `<span class="count">${esc(t("{n} open comments", { n: d.open }))}</span>` : "") +
             `</a>`,
         )
@@ -327,7 +346,7 @@ async function showDoc(id) {
   try {
     file = await api.doc(id);
   } catch (e) {
-    root.innerHTML = `<div class="center"><div>${esc(t("The file could not be opened."))} ${esc(e.message)}</div><a href="/">${esc(t("All files"))}</a></div>`;
+    root.innerHTML = `<div class="center"><div>${esc(t("The file could not be opened."))} ${esc(e.message)}</div><a href="/" target="_top">${esc(t("All files"))}</a></div>`;
     sayReady();
     return;
   }
@@ -365,6 +384,8 @@ async function showDoc(id) {
   // `editor`: the part being rewritten, {before, lines, heading, quote, thread (its pending edit; null: none yet), value};
   // `over`: block index → the open edit laid over it; `saving`: the list of what Save hands over is open; `skip`: the edits left out of it.
   const state = { text: file.text, rev: file.rev, blocks: [], changed: [], threads: [], listening: false, active: null, draft: null, editing: null, texts: {}, seen: "", editor: null, over: new Map(), written: new Set(), saving: false, skip: new Set(), edits: "" };
+  // In a shell: the blocks as the person last saw them, what is different since ({at, before, after}), and when each came.
+  const news = { base: [], items: [], at: new Map(), next: 0 };
 
   // -- embedded: what the host hears of a comment sent --
 
@@ -462,6 +483,7 @@ async function showDoc(id) {
     if (!b || (x && !isDraft(x))) return;
     const before = b.raw.replace(/\n+$/, "");
     state.editor = { before, lines: [b.line, b.end], heading: b.heading, quote: (blockText(i).trim() || before).slice(0, 4000), thread: x?.id ?? null, value: x ? x.edit.after : before };
+    if (shell.on) closeBubble();
     state.draft = null;
     renderDoc();
     const box = article.querySelector(".editor textarea");
@@ -493,7 +515,9 @@ async function showDoc(id) {
     if (state.editor) await closeEditor(true);
     const edits = pendingEdits();
     if (edits.length === 0) return void (state.saving = false);
-    if (!state.saving) {
+    // In a shell every draft is in its list, to send alone or drop: Save hands over all there are.
+    if (shell.on) state.skip = new Set();
+    else if (!state.saving) {
       state.saving = true;
       state.skip = new Set();
       page.classList.add("panel-open");
@@ -539,7 +563,7 @@ async function showDoc(id) {
       if (!s) continue;
       let pins = s.querySelector(".pins");
       if (!pins) s.prepend((pins = el(`<span class="pins"></span>`)));
-      const look = { pending: " pending", answered: " replied" }[stateOf(x)] ?? "";
+      const look = (shell.on ? { pending: " pending", working: " working", taken: " taken", answered: " replied" }[shellState(x)] : { pending: " pending", answered: " replied" }[stateOf(x)]) ?? "";
       pins.append(el(`<button class="pin${look}${x.id === state.active ? " on" : ""}" data-thread="${esc(x.id)}">${x.n}</button>`));
       if (x.id === state.active) s.classList.add("active");
     }
@@ -565,6 +589,8 @@ async function showDoc(id) {
       counted = `${pending}/${n}`;
       tell("counts", { pending, open: n });
     }
+    markPlace();
+    tellShell();
   }
 
   // -- the panel --
@@ -707,7 +733,9 @@ async function showDoc(id) {
   /** The pending comments; the parts rewritten and not saved are not among them (Save sends those). */
   const pendingComments = () => inState("pending").filter((x) => !isDraft(x));
   async function sendAll() {
-    const pending = pendingComments();
+    // In a shell the parts rewritten are among them, and the words still in the box on the file.
+    if (shell.on) await keepWords(state.bubble);
+    const pending = shell.on ? inState("pending") : pendingComments();
     if (!pending.length) return;
     const items = EMBED ? pending.map((x) => itemOf(x)) : [];
     await act({ op: "send-all", ids: pending.map((x) => x.id) });
@@ -736,8 +764,9 @@ async function showDoc(id) {
 
   /** Shows a thread, and brings what it is about into view. */
   function show(threadId) {
+    if (shell.on) closeBubble();
     state.active = threadId;
-    page.classList.add("panel-open");
+    if (!shell.on) page.classList.add("panel-open");
     mark();
     renderPanel();
     article.querySelector(".blk.active")?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -873,8 +902,11 @@ async function showDoc(id) {
     if (e.target.closest(".editor .done")) return void closeEditor(true);
     if (e.target.closest(".editor .discard")) return void closeEditor(false);
     const edited = e.target.closest(".blk.edited");
-    if (edited && getSelection()?.isCollapsed !== false) show(edited.dataset.edit);
+    if (edited && getSelection()?.isCollapsed !== false) return void show(edited.dataset.edit);
+    if (shell.on) pointAt(e);
   });
+  // In a shell a click beside the text lets go of the place.
+  if (shell.on) page.querySelector("main").addEventListener("click", (e) => !e.target.closest(".blk, .front") && closeBubble());
   changedButton.addEventListener("click", () => {
     state.changed = [];
     mark();
@@ -933,8 +965,10 @@ async function showDoc(id) {
     selecting = true;
     float.hidden = true;
   });
-  const settled = () => {
+  const settled = (e) => {
     selecting = false;
+    // In a shell the box is there at once. By touch the selection still changes by its handles: the button, then.
+    if (shell.on && e.type === "pointerup" && e.pointerType === "mouse") return void setTimeout(() => selectionAnchor() && pointAtSelection(), 0);
     // After the browser has settled the selection (a click clears it a moment later).
     setTimeout(placeFloat, 0);
   };
@@ -946,14 +980,7 @@ async function showDoc(id) {
   float.addEventListener("click", () => {
     const anchor = selectionAnchor();
     if (!anchor) return;
-    if (EMBED) {
-      // Embedded: a small box under the selection, not the list.
-      const rects = getSelection().getRangeAt(0).getClientRects();
-      const r = rects[rects.length - 1];
-      getSelection().removeAllRanges();
-      float.hidden = true;
-      return void openBubble(anchor, { left: (r?.left ?? 0) + scrollX, top: (r?.bottom ?? 0) + scrollY + 8 });
-    }
+    if (EMBED) return void pointAtSelection();
     state.draft = anchor;
     state.active = null;
     getSelection().removeAllRanges();
@@ -965,6 +992,42 @@ async function showDoc(id) {
 
   // -- embedded: a small box to comment on the selected text --
 
+  /** Embedded: a small box under the selection, not the list. */
+  function pointAtSelection() {
+    const anchor = selectionAnchor();
+    if (!anchor) return;
+    const range = getSelection().getRangeAt(0).cloneRange();
+    const rects = range.getClientRects();
+    const r = rects[rects.length - 1];
+    getSelection().removeAllRanges();
+    float.hidden = true;
+    openBubble(anchor, { left: (r?.left ?? 0) + scrollX, top: (r?.bottom ?? 0) + scrollY + 8 }, range);
+  }
+  /** In a shell a click points: at the item of a list, the row of a table, else the whole block. */
+  function pointAt(e) {
+    const s = e.target.closest(".blk");
+    if (!s || e.target.closest("a, .editor") || getSelection()?.isCollapsed === false) return;
+    const b = state.blocks[Number(s.dataset.i)];
+    const one = e.target.closest("li, tr");
+    const range = document.createRange();
+    if (one) range.selectNodeContents(one);
+    else {
+      range.setStart(s, s.querySelector(":scope > .pins") ? 1 : 0);
+      range.setEndBefore(s.querySelector(":scope > .pencil") ?? s.lastChild);
+    }
+    const quote = (range.toString().trim() || b.raw.trim()).slice(0, 4000);
+    const r = (one ?? s).getBoundingClientRect();
+    // Under it; under the pointer when its end is out of sight.
+    openBubble({ quote, lines: [b.line, b.end], heading: b.heading }, { left: r.left + scrollX, top: (r.bottom > innerHeight - 60 ? e.clientY + 12 : r.bottom + 4) + scrollY }, range);
+  }
+  /** In a shell: the very words pointed at are marked, for as long as the text they are in stands. */
+  function markPlace() {
+    if (!shell.on || !globalThis.CSS?.highlights) return;
+    const range = state.bubble?.range;
+    if (range?.startContainer.isConnected) CSS.highlights.set("place", new Highlight(range));
+    else CSS.highlights.delete("place");
+  }
+
   /** The place's key: another place starts with an empty box, the same one keeps its words. */
   const placeKey = (a) => `${a.lines.join("-")}|${a.quote}`;
   const grow = (box) => {
@@ -973,21 +1036,40 @@ async function showDoc(id) {
     box.style.height = Math.min(box.scrollHeight, 120) + "px";
   };
   /** Opens the box for a place; `at`: where on the page (under the selection). */
-  function openBubble(anchor, at) {
-    state.bubble = { anchor, key: placeKey(anchor), at };
+  function openBubble(anchor, at, range = null) {
+    // In a shell, what was written for the place before is kept, not dropped.
+    if (state.bubble && state.bubble.key !== placeKey(anchor)) keepWords(state.bubble);
+    state.bubble = { anchor, key: placeKey(anchor), at, range };
     state.draft = anchor;
     state.active = null;
     mark();
     renderPanel();
     renderBubble();
     const box = bubble.querySelector("textarea");
+    // On a phone there is one box, the shell's.
+    if (shell.on && !box) tell("compose");
     box?.focus();
     box?.setSelectionRange(box.value.length, box.value.length);
+  }
+  /** In a shell: the words left in a place's box become a pending comment. */
+  async function keepWords(b) {
+    const key = "bubble:" + b?.key;
+    const text = (state.texts[key] ?? "").trim();
+    if (!shell.on || !b || !text) return;
+    delete state.texts[key];
+    if (state.bubble === b) closeBubble();
+    try {
+      await act({ op: "new", anchor: b.anchor, text, send: false });
+    } catch (e) {
+      // Not saved: they stay with the place.
+      state.texts[key] = text;
+      console.error(e);
+    }
   }
   let bubbleTold = false;
   function renderBubble() {
     if (!bubble) return;
-    const b = state.bubble;
+    const b = shell.on && matchMedia("(max-width: 699px)").matches ? null : state.bubble;
     if (Boolean(b) !== bubbleTold) {
       bubbleTold = Boolean(b);
       tell("bubble", { open: bubbleTold });
@@ -1005,6 +1087,7 @@ async function showDoc(id) {
         `<form class="pin-form"><label title="${esc(clip(b.anchor.quote, 300))}">${esc(name)}</label>` +
         `<textarea rows="1" placeholder="${esc(t("Ask, or say what to change…"))}" aria-label="${esc(name)}">${esc(state.texts["bubble:" + b.key] ?? "")}</textarea>` +
         `<button type="button" class="x" title="${esc(t("Close"))} (esc)" aria-label="${esc(t("Close"))}">${X_ICON}</button>` +
+        (shell.on ? `<button type="button" class="keep">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>` : "") +
         `<button type="button" class="up" title="${esc(t("Send"))} (↵)" aria-label="${esc(t("Send"))}">${UP_ICON}</button></form>`;
     }
     bubble.hidden = false;
@@ -1019,10 +1102,12 @@ async function showDoc(id) {
     bubble.style.left = Math.max(scrollX + 8, Math.min(b.at.left, right - bubble.offsetWidth)) + "px";
     bubble.style.top = b.at.top + "px";
   }
-  /** Closes the box; what was typed stays with its place. */
+  /** Closes the box; what was typed stays with its place (in a shell: as a pending comment). */
   function closeBubble() {
     if (!state.bubble) return;
+    const b = state.bubble;
     state.bubble = null;
+    keepWords(b);
     state.draft = null;
     mark();
     renderPanel();
@@ -1044,7 +1129,7 @@ async function showDoc(id) {
     } catch (e) {
       // Not saved: the box comes back with what was written.
       state.texts[key] = text;
-      openBubble(b.anchor, b.at);
+      openBubble(b.anchor, b.at, b.range);
       console.error(e);
     }
   }
@@ -1068,11 +1153,171 @@ async function showDoc(id) {
         closeBubble();
       }
     });
+    // In a shell the box takes the selection at once: copying with nothing chosen in it gives the words pointed at.
+    if (shell.on) {
+      bubble.addEventListener("copy", (e) => {
+        if (!state.bubble || e.target.selectionStart !== e.target.selectionEnd) return;
+        e.preventDefault();
+        e.clipboardData.setData("text/plain", state.bubble.anchor.quote);
+      });
+    }
     bubble.addEventListener("click", (e) => {
       if (e.target.closest(".x")) closeBubble();
+      else if (e.target.closest(".keep")) sendBubble("pend");
       else if (e.target.closest(".up")) sendBubble("send");
     });
   }
+
+  // -- in a shell: what it is told, and what it asks for (docs/EMBED.md, sections 10 and 11) --
+
+  /** One of the shell's six states. */
+  const shellState = (x) => shell.threads([x], { nameOf: () => ({}) }).items[0]?.state;
+  /** A thread as the shell reads it: a part rewritten says what it becomes. */
+  const forShell = (x) => (x.edit ? { ...x, anchor: { ...x.anchor, edit: x }, messages: [{ ...x.messages[0], text: x.edit.after.trim() || t("Deleted") }, ...x.messages.slice(1)] } : x);
+  const nameOf = (a) => ({
+    board: a?.heading ?? "",
+    where: !a ? "" : a.edit ? [linesText(a.edit), state.written.has(a.edit.id) ? t("Written") : t("Rewritten")].join(" · ") : whereOf(a, 28),
+  });
+
+  /** The headings: [{i, depth, label}]. */
+  const headings = () => state.blocks.flatMap((b, i) => (/^<h[1-6]/.test(b.html) ? [{ i, depth: Number(b.html[2]), label: el(b.html).textContent.trim() || b.heading }] : []));
+  /** The part the person reads: the last heading above the middle of the upper half (-1: before the first). */
+  function reading(list) {
+    let now = -1;
+    // At the very end the last one is read, though it cannot come to the top.
+    if (scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 2) return list[list.length - 1].i;
+    for (const h of list) if ((article.querySelector(`.blk[data-i="${h.i}"]`)?.getBoundingClientRect().top ?? Infinity) < innerHeight / 4) now = h.i;
+    return now;
+  }
+  /** What `selected` says: the place in hand, and always the outline to go by. */
+  function shellSelected() {
+    const a = state.bubble?.anchor ?? null;
+    const sections = [];
+    if (a) {
+      const i = state.blocks.findIndex((b) => b.line === a.lines[0] && b.end === a.lines[1]);
+      const x = state.over.get(i);
+      const field = (label, value) => ({ type: "field", label, value: String(value) });
+      sections.push({
+        title: whereOf(a, 28),
+        items: [
+          ...(a.heading ? [field(t("Section"), a.heading)] : []),
+          field(t("Lines"), a.lines[0] === a.lines[1] ? a.lines[0] : a.lines.join("–")),
+          field(t("Text"), a.quote.slice(0, 300)),
+          ...(i !== -1 && (!x || isDraft(x)) ? [{ type: "button", id: "rewrite", label: t("Edit this part") }] : []),
+        ],
+      });
+    }
+    const list = headings();
+    if (list.length) {
+      const least = Math.min(...list.map((h) => h.depth));
+      const now = reading(list);
+      const ends = list.map((h, k) => list[k + 1]?.i ?? state.blocks.length);
+      const indent = "\u2003";
+      sections.push({
+        title: t("Outline"),
+        items: [{ type: "list", id: "heading", items: list.map((h, k) => ({ id: String(h.i), label: indent.repeat(h.depth - least) + h.label, now: h.i === now, mark: state.changed.some((i) => i >= h.i && i < ends[k]) ? "wait" : "" })) }],
+      });
+    }
+    return { name: a ? whereOf(a, 40) : "", board: a?.heading ?? "", sections };
+  }
+
+  /** The file was written: what is different from what the person last saw. */
+  function follow() {
+    news.items = changesOf(news.base, state.blocks);
+    const key = (c) => JSON.stringify([c.before, c.after]);
+    news.at = new Map(news.items.map((c) => [key(c), news.at.get(key(c)) ?? new Date().toISOString()]));
+    news.items = news.items.map((c) => ({ ...c, time: news.at.get(key(c)) }));
+    state.changed = news.items.filter((c) => c.after !== null).map((c) => c.at);
+  }
+  /** Goes to a change (where a part was taken out: to what follows it). */
+  function goChange(k) {
+    const c = news.items[k];
+    if (!c) return;
+    news.next = k + 1;
+    article.querySelector(`.blk[data-i="${Math.min(c.at, state.blocks.length - 1)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
+  let shellDue = 0;
+  function tellShell() {
+    if (!shell.on || shellDue) return;
+    shellDue = setTimeout(() => {
+      shellDue = 0;
+      const n = news.items.length;
+      shell.tell("work", { kind: "md", title: file.name, path: file.file });
+      shell.tell("tools", { items: n ? [{ type: "button", id: "next-change", label: t("{n} changed", { n }) + " ↓" }] : [] });
+      shell.tell("selected", shellSelected());
+      shell.tell("threads", shell.threads(state.threads.map(forShell), { active: state.active, listening: state.listening, nameOf }));
+      shell.tell("changes", {
+        items: news.items.map((c, k) => {
+          const b = state.blocks[Math.min(c.at, state.blocks.length - 1)];
+          return {
+            id: String(k),
+            title: b?.heading ?? t("Beginning"),
+            where: c.after === null || !b ? "" : b.line === b.end ? t("line {a}", { a: b.line }) : t("lines {a}–{b}", { a: b.line, b: b.end }),
+            at: c.time,
+            before: c.show[0],
+            after: c.show[1],
+            actions: b ? [{ type: "button", id: `change:${k}`, label: t("Look at it"), look: true }] : [],
+          };
+        }),
+        clear: { type: "button", id: "seen", label: t("Mark all as seen") },
+      });
+    }, 30);
+  }
+  const shellAsks = {
+    act: (name, value) => {
+      const key = String(name);
+      if (key === "heading") article.querySelector(`.blk[data-i="${Number(value)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+      else if (key === "next-change") goChange(news.next < news.items.length ? news.next : 0);
+      else if (key.startsWith("change:")) goChange(Number(key.slice("change:".length)));
+      else if (key === "seen") {
+        Object.assign(news, { base: state.blocks, next: 0 });
+        follow();
+        mark();
+      } else if (key === "rewrite" && state.bubble) {
+        const { lines } = state.bubble.anchor;
+        openEditor(state.blocks.findIndex((b) => b.line === lines[0] && b.end === lines[1]));
+      }
+    },
+    say: async (text, { send = true } = {}) => {
+      const b = state.bubble;
+      const anchor = b?.anchor ?? null;
+      try {
+        await act({ op: "new", anchor, text, send });
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+      if (send) told([{ board: boardOf(anchor), where: whereOf(anchor), text: text.slice(0, 2000) }]);
+      // The place is done with, unless words of its own are still in its box.
+      if (b && state.bubble === b && !(state.texts["bubble:" + b.key] ?? "").trim()) closeBubble();
+      return true;
+    },
+    thread: async (threadId, op, text) => {
+      if (op === "show") return void show(threadId);
+      const x = state.threads.find((y) => y.id === threadId);
+      if (!x || !["reply", "edit", "resolve", "send", "unsend", "drop"].includes(op)) return false;
+      try {
+        if (op === "send") await sendOne(threadId);
+        else if (op === "reply") {
+          await act({ op: "say", id: threadId, text, send: true });
+          told([itemOf(x, text)]);
+        } else if (op === "edit") await act({ op, id: threadId, ...(isDraft(x) ? { after: text === t("Deleted") ? "" : text } : { text }) });
+        else await act({ op, id: threadId });
+        return true;
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+    },
+    unpoint: () => {
+      closeBubble();
+      state.active = null;
+      mark();
+      renderPanel();
+    },
+  };
+  if (shell.on) addEventListener("scroll", tellShell, { passive: true });
 
   // -- keeping up --
 
@@ -1100,6 +1345,7 @@ async function showDoc(id) {
   }
 
   renderDoc();
+  news.base = state.blocks;
   renderPanel();
   if (innerWidth >= 900 && !EMBED) page.classList.add("panel-open");
   if (EMBED) {
@@ -1111,19 +1357,21 @@ async function showDoc(id) {
         page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open"));
         placeBubble();
       },
+      ...(shell.on ? shellAsks : {}),
     };
     // Esc: the box first; else the host's (the part being rewritten and the lists' boxes take theirs first).
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
       e.preventDefault();
       if (state.bubble) closeBubble();
+      else if (shell.on && state.active) shellAsks.unpoint();
       else tell("escapeUnhandled");
     });
-    addEventListener("resize", placeBubble);
+    addEventListener("resize", () => (shell.on ? renderBubble() : placeBubble()));
     sayReady();
   }
   await loadComments();
-  setInterval(() => document.visibilityState === "visible" && loadComments(), 1500);
+  setInterval(() => document.visibilityState === "visible" && loadComments().then(tellShell), 1500);
 
   // Embedded and out of sight (the host shows something else): no request stays open.
   let waiting = null;
@@ -1151,7 +1399,7 @@ async function showDoc(id) {
       const r = await api.wait(id, state.rev, waiting?.signal);
       if (r.rev === null) {
         if (EMBED) closeBubble();
-        root.innerHTML = `<div class="center"><div>${esc(t("This file was removed."))}</div><a href="/">${esc(t("All files"))}</a></div>`;
+        root.innerHTML = `<div class="center"><div>${esc(t("This file was removed."))}</div><a href="/" target="_top">${esc(t("All files"))}</a></div>`;
         return;
       }
       if (r.rev === state.rev) continue;
@@ -1162,7 +1410,8 @@ async function showDoc(id) {
       // Embedded: the box stays open on its place.
       state.draft = state.bubble?.anchor ?? null;
       renderDoc();
-      state.changed = changedBlocks(before, state.blocks);
+      if (shell.on) follow();
+      else state.changed = changedBlocks(before, state.blocks);
       mark();
       renderPanel();
       scrollTo(0, y);

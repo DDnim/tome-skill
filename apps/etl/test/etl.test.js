@@ -368,6 +368,27 @@ test("files changed after the manifest was written", () => {
   assert.throws(() => rootOf(os.tmpdir()), /no dbt_project\.yml/);
 });
 
+test("a model says which part of it is another now: its SQL, columns, tests, what it reads, or the rest", () => {
+  const sums = (m, files) => new Map(summary(project(m, files), "x").nodes.map((n) => [n.name, n.sum.split(".")]));
+  const make = (change = {}, tests = [["b", "unique", "id"]]) => manifest({ a: { columns: ["id"] }, b: { deps: ["a"], columns: ["id"], ...change }, c: { deps: ["b"] } }, tests);
+  const was = sums(make());
+  const parts = (m, files) => {
+    const is = sums(m, files);
+    assert.deepEqual([is.get("a"), is.get("c")], [was.get("a"), was.get("c")], "the others are as they were");
+    return is.get("b").map((x, i) => (x === was.get("b")[i] ? null : ["sql", "columns", "tests", "reads", "rest"][i])).filter(Boolean);
+  };
+  assert.deepEqual(parts(make()), []);
+  assert.deepEqual(parts(make({ columns: ["id", "day"] })), ["columns"]);
+  assert.deepEqual(parts(make({}, [["b", "unique", "id"], ["b", "not_null", "id"]])), ["tests"]);
+  assert.deepEqual(parts(make({ deps: [] })), ["reads"]);
+  assert.deepEqual(parts(make({ description: "One row per b." })), ["rest"]);
+  const other = make();
+  other.nodes["model.p.b"].raw_code = "select 1";
+  assert.deepEqual(parts(other), ["sql"]);
+  // A run changes nothing of the model.
+  assert.deepEqual(parts(make(), { "target/run_results.json": { metadata: {}, args: {}, results: [{ unique_id: "test.p.t0", status: "fail", failures: 1 }, { unique_id: "model.p.b", status: "success", execution_time: 1 }] } }), []);
+});
+
 test("dbt parse: the command it starts, and what it reports", async () => {
   const root = project(null);
   assert.deepEqual(dbtCommand(root), ["dbt"]);
@@ -561,6 +582,7 @@ test("an app embeds its page and finds a project's page by its folder (/__tome/u
     const use = await ask(state.port, "/__tome/use");
     assert.equal(use.status, 200);
     assert.equal(use.body.embed, true);
+    assert.equal(use.body.shell, 1, "its page tells an app's shell what it has");
     const listed = await ask(state.port, "/__tome/works");
     assert.equal(listed.status, 200);
     assert.deepEqual(listed.body.works.find((w) => w.root === root), { id: d.id, root, url: `/p/${d.id}`, title: "jaffle_shop" });
@@ -571,7 +593,8 @@ test("an app embeds its page and finds a project's page by its folder (/__tome/u
 
 test("without ?embed=team or the app's host object, the page is as it was", () => {
   // Every rule the embed mode adds is under `.embed` / `html.embed`, at the end of the stylesheet.
-  const css = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const [plain, inShell] = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8").split("/* -- in an app's shell");
+  const css = plain.replace(/\/\*[\s\S]*?\*\//g, "");
   const at = css.indexOf("html.embed {");
   assert.ok(at > 0);
   assert.doesNotMatch(css.slice(0, at), /embed/);
@@ -580,6 +603,10 @@ test("without ?embed=team or the app's host object, the page is as it was", () =
   const selectors = [...rest.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap((m) => m[1].split(",").map((x) => x.trim()));
   assert.ok(selectors.length > 10);
   for (const s of selectors) assert.match(s, /^(html\.embed\b|\.embed )/, s);
+  // What an app's shell adds is in its own part, all under `.shelled`.
+  assert.ok(inShell);
+  assert.doesNotMatch(css, /shelled/);
+  for (const m of ("/*" + inShell).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{[^{}]*\}/g)) for (const s of m[1].split(",")) assert.match(s.trim(), /^(html\.embed)?\.shelled\b/, s);
 
   // The page.js side: the embed mode comes only from the address or the host, and each way out to the host checks it.
   const src = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
@@ -588,7 +615,10 @@ test("without ?embed=team or the app's host object, the page is as it was", () =
   for (const f of ["tell", "tellSent", "applyTheme", "maybeReady"]) assert.match(body(f), /^\s*if \(!EMBED\b/, f);
   // Lines that change the page or talk to the host are behind EMBED: on the line itself, in an `if (EMBED…)`
   // block around it, or in a function only the embed mode calls (each of which checks EMBED or is called so).
-  const embedOnly = new Set(["tell", "tellSent", "applyTheme", "maybeReady", "openBubble", "closeBubble", "placeBubble", "sendBubble", "sendOne", "grow", "itemOf", "bubbleAt", "go", "shown"]);
+  const embedOnly = new Set(["tell", "tellSent", "applyTheme", "maybeReady", "openBubble", "closeBubble", "placeBubble", "sendBubble", "sendOne", "grow", "itemOf", "bubbleAt", "go", "shown", "tellShell", "pointAt", "showThread", "shellAsks"]);
+  assert.match(src, /const shell = EMBED && host\?\.shell \? /, "a shell only when embedded");
+  assert.match(src, /function tellShell\(\) \{\n    if \(!shell\.on\b/);
+  for (const line of src.split("\n")) if (/return void (showThread|pointAt)\(/.test(line) && !/op === "show"/.test(line)) assert.match(line, /pin\b|shell\.on/, line);
   const lines = src.split("\n");
   const indent = (line) => line.match(/^\s*/)[0].length;
   const guarded = (i) => {

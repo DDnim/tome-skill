@@ -6,12 +6,14 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getCommonBounds, sceneCoordsToViewportCoords, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
 import { api } from "./api.js";
-import { EMBED, tell } from "./embed.js";
+import { EMBED, shell, tell } from "./embed.js";
 import { lang, t } from "./i18n.js";
 import { useRedraw } from "./overlay.js";
 import { inRegion } from "./regions.js";
 
 const POLL_MS = 1500;
+/** In a shell as narrow as a phone there is one box to write in, the shell's. */
+export const oneBox = () => shell.on && matchMedia("(max-width: 699px)").matches;
 /** A drag shorter than this (px) is a click: the thing under it, or a small area around it. */
 const CLICK_PX = 6;
 const CLICK_AREA = 80;
@@ -86,6 +88,7 @@ const kindOf = (type) =>
  * elements ({type, text?}, a shape's own text beside it).
  */
 export function placeName(elements = []) {
+  if (shell.on && elements.length > 2) elements = apart(elements);
   const named = (kind, words) => {
     const w = String(words ?? "").replace(/\s+/g, " ").trim();
     if (!w) return kind;
@@ -100,7 +103,16 @@ export function placeName(elements = []) {
   return t("{n} elements", { n: elements.length });
 }
 /** A comment as an app is told it was sent: {board, where, text}. */
-const sentItem = (board, x) => ({ board: String(board).slice(0, 120), where: placeName(x.elements).slice(0, 120), text: String(lastOf(x)?.text ?? "").slice(0, 2000) });
+/** The drawing's elements now, for `apart`; set by the comments. */
+let scene = () => [];
+/** Of several elements, those a person counts: a text inside one of the others is that one's. */
+const apart = (elements) => {
+  if (elements.filter((e) => e.type !== "text").length < 2) return elements;
+  const ids = new Set(elements.map((e) => e.id));
+  const inside = new Set(scene().filter((e) => e.type === "text" && ids.has(e.containerId)).map((e) => e.id));
+  return elements.filter((e) => !inside.has(e.id));
+};
+const sentItem = (board, x) => ({ board: String(board).slice(0, 120), where: (x.whole ? t("Whole board") : placeName(x.elements)).slice(0, 120), text: String(lastOf(x)?.text ?? "").slice(0, 2000) });
 const brief = (e) => ({ id: e.id, type: e.type, ...(e.type === "text" && e.text ? { text: e.text } : {}) });
 const rectOf = (elements) => {
   const [x1, y1, x2, y2] = getCommonBounds(elements);
@@ -190,15 +202,24 @@ function Pins({ apiRef, threads, active, draft, onOpen }) {
   if (!a) return null;
   const appState = a.getAppState();
   const shown = active ? threads.find((x) => x.id === active) : null;
-  const region = draft?.rect ?? shown?.rect;
+  const region = draft?.rect ?? (shown?.whole ? null : shown?.rect);
+  const at = [];
+  /** In a shell pins at one corner stand side by side, the first at the corner. */
+  const aside = (x, y) => {
+    if (!shell.on) return x;
+    while (at.some((q) => Math.abs(q.x - x) < 24 && Math.abs(q.y - y) < 20)) x -= 25;
+    at.push({ x, y });
+    return x;
+  };
   return (
     <div className="board-overlay">
       {region && <div className="board-region" style={place(region, appState)} />}
-      {threads.map((x) => {
+      {threads.filter((x) => !x.whole).map((x) => {
         const p = place(x.rect, appState);
-        const look = { pending: " pending", answered: " replied" }[stateOf(x)] ?? "";
+        // In a shell a pin has the look of its state in the shell's list.
+        const look = { pending: " pending", answered: " replied", ...(shell.on ? { working: " working", taken: " taken" } : {}) }[shell.on ? shell.stateOf(x) : stateOf(x)] ?? "";
         return (
-          <button key={x.id} className={"board-pin" + look + (x.id === active ? " on" : "")} style={{ left: p.left + p.width, top: p.top }} onClick={() => onOpen(x.id)}>
+          <button key={x.id} className={"board-pin" + look + (x.id === active ? " on" : "")} style={{ left: aside(p.left + p.width, p.top), top: p.top }} onClick={() => onOpen(x.id)}>
             {x.n}
           </button>
         );
@@ -280,9 +301,10 @@ function growBox(box) {
 
 /**
  * Embedded: the comment box beside what is selected, in the app's colours: what it is about, the words, close and
- * send. Not focused until clicked (the keys stay the drawing's); Enter sends, Shift+Enter is a new line.
+ * send (in a shell also keep, ⌥↵). Not focused until clicked (the keys stay the drawing's); Enter sends, Shift+Enter
+ * is a new line.
  */
-function EmbedBox({ apiRef, draft, text, need, onText, onSend, onClose }) {
+function EmbedBox({ apiRef, draft, text, need, onText, onSend, onKeep, onAll, onClose }) {
   useRedraw();
   const area = useRef(null);
   useEffect(() => growBox(area.current), [text]);
@@ -296,8 +318,8 @@ function EmbedBox({ apiRef, draft, text, need, onText, onSend, onClose }) {
   const elements = draft.ids.map((id) => live.get(id)).filter(Boolean);
   // Where the selection is now (it may have been moved).
   const p = place(elements.length ? rectOf(elements) : draft.rect, appState);
-  const w = Math.min(440, innerWidth - 32);
-  const h = 60;
+  const w = Math.min(shell.on ? 460 : 440, innerWidth - 32);
+  const h = shell.on ? 40 : 60;
   const left = Math.max(16, Math.min(p.left + p.width / 2 - w / 2, innerWidth - w - 16));
   let top = p.top + p.height + 14;
   if (top + h > innerHeight - 16) top = p.top - h - 14;
@@ -315,6 +337,12 @@ function EmbedBox({ apiRef, draft, text, need, onText, onSend, onClose }) {
           aria-label={name}
           onChange={(e) => onText(e.target.value)}
           onKeyDown={(e) => {
+            const how = shell.on ? keyAction(e) : null;
+            if (how === "pend" || how === "all" || how === "send") {
+              e.preventDefault();
+              e.stopPropagation();
+              return void (how === "pend" ? onKeep() : how === "all" ? onAll() : onSend());
+            }
             // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
             if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault();
@@ -323,6 +351,7 @@ function EmbedBox({ apiRef, draft, text, need, onText, onSend, onClose }) {
           }}
         />
         <button type="button" className="x" title={t("Close comment")} aria-label={t("Close comment")} onClick={onClose}>{X_ICON}</button>
+        {shell.on && <button type="button" className="keep" onClick={onKeep}>{t("Add to pending")} <kbd>{KEY.pend}</kbd></button>}
         <button type="button" className="up" title={t("Send comment")} aria-label={t("Send comment")} onClick={onSend}>{UP_ICON}</button>
       </form>
       {need && <div className="need" role="alert">{t("Write how to change it first.")}</div>}
@@ -349,8 +378,9 @@ function Chip({ x }) {
 /**
  * The comments of one drawing: the pins, the picker, and the panel (embedded: the box beside what is selected).
  * `ui`: {open, picking, draft, active}; `picture(elements)`: a png (base64) of them; `board`: the drawing's name.
+ * `asks`: a ref that gets what a shell asks of the comments ({say, thread}); `letGo()`: nothing is selected any more.
  */
-export function Comments({ apiRef, path, board = "", theme, comments, ui, setUi, picture }) {
+export function Comments({ apiRef, path, board = "", theme, comments, ui, setUi, picture, asks, letGo }) {
   const { threads, listening, reload, sendAll } = comments;
   const [editing, setEditing] = useState(null);
   // Embedded: the words in the box and the selection they are for (another selection starts empty).
@@ -399,27 +429,37 @@ export function Comments({ apiRef, path, board = "", theme, comments, ui, setUi,
     setUi((u) => ({ ...u, draft: null, open: true }));
     if (how === "all") await sendAll();
   };
-  /** Embedded: the box's words go to the agent's queue at once; the app hears what was sent. */
-  const sendBox = async () => {
-    const anchor = ui.draft;
-    if (!anchor) return;
-    const text = boxText.trim();
-    if (!text) return void setTyped({ key: anchor.key, text: boxText, need: true });
-    // At once: the box goes; taken back if the server says no.
-    setUi((u) => ({ ...u, draft: null }));
-    setTyped({ key: "", text: "", need: false });
-    const a = apiRef.current;
-    const live = new Map(a.getSceneElements().map((e) => [e.id, e]));
-    const elements = anchor.ids.map((id) => live.get(id)).filter(Boolean);
+  scene = () => apiRef.current?.getSceneElements() ?? [];
+  /** Embedded: a new comment (`anchor` null: on the whole board); the app hears what was sent. Throws when it was not saved. */
+  const post = async (anchor, text, send) => {
+    const live = new Map(apiRef.current.getSceneElements().map((e) => [e.id, e]));
+    const elements = (anchor?.ids ?? []).map((id) => live.get(id)).filter(Boolean);
     let png = "";
     try {
       png = elements.length ? await picture(elements) : "";
     } catch (e) {
       console.error("region png", e);
     }
+    // An area picked keeps its own edges; shapes chosen are where they are now.
+    const rect = !anchor ? null : elements.length && !anchor.area ? rectOf(elements) : anchor.rect;
+    await api.comment(path, { op: "new", ...(anchor ? { rect, elements: elements.map(brief), png } : { whole: true }), text, send });
+    if (send) tell("commentsSent", { items: [{ board: board.slice(0, 120), where: (anchor ? placeName(elements.map(brief)) : t("Whole board")).slice(0, 120), text: text.slice(0, 2000) }] });
+  };
+  /** In a shell: the box as last drawn, {draft, text}: words left in it for another place are kept pending. */
+  const box = useRef(null);
+  /** Embedded: the box's words go to the agent's queue at once (`send` false: kept pending). */
+  const sendBox = async (send = true) => {
+    const anchor = ui.draft;
+    if (!anchor) return;
+    const text = boxText.trim();
+    if (!text) return void setTyped({ key: anchor.key, text: boxText, need: true });
+    // At once: the box goes; taken back if the server says no.
+    box.current = null;
+    setUi((u) => ({ ...u, draft: null }));
+    setTyped({ key: "", text: "", need: false });
     try {
-      await api.comment(path, { op: "new", rect: elements.length ? rectOf(elements) : anchor.rect, elements: elements.map(brief), text, png, send: true });
-      tell("commentsSent", { items: [{ board: board.slice(0, 120), where: placeName(elements.map(brief)).slice(0, 120), text: text.slice(0, 2000) }] });
+      await post(anchor, text, send);
+      if (shell.on) letGo(anchor);
     } catch (e) {
       console.error(e);
       setUi((u) => ({ ...u, draft: u.draft ?? anchor }));
@@ -427,6 +467,17 @@ export function Comments({ apiRef, path, board = "", theme, comments, ui, setUi,
     }
     await reload();
   };
+  useEffect(() => {
+    if (!shell.on) return;
+    const was = box.current;
+    box.current = ui.draft ? { draft: ui.draft, text: boxText } : null;
+    if (!was || !was.text.trim() || was.draft.key === ui.draft?.key) return;
+    post(was.draft, was.text.trim(), false).then(reload, (e) => {
+      console.error(e);
+      setUi((u) => ({ ...u, draft: was.draft }));
+      setTyped({ key: was.draft.key, text: was.text, need: false });
+    });
+  }, [ui.draft, boxText]);
   /** A pending comment sent alone (embedded, the app hears it). */
   const sendOne = async (x) => {
     try {
@@ -436,6 +487,14 @@ export function Comments({ apiRef, path, board = "", theme, comments, ui, setUi,
       console.error(e);
     }
     await reload();
+  };
+  /** In a shell: an area picked takes the box, in place of what was selected. */
+  const onArea = (draft) => {
+    letGo(null);
+    const { x, y, width, height } = draft.rect;
+    setUi((u) => ({ ...u, picking: false, draft: { ...draft, area: true, key: `area:${[x, y, width, height].map(Math.round)}` }, active: null }));
+    // No box beside the place on a phone: the shell's is the one.
+    if (oneBox()) tell("compose");
   };
   const reply = (id) => async (text, how) => {
     await act({ op: "say", id, text, send: how === "send" });
@@ -452,6 +511,38 @@ export function Comments({ apiRef, path, board = "", theme, comments, ui, setUi,
     const elements = a.getSceneElements().filter((e) => ids.has(e.id));
     if (elements.length) a.scrollToContent(elements, { fitToContent: false, animate: true });
   };
+  // What a shell asks of the comments (docs/EMBED.md, section 11): true once saved, false when it was not.
+  if (asks) {
+    asks.current = {
+      say: async (text, { send = true } = {}) => {
+        const anchor = ui.draft?.area ? ui.draft : selectionDraft(apiRef.current);
+        try {
+          await post(anchor, text, send);
+        } catch (e) {
+          console.error(e);
+          return false;
+        }
+        // The place is done with, unless words of its own are still in its box.
+        if (!boxText.trim()) letGo(anchor);
+        await reload();
+        return true;
+      },
+      thread: async (id, op, text) => {
+        if (op === "show") return void show(id);
+        const x = threads.find((y) => y.id === id);
+        if (!x || !["reply", "edit", "resolve", "send", "unsend", "drop"].includes(op)) return false;
+        try {
+          await api.comment(path, op === "reply" ? { op: "say", id, text, send: true } : op === "edit" ? { op, id, text } : { op, id });
+        } catch (e) {
+          console.error(e);
+          return false;
+        }
+        if (op === "send" || op === "reply") tell("commentsSent", { items: [op === "send" ? sentItem(board, x) : { ...sentItem(board, x), text: text.slice(0, 2000) }] });
+        await reload();
+        return true;
+      },
+    };
+  }
   const stop = (fn) => (e) => {
     e.stopPropagation();
     fn();
@@ -467,6 +558,7 @@ export function Comments({ apiRef, path, board = "", theme, comments, ui, setUi,
         <div className="board-thread-head">
           <span className={"board-pin static" + ({ pending: " pending", answered: " replied" }[st] ?? "")}>{x.n}</span>
           <Chip x={x} />
+          {x.whole && <span className="dim">{t("Whole board")}</span>}
           {isEditing && <span className="dim">{t("Editing")}</span>}
           <span className="right">
             {st === "queued" && <button className="link" onClick={stop(() => act({ op: "unsend", id: x.id }))}>{t("Withdraw")}</button>}
@@ -540,22 +632,31 @@ export function Comments({ apiRef, path, board = "", theme, comments, ui, setUi,
   return (
     <>
       {/* Embedded, Excalidraw's own selection shows what the box is about. */}
-      <Pins apiRef={apiRef} threads={open} active={ui.active} draft={EMBED ? null : ui.draft} onOpen={show} />
-      {EMBED && ui.draft && (
+      <Pins apiRef={apiRef} threads={open} active={ui.active} draft={EMBED && !(shell.on && ui.draft?.area) ? null : ui.draft} onOpen={show} />
+      {EMBED && ui.draft && !oneBox() && (
         <EmbedBox
           apiRef={apiRef}
           draft={ui.draft}
           text={boxText}
           need={typed.need && typed.key === ui.draft.key}
           onText={(text) => setTyped({ key: ui.draft.key, text, need: false })}
-          onSend={sendBox}
+          onSend={() => sendBox()}
+          onKeep={() => sendBox(false)}
+          onAll={async () => {
+            if (boxText.trim()) await sendBox(false);
+            await sendAll();
+          }}
           onClose={() => setUi((u) => ({ ...u, draft: null }))}
         />
       )}
       {ui.picking && (
-        <Picker apiRef={apiRef} onCancel={() => setUi((u) => ({ ...u, picking: false }))} onPick={(draft) => setUi((u) => ({ ...u, picking: false, draft, open: true, active: null }))} />
+        <Picker apiRef={apiRef} onCancel={() => setUi((u) => ({ ...u, picking: false }))} onPick={(draft) => {
+          if (shell.on) return onArea(draft);
+          setUi((u) => ({ ...u, picking: false, draft, open: true, active: null }));
+        }} />
       )}
-      {ui.open && (
+      {/* In a shell the list is the shell's. */}
+      {ui.open && !shell.on && (
         <div className={"board-comments " + theme}>
           <div className="board-comments-head">
             <b>{t("Comments")}</b>

@@ -31,6 +31,10 @@ if (EMBED) {
   document.documentElement.classList.add("embed");
   applyTheme(host?.theme);
 }
+/** The app draws the bar, the comments and the details itself (docs/EMBED.md, sections 9–12): it is told them. */
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
+/** In a shell on a phone: one box, the shell's; the segments in a strip over the picture. */
+const phone = matchMedia("(max-width: 699px)");
 const LANG = (EMBED && host?.lang) || navigator.language || "en";
 const ZH = /^zh/i.test(LANG);
 const T = ZH
@@ -62,6 +66,8 @@ const T = ZH
       recTrimInfo: (a, b) => `留 ${a.toFixed(2)}–${b.toFixed(2)} 秒 · 共 ${(b - a).toFixed(2)} 秒`, recTrimmed: (s) => `剪好了，${s} 秒`,
       recDiff: (d) => (Math.abs(d) < 0.05 ? "和现在差不多长" : d > 0 ? `比现在长 ${d.toFixed(1)} 秒` : `比现在短 ${(-d).toFixed(1)} 秒`),
       readyHint: "点分段，再点或拖画面上的位置写修改意见；拖框移动元素；空格试听旁白", sayHow: "说说怎么改…", closeComment: "关闭批注", sendComment: "发送批注",
+      bySegment: "按段", wholeVideo: "整片", length: "长度", sec: (n) => `${n} 秒`, segCount: "段数", place: "位置", size: "大小", voice: "配音", group: "所在部分",
+      moveX: "左右挪", moveY: "上下挪", moveS: "缩放", recClose: "收起录音", look: "看这一段", seen: "都看过了", putBack: "放回去", newSeg: "新的一段", newVoice: "换了配音",
       needWords: "先写上要怎么改。", area: "区域", noCommentsEmbed: "还没有评论。在画面上点一下或拖一块，直接写修改意见。",
     }
   : {
@@ -92,6 +98,8 @@ const T = ZH
       recTrimInfo: (a, b) => `keep ${a.toFixed(2)}–${b.toFixed(2)} s · ${(b - a).toFixed(2)} s`, recTrimmed: (s) => `Trimmed, ${s} s`,
       recDiff: (d) => (Math.abs(d) < 0.05 ? "about as long as now" : d > 0 ? `${d.toFixed(1)} s longer than now` : `${(-d).toFixed(1)} s shorter than now`),
       readyHint: "Pick a segment, then click or drag on its picture to comment; drag a box to move it; Space plays the voice", sayHow: "Say how to change it…", closeComment: "Close comment", sendComment: "Send comment",
+      bySegment: "By segment", wholeVideo: "Whole video", length: "Length", sec: (n) => `${n} s`, segCount: "Segments", place: "Place", size: "Size", voice: "Voice", group: "Part",
+      moveX: "Across", moveY: "Down", moveS: "Scale", recClose: "Close recording", look: "Look at it", seen: "Mark all as seen", putBack: "Put it back", newSeg: "New segment", newVoice: "New voice",
       needWords: "Write how to change it first.", area: "Area", noCommentsEmbed: "No comments yet. Click or drag on the picture to say what to change.",
     };
 // Embedded in an app that speaks Japanese: its words for what the embedded page says (the rest stays English).
@@ -100,6 +108,13 @@ const JA = {
   sayHow: "どう直すか書く…", closeComment: "コメントを閉じる", sendComment: "コメントを送信", needWords: "先にどう直すかを書いてください。", area: "範囲",
   noCommentsEmbed: "コメントはまだありません。画面をクリックかドラッグして、直してほしいことを書きます。",
   frame: "フレーム", element: "要素", kindLine: "セリフ", kindText: "文字", kindVersion: "新しい版", kindRecording: "録音の音声", kindSegment: "セグメント全体",
+  // What a shell is told (docs/EMBED.md, section 10).
+  bySegment: "セグメントごと", wholeVideo: "動画全体", length: "長さ", sec: (n) => `${n} 秒`, segCount: "セグメント数", place: "位置", size: "サイズ", voice: "音声", group: "パート",
+  moveX: "左右", moveY: "上下", moveS: "拡大率", recClose: "録音を閉じる", look: "これを見る", seen: "すべて確認済みにする", putBack: "元に戻す", newSeg: "新しいセグメント", newVoice: "音声が新しくなりました",
+  addPending: "保留に追加", kindPicture: "画面", versions: "版", playAll: "最初から再生", srcVideo: "完成動画", rerender: "描き直す", rerenderAll: "すべて描き直す", rendering: "描画中…",
+  around: "前後とつなげて聞く", inVideo: "動画で見る", rec: "録音", reset: "位置を戻す", shared: (n) => `この要素は ${n} 個のセグメントにあり、一緒に動きます`,
+  drag: "枠をドラッグで要素を移動、Alt + ホイールで拡大縮小、矢印キーで微調整（Shift で 10 倍）、画面の文字はダブルクリックで直接変更",
+  videoOld: "完成動画は後の変更より古く、変更前のままです。静止画 + 音声なら変更後が見られます。", errSegments: "セグメントのコマンドが失敗しました: ", errStills: "静止画のコマンドが失敗しました: ",
 };
 if (EMBED && /^ja/i.test(LANG)) Object.assign(T, JA);
 
@@ -216,6 +231,9 @@ const S = {
   active: null, // the thread opened from its pin, shown in the bubble
   drafts: {}, // segment → edited line
   asked: new Set(), // frames already asked to render while the still is missing / old
+  // In a shell: the segment the person chose, which their words are about (null: the whole video); what changed
+  // since they last looked ({key: {kind, id, at, before?, after?}}); the moves as the file last had them.
+  held: null, changes: {}, moves: {},
 };
 const segById = (id) => S.p?.segments.find((s) => s.id === id);
 const fileUrl = (rel, v) => `/f/${S.id}/${rel.split("/").map(encodeURIComponent).join("/")}${v ? `?v=${v}` : ""}`;
@@ -234,6 +252,7 @@ async function showProject(id) {
   const q = new URLSearchParams(location.search);
   const v = await api(`/api/project?id=${id}`);
   take(v);
+  if (shell.on && segById(q.get("s"))) S.held = q.get("s");
   S.cur = segById(q.get("s"))?.id ?? S.p.segments[0]?.id ?? null;
   S.frame = segById(S.cur)?.frame ?? null;
   build();
@@ -254,6 +273,12 @@ async function showProject(id) {
 }
 
 function take(v) {
+  if (shell.on) {
+    // The moves a still was drawn with: an element's box follows a new one from there.
+    for (const st of Object.values(v.stills)) st.moves = st.drawn;
+    if (S.p) noteChanges(S.p, v);
+    S.moves = structuredClone(v.layout);
+  }
   S.p = v;
   S.rev = v.rev;
   // The stills folder relative to the project, from any still's absolute dir: the server gives files by name only.
@@ -307,6 +332,7 @@ function startEmbed() {
       R.app.classList.toggle("panel-open", on ?? !R.app.classList.contains("panel-open"));
       layoutStage();
     },
+    ...(shell.on ? shellAsks : {}),
   };
   const img = R.stage.querySelector("img.still");
   if (img && !img.complete) {
@@ -387,6 +413,7 @@ function renderStatus() {
   R.status.className = "status" + (err ? " err" : busy || flash ? " busy" : "");
   R.status.textContent = err ? err.slice(0, 120) : flash ? flash + (busy ? ` · ${T.rendering} ${busy}` : "") : busy ? `${T.rendering} ${busy}` : "";
   R.status.title = err;
+  tellShell();
 }
 
 function renderSegs() {
@@ -410,8 +437,17 @@ function renderSegs() {
     );
   }
   const top = R.segs.scrollTop;
+  const left = R.segs.scrollLeft;
   R.segs.replaceChildren(...kids);
   R.segs.scrollTop = top;
+  R.segs.scrollLeft = left;
+}
+
+/** The segment shown, in the page's address (in a shell the rest of it stays: the page is still the shell's). */
+function addressOf(id) {
+  const url = new URL(shell.on ? location.href : `/v/${S.id}`, location.href);
+  url.searchParams.set("s", id);
+  history.replaceState(null, "", shell.on ? url : `/v/${S.id}?s=${encodeURIComponent(id)}`);
 }
 
 function pick(id, scroll = false) {
@@ -422,9 +458,10 @@ function pick(id, scroll = false) {
   stopAround();
   S.view = null;
   S.cur = id;
+  if (shell.on) S.held = id;
   S.frame = segById(id).frame;
   S.sel = null;
-  history.replaceState(null, "", `/v/${S.id}?s=${encodeURIComponent(id)}`);
+  addressOf(id);
   render();
   if (scroll) R.segs.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
 }
@@ -448,6 +485,11 @@ function renderStage() {
   if (S.play) return;
   const key = stillKey();
   const st = curStill();
+  // In a shell the place in hand follows its element, which was moved meanwhile.
+  if (shell.on && S.draft?.element) {
+    const b = st?.boxes.find((x) => x.id === S.draft.element.id);
+    if (b) S.draft.rect = S.draft.element.box = [b.x, b.y, b.w, b.h];
+  }
   const busy = S.p.busy.includes(key);
   if ((!st || st.old) && !busy && !S.asked.has(`${key}:${st?.at ?? ""}`)) {
     S.asked.add(`${key}:${st?.at ?? ""}`);
@@ -488,6 +530,15 @@ const moveOf = (id) => ({ dx: 0, dy: 0, s: 1, ...(S.p.layout[id] ?? {}) });
 
 async function saveMove(id, m) {
   S.p.layout[id] = { dx: Math.round(m.dx), dy: Math.round(m.dy), s: m.s };
+  if (shell.on) {
+    noteMove(id, S.moves[id], S.p.layout[id]);
+    // Another element is in hand now than the one the box was open at.
+    if (S.draft && S.draft.element?.id !== id) {
+      void keepDraft();
+      renderPins();
+      renderBubble();
+    }
+  }
   renderUnder();
   try {
     await api(`/api/move?id=${S.id}`, { element: id, dx: m.dx, dy: m.dy, s: m.s, frame: S.frame });
@@ -684,9 +735,12 @@ function stageDown(e) {
 /** A place picked on the picture: the one in hand gives way (its words kept pending), this one opens in the bubble. Pointing stays on. */
 async function pickPlace(rect, element, area) {
   area?.remove();
-  await keepDraft();
-  S.draft = { rect: rect.map(Math.round), element, segment: S.cur, frame: S.frame, version: viewing() };
+  const next = { rect: rect.map(Math.round), element, segment: S.cur, frame: S.frame, version: viewing() };
+  // In a shell the same place clicked again keeps its words in the box.
+  if (!shell.on || !S.draft || placeKey(S.draft) !== placeKey(next)) await keepDraft();
+  S.draft = next;
   S.active = null;
+  if (shell.on) S.held = next.segment;
   if (EMBED) {
     // Another place than before starts with an empty box; the same one keeps its words.
     const key = placeKey(S.draft);
@@ -701,6 +755,8 @@ async function pickPlace(rect, element, area) {
   const box = R.bubble?.querySelector("textarea");
   box?.focus();
   if (EMBED) box?.select();
+  // On a phone there is no box beside the place: the shell's is the one.
+  if (shell.on && !box) tell("compose");
 }
 
 const draftAnchor = (d) => ({ segment: d.segment, frame: d.frame, kind: "picture", rect: d.rect, element: d.element, version: d.version });
@@ -711,7 +767,8 @@ async function keepDraft() {
   if (!d) return;
   S.draft = null;
   // Embedded, nothing is kept pending: the words stay with their place, for when it is clicked again.
-  if (EMBED) return;
+  if (EMBED && !shell.on) return;
+  if (shell.on) S.draftKey = "";
   const text = (S.texts.new ?? "").trim();
   if (!text) return;
   S.texts.new = "";
@@ -720,6 +777,7 @@ async function keepDraft() {
   } catch (e) {
     S.draft = d;
     S.texts.new = text;
+    if (shell.on) S.draftKey = placeKey(d);
     alertLine(e.message);
   }
   loadComments();
@@ -747,6 +805,8 @@ function openThread(id) {
 /** What the bubble shows: the place in hand ({draft}), or the opened thread ({thread}) when it is on this segment's picture. */
 function bubbleSubject() {
   if (S.play) return null;
+  // In a shell on a phone there is one box, the shell's; the threads are the shell's everywhere.
+  if (shell.on && (phone.matches || !S.draft)) return null;
   if (S.draft) return S.draft.segment === S.cur ? { draft: S.draft } : null;
   const t = S.threads.find((x) => x.id === S.active && !x.resolved);
   return t && t.anchor?.kind === "picture" && t.anchor.segment === S.cur && t.anchor.rect ? { thread: t } : null;
@@ -790,7 +850,7 @@ function told(items) {
 }
 
 /** Embedded: the box's words go to the agent's queue as a comment of their own; the host hears what was sent. */
-async function sendDraft() {
+async function sendDraft(send = true) {
   const d = S.draft;
   if (!d) return;
   const text = (S.texts.new ?? "").trim();
@@ -806,8 +866,8 @@ async function sendDraft() {
   renderPins();
   renderBubble();
   try {
-    await post({ op: "new", send: true, text, anchor: draftAnchor(d) });
-    told([sentItem(draftAnchor(d), text)]);
+    await post({ op: "new", send, text, anchor: draftAnchor(d) });
+    if (send) told([sentItem(draftAnchor(d), text)]);
   } catch (e) {
     S.draft = d;
     S.draftKey = placeKey(d);
@@ -819,9 +879,11 @@ async function sendDraft() {
   loadComments();
 }
 
+/** Embedded: a place's name: the element, or the area; the version looked at. */
+const placeName = (d) => [d.element ? `${T.element} ${d.element.id}` : T.area, d.version ? `v ${d.version}` : ""].filter(Boolean).join(" · ");
 /** Embedded: the comment box beside the place: what it is about, the words, close and send. */
 function embedForm(d) {
-  const name = [d.element ? `${T.element} ${d.element.id}` : T.area, d.version ? `v ${d.version}` : ""].filter(Boolean).join(" · ");
+  const name = placeName(d);
   const ta = el("textarea", { rows: 1, placeholder: T.sayHow, "aria-label": name, "data-key": "new" });
   ta.value = S.texts.new ?? "";
   const need = el("div", { class: "need", role: "alert", hidden: !S.draftEmpty }, T.needWords);
@@ -838,7 +900,7 @@ function embedForm(d) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       e.stopPropagation();
-      return void sendDraft();
+      return void sendDraft(!(shell.on && e.altKey));
     }
     if (e.key === "Escape" && !e.isComposing) {
       e.preventDefault();
@@ -851,6 +913,7 @@ function embedForm(d) {
       el("label", { title: `${d.segment} · ${T.frame} ${d.frame}` }, name),
       ta,
       iconButton("x", T.closeComment, X_ICON, () => closeBubble()),
+      shell.on ? el("button", { type: "button", class: "keep", onclick: () => sendDraft(false) }, T.addPending, el("kbd", {}, KEY.pend)) : null,
       iconButton("up", T.sendComment, UP_ICON, () => sendDraft())),
     need,
   ];
@@ -867,6 +930,7 @@ function renderBubble() {
     bubbleTold = Boolean(s);
     tell("bubble", { open: bubbleTold });
   }
+  tellShell();
   if (!s || !R.stage) return;
   let kids;
   if (EMBED && s.draft) kids = embedForm(s.draft);
@@ -918,12 +982,16 @@ function placeBubble() {
     b.style.left = b.style.top = b.style.maxHeight = "";
     return;
   }
-  const [x, y, w] = s.draft ? s.draft.rect : s.thread.anchor.rect;
+  const [x, y, w, h] = s.draft ? s.draft.rect : s.thread.anchor.rect;
   const W = R.stage.clientWidth;
   const H = R.stage.clientHeight;
   b.style.maxHeight = `${Math.max(120, H - 8)}px`;
   const bw = b.offsetWidth;
   const bh = b.offsetHeight;
+  if (shell.beside) {
+    const at = shell.beside({ left: x * scale, top: y * scale, right: (x + w) * scale, bottom: (y + h) * scale }, { left: 0, top: 0, right: W, bottom: H }, bw, bh);
+    return void Object.assign(b.style, { left: `${at.left}px`, top: `${at.top}px` });
+  }
   let left = (x + w) * scale + 14;
   if (left + bw > W - 4) left = x * scale - bw - 14;
   left = Math.max(4, Math.min(left, W - bw - 4));
@@ -934,7 +1002,7 @@ function placeBubble() {
 function renderPins() {
   if (!R.pins) return;
   const spot = ([x, y, w, h], cls) => el("div", { class: cls, style: `left:${x * scale}px;top:${y * scale}px;width:${w * scale}px;height:${h * scale}px` });
-  const here = S.threads.filter((t) => t.anchor?.kind === "picture" && t.anchor.segment === S.cur && t.anchor.rect);
+  const here = S.threads.filter((t) => t.anchor?.kind === "picture" && t.anchor.segment === S.cur && t.anchor.rect && !(shell.on && t.resolved));
   R.pins.replaceChildren(
     // The place in hand, and where the agent works now.
     ...(S.draft && S.draft.segment === S.cur ? [spot(S.draft.rect, "area")] : []),
@@ -942,7 +1010,7 @@ function renderPins() {
     ...here.map((t) => {
       const [x, y, w] = t.anchor.rect;
       const busy = working(t);
-      const look = t.resolved ? " done" : busy ? " working" : ({ pending: " pending", answered: " replied" }[stateOf(t)] ?? "");
+      const look = t.resolved ? " done" : busy ? " working" : ({ pending: " pending", answered: " replied", ...(shell.on ? { taken: " taken" } : {}) }[stateOf(t)] ?? "");
       const step = busy && t.steps?.length && !bubbleOn(t.id) ? el("span", { class: "pin-step" }, t.steps[t.steps.length - 1].text) : null;
       return el("div", { class: "pin" + look + (t.id === S.active ? " on" : ""), style: `left:${(x + w) * scale}px;top:${y * scale}px`, title: t.messages[0]?.text ?? "", onclick: () => openThread(t.id) }, t.n, step);
     }),
@@ -953,8 +1021,12 @@ function renderPins() {
 
 function renderUnder() {
   const seg = segById(S.cur);
+  tellShell();
   if (!seg) return R.under.replaceChildren();
-  if (S.play) return R.under.replaceChildren(...playerUnder(seg));
+  if (S.play) {
+    if (shell.on) holdPlaying();
+    return R.under.replaceChildren(...playerUnder(seg));
+  }
   const range = el("input", { type: "range", min: seg.start, max: seg.end - 1, value: S.frame });
   const label = el("span", { class: "small dim" }, `${T.frame} ${S.frame}  (${(S.frame / S.p.fps).toFixed(2)}s)`);
   range.addEventListener("input", () => (label.textContent = `${T.frame} ${range.value}  (${(range.value / S.p.fps).toFixed(2)}s)`));
@@ -965,21 +1037,24 @@ function renderUnder() {
   });
   const audio = seg.audio ? el("audio", { src: fileUrl(seg.audio, S.p.audio[seg.id]), preload: "none" }) : null;
   const kids = [
-    el("div", { class: "row scrub" }, el("strong", {}, seg.id), range, label, el("button", { onclick: () => (viewing() ? askVersion(S.frame, seg.id, viewing()) : ask([S.frame])) }, T.rerender)),
+    el("div", { class: "row scrub" }, el("strong", {}, seg.id), range, label, shell.on ? null : el("button", { onclick: () => (viewing() ? askVersion(S.frame, seg.id, viewing()) : ask([S.frame])) }, T.rerender)),
     versionsRow(seg),
     el("div", { class: "row" },
       audio ? el("button", { onclick: () => (audio.paused ? audio.play() : (audio.pause(), (audio.currentTime = 0))) }, "▶ ", T.play, el("kbd", {}, "Space")) : null, audio,
-      audio ? el("button", { title: T.aroundTip, onclick: () => playAround(seg) }, "⇆ ", T.around, el("kbd", {}, "L")) : null,
-      S.p.video ? el("button", { onclick: () => startPlay("video", seg.start, seg) }, T.inVideo) : null,
-      el("button", { class: S.rec.on ? "on" : null, onclick: () => recEnable(!S.rec.on) }, "🎙 ", T.rec),
-      el("span", { class: "small dim" }, T.drag)),
+      // In a shell, what else can be done to the segment is in its right column (shellSelected).
+      ...(shell.on ? [] : [
+        audio ? el("button", { title: T.aroundTip, onclick: () => playAround(seg) }, "⇆ ", T.around, el("kbd", {}, "L")) : null,
+        S.p.video ? el("button", { onclick: () => startPlay("video", seg.start, seg) }, T.inVideo) : null,
+        el("button", { class: S.rec.on ? "on" : null, onclick: () => recEnable(!S.rec.on) }, "🎙 ", T.rec),
+        el("span", { class: "small dim" }, T.drag),
+      ])),
   ];
   if (S.rec.on) {
     R.rec = el("div", { class: "rec" });
     kids.push(R.rec);
     renderRec(seg);
   } else R.rec = null;
-  if (S.sel) {
+  if (S.sel && !shell.on) {
     const m = moveOf(S.sel);
     const n = S.p.segments.filter((s) => (stillOf(s.frame)?.boxes ?? []).some((b) => b.id === S.sel)).length;
     const field = (k, step) => {
@@ -1442,6 +1517,7 @@ async function dropTake(seg, t) {
 // ---- versions of a segment: side by side, one looked at large, one chosen ----
 
 function showVersion(id) {
+  if (shell.on) S.held = S.cur;
   const e = versionsOf(S.cur);
   S.view = !e || id === e.chosen ? null : id;
   S.sel = null;
@@ -1509,6 +1585,7 @@ const playMode = () => (S.p.video && !S.p.video.old ? "video" : "stills");
 function startPlay(mode, frame, only = null) {
   if (S.play) stopPlay(false);
   stopAround();
+  if (shell.on && S.draft) void keepDraft();
   if (mode === "video" && !S.p.video) mode = "stills";
   setCommenting(false);
   S.sel = null;
@@ -1546,6 +1623,7 @@ function stopPlay(edit = true) {
   S.play = null;
   if (edit) {
     S.frame = segById(S.cur)?.frame ?? S.frame;
+    if (shell.on) S.held = S.cur;
     renderStage();
     renderUnder();
   }
@@ -1622,7 +1700,7 @@ function onPlayTime(frame) {
   }
   S.cur = seg.id;
   S.frame = seg.frame;
-  history.replaceState(null, "", `/v/${S.id}?s=${encodeURIComponent(seg.id)}`);
+  addressOf(seg.id);
   renderSegs();
   R.segs.querySelector(`[data-id="${CSS.escape(seg.id)}"]`)?.scrollIntoView({ block: "nearest" });
   renderUnder();
@@ -1640,7 +1718,8 @@ function playerUnder(seg) {
       el("strong", {}, seg.id), R.playTime,
       el("span", { class: "row", style: "gap:4px" }, src("video", T.srcVideo), src("stills", T.srcStills)),
       el("span", { class: "grow" }),
-      el("button", { onclick: () => stopPlay() }, T.stopEdit, el("kbd", {}, "Esc"))),
+      // In a shell, its “by segment” does that (and Esc).
+      shell.on ? null : el("button", { onclick: () => stopPlay() }, T.stopEdit, el("kbd", {}, "Esc"))),
   ];
   if (P.mode === "stills") {
     R.playRange = el("input", { type: "range", min: 0, max: lastEnd() - 1, value: Math.round(P.at), style: "width:100%" });
@@ -1828,6 +1907,7 @@ function threadView(t, inBubble = false) {
 
 function renderSide() {
   if (!R.side) return;
+  tellShell();
   // What is being typed keeps its place when the panel is drawn again.
   const focused = R.side.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   const caret = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
@@ -1879,6 +1959,299 @@ function renderSide() {
   }
 }
 
+// ---- in a shell: what it is told, and what it asks for (docs/EMBED.md, sections 10 and 11) ----
+
+/** Playing on, words are about the whole video; stopped somewhere, or one segment alone, about that segment. */
+let playHeld = "";
+function holdPlaying() {
+  const P = S.play;
+  const still = P.paused || P.only;
+  const key = still ? `${S.cur}` : "-";
+  if (key === playHeld && P.toldHeld) return;
+  P.toldHeld = true;
+  playHeld = key;
+  S.held = still ? S.cur : null;
+}
+
+const moveText = (m) => `${Math.round(m?.dx ?? 0)}, ${Math.round(m?.dy ?? 0)}${(m?.s ?? 1) !== 1 ? ` · ×${m.s}` : ""}`;
+/** An element is somewhere else than when the person last looked: kept with its old place, so that it can be put back. */
+function noteMove(id, before, after) {
+  const key = `move:${id}`;
+  const was = S.changes[key]?.was ?? { dx: 0, dy: 0, s: 1, ...before };
+  // Known from here on: the project read again must not find it a second time.
+  if (after) S.moves[id] = { ...after };
+  else delete S.moves[id];
+  if (moveText(was) === moveText(after)) delete S.changes[key];
+  else S.changes[key] = { kind: "move", id, was, before: moveText(was), after: moveText(after), at: new Date().toISOString() };
+  tellShell();
+}
+/** What is another in the project than it was: moves, lines, voices, pictures drawn differently, new segments. */
+function noteChanges(old, now) {
+  const at = new Date().toISOString();
+  for (const id of new Set([...Object.keys(S.moves), ...Object.keys(now.layout)])) if (moveText(S.moves[id]) !== moveText(now.layout[id])) noteMove(id, S.moves[id], now.layout[id]);
+  const keep = (key, x) => (S.changes[key] = { at, ...x });
+  for (const s of now.segments) {
+    const o = old.segments.find((x) => x.id === s.id);
+    if (!o) {
+      keep(`new:${s.id}`, { kind: "new", id: s.id });
+      continue;
+    }
+    if (o.text !== s.text) {
+      const before = S.changes[`line:${s.id}`]?.before ?? o.text;
+      if (before === s.text) delete S.changes[`line:${s.id}`];
+      else keep(`line:${s.id}`, { kind: "line", id: s.id, before, after: s.text });
+    }
+    if (s.audio && (o.audio !== s.audio || old.audio[s.id] !== now.audio[s.id])) keep(`voice:${s.id}`, { kind: "voice", id: s.id });
+    // The picture itself is another (not only drawn again), and not because an element was moved.
+    const a = old.stills[String(o.frame)];
+    const b = now.stills[String(s.frame)];
+    const moves = (st) => JSON.stringify(Object.entries(st.drawn ?? {}).filter(([, m]) => moveText(m) !== moveText(null)).sort());
+    if (a?.sum && b?.sum && a.sum !== b.sum && moves(a) === moves(b)) keep(`picture:${s.id}`, { kind: "picture", id: s.id });
+  }
+}
+
+/** What is pointed at on the picture: the place in hand, else the element chosen by moving it. */
+function pointed() {
+  if (S.play) return null;
+  if (S.draft) return S.draft;
+  const b = S.sel ? curStill()?.boxes.find((x) => x.id === S.sel) : null;
+  return b ? { rect: [b.x, b.y, b.w, b.h], element: { id: b.id, box: [b.x, b.y, b.w, b.h] }, segment: S.cur, frame: S.frame, version: viewing() } : null;
+}
+
+function shellSelected() {
+  const d = pointed();
+  const seg = segById(d?.segment ?? S.held);
+  const field = (label, value, mono = false) => ({ type: "field", label, value: String(value), mono });
+  const button = (id, label, more = {}) => ({ type: "button", id, label, ...more });
+  const seconds = (frames) => (frames / S.p.fps).toFixed(1);
+  const sections = [];
+  if (d) {
+    const items = [field(T.place, d.rect.slice(0, 2).join(", ")), field(T.size, d.rect.slice(2).join(" × "))];
+    if (d.element) {
+      const m = moveOf(d.element.id);
+      const n = S.p.segments.filter((s) => (stillOf(s.frame)?.boxes ?? []).some((b) => b.id === d.element.id)).length;
+      // Its own place is 0; as far each way as it needs.
+      const far = (v) => Math.max(400, Math.ceil(Math.abs(v) / 400) * 400);
+      const slide = (k, label) => ({ type: "slider", id: `move:${k}`, label, value: Math.round(m[k]), min: -far(m[k]), max: far(m[k]), step: 1, unit: "px" });
+      items.push(slide("dx", T.moveX), slide("dy", T.moveY), { type: "slider", id: "move:s", label: T.moveS, value: m.s, min: 0.1, max: Math.max(3, Math.ceil(m.s)), step: 0.05, unit: "×" });
+      if (n > 1) items.push({ type: "text", tone: "dim", text: T.shared(n) });
+      items.push(button("move:reset", T.reset, { disabled: moveText(m) === moveText(null) }));
+    }
+    sections.push({ title: placeName(d), note: `${T.frame} ${d.frame}`, items });
+  }
+  if (seg) {
+    const e = versionsOf(seg.id);
+    const now = e?.list.find((v) => v.id === (viewing() ?? e.chosen));
+    const busy = S.p.busy.includes(stillKey());
+    sections.push({
+      title: seg.id,
+      note: `${S.p.segments.indexOf(seg) + 1} / ${S.p.segments.length}`,
+      items: [
+        field(T.length, T.sec(seconds(seg.end - seg.start))),
+        ...(seg.group || seg.groupTitle ? [field(T.group, [seg.group, seg.groupTitle].filter(Boolean).join("  "))] : []),
+        ...(now ? [field(T.versions, `${now.id} ${now.label}`)] : []),
+        ...(seg.audio ? [field(T.voice, seg.audio, true)] : []),
+        ...(S.play
+          ? []
+          : [
+              button("redraw", busy ? T.rendering : T.rerender, { disabled: busy }),
+              ...(seg.audio ? [button("around", T.around, { title: T.aroundTip })] : []),
+              button("record", S.rec.on ? T.recClose : T.rec),
+              ...(S.p.video ? [button("in-video", T.inVideo)] : []),
+              { type: "text", tone: "dim", text: T.drag },
+            ]),
+      ],
+    });
+  }
+  const wrong = [S.p.segmentsError && T.errSegments + S.p.segmentsError, S.p.stillsError && T.errStills + S.p.stillsError].filter(Boolean);
+  sections.push({
+    title: T.wholeVideo,
+    items: [
+      field(T.length, clock(lastEnd() / S.p.fps)),
+      field(T.segCount, S.p.segments.length),
+      field(T.size, `${S.p.width} × ${S.p.height}`),
+      ...(S.p.video ? [field(T.srcVideo, S.p.video.file, true)] : []),
+      ...(S.p.video?.old ? [{ type: "text", tone: "wait", text: T.videoOld }] : []),
+      ...wrong.map((text) => ({ type: "text", tone: "bad", text })),
+      button("redraw-all", T.rerenderAll, { disabled: !S.p.segments.length }),
+    ],
+  });
+  return { name: d ? placeName(d) : (seg?.id ?? ""), board: seg?.id ?? "", sections };
+}
+
+/** A thread as the shell shows it: a changed line or text says from what to what (one still pending is the person's to edit: as it is). */
+function shellThread(t) {
+  const x = t.anchor?.line ?? t.anchor?.text;
+  if (!x || stateOf(t) === "pending") return t;
+  const [first, ...rest] = t.messages;
+  return { ...t, messages: [{ ...first, text: `${first.text}\n${x.from} → ${x.to}` }, ...rest] };
+}
+
+const CHANGE_NAMES = () => ({ line: T.line, voice: T.newVoice, picture: T.kindPicture, new: T.newSeg });
+let shellDue = 0;
+function tellShell() {
+  if (!shell.on || !S.p || shellDue) return;
+  shellDue = setTimeout(() => {
+    shellDue = 0;
+    const p = S.p;
+    shell.tell("work", { kind: "video", title: p.title, path: p.root, problems: (p.segmentsError ? 1 : 0) + (p.stillsError ? 1 : 0) });
+    shell.tell("views", { items: [{ id: "segments", label: T.bySegment }, { id: "whole", label: T.wholeVideo }], now: S.play ? "whole" : "segments" });
+    shell.tell("tools", { items: [{ type: "button", id: "play", label: T.playAll, title: "P", disabled: !p.segments.length }] });
+    shell.tell("selected", shellSelected());
+    shell.tell("threads", shell.threads(S.threads.map(shellThread), { active: S.active, listening: S.listening, nameOf: (a) => ({ board: a?.segment ?? "", where: whereOf(a) }) }));
+    shell.tell("changes", {
+      items: Object.entries(S.changes)
+        .filter(([, c]) => c.kind === "move" || segById(c.id))
+        .map(([key, c]) => ({
+          id: key,
+          title: c.kind === "move" ? `${T.element} ${c.id}` : `${c.id} · ${CHANGE_NAMES()[c.kind]}`,
+          at: c.at,
+          ...(c.before === undefined ? {} : { before: c.before, after: c.after }),
+          actions: [c.kind === "move" ? { type: "button", id: `back:${c.id}`, label: T.putBack } : { type: "button", id: `see:${c.id}`, label: T.look, look: true }],
+        }))
+        .sort((a, b) => cmp(b.at, a.at)),
+      clear: { type: "button", id: "seen", label: T.seen },
+    });
+  }, 30);
+}
+
+/** An element moved from the shell: it follows the slider, and is written when that is let go. */
+function moveTo(k, value, done) {
+  const id = pointed()?.element?.id;
+  const v = Number(value);
+  if (!id || !Number.isFinite(v) || !["dx", "dy", "s"].includes(k)) return;
+  const m = moveOf(id);
+  m[k] = k === "s" ? Math.max(0.1, Math.min(10, v)) : Math.round(v);
+  S.p.layout[id] = m;
+  const d = R.boxes?.find((x) => x._b.id === id);
+  if (d) {
+    const b = d._b;
+    const was = { dx: 0, dy: 0, s: 1, ...(curStill()?.moves?.[id] ?? S.moves[id] ?? {}) };
+    d.classList.add("sel");
+    Object.assign(d.style, { left: `${(b.x + (m.dx - was.dx) * b.k) * scale}px`, top: `${(b.y + (m.dy - was.dy) * b.k) * scale}px`, transform: `scale(${m.s / was.s})` });
+  }
+  if (done) saveMove(id, m);
+  else tellShell();
+}
+async function resetMove(id) {
+  try {
+    const before = S.moves[id];
+    const v = await api(`/api/move?id=${S.id}`, { element: id, reset: true, frame: S.frame });
+    S.p.layout = v.layout;
+    noteMove(id, before, v.layout[id]);
+    renderUnder();
+  } catch (e) {
+    alertLine(e.message);
+  }
+}
+
+/** A thread opened in the shell: its segment, the frame and the version it was said on. */
+function showThread(id) {
+  const t = S.threads.find((x) => x.id === id);
+  if (!t) return;
+  if (S.draft) void keepDraft();
+  const a = t.anchor;
+  const seg = a ? segById(a.segment) : null;
+  if (seg) {
+    if (S.play) stopPlay();
+    if (a.segment !== S.cur) pick(a.segment, true);
+    S.held = a.segment;
+    if (a.kind === "picture") {
+      S.view = a.version ?? null;
+      if (a.frame !== null && a.frame >= seg.start && a.frame < seg.end) S.frame = a.frame;
+    }
+    renderStage();
+    renderUnder();
+  }
+  S.active = id;
+  renderPins();
+  renderBubble();
+  renderSide();
+}
+
+const shellAsks = {
+  setView: (view) => {
+    if (view === "segments") return void stopPlay();
+    if (!S.play && S.p.segments.length) startPlay(playMode(), segById(S.cur)?.start ?? 0);
+    // The shell's button took the keys: Space and Esc are the player's.
+    window.focus();
+  },
+  act: (name, value, { done = true } = {}) => {
+    const id = String(name);
+    const seg = segById(S.cur);
+    if (id === "play") {
+      startPlay(playMode(), 0);
+      window.focus();
+    } else if (id === "seen") {
+      S.changes = {};
+      tellShell();
+    } else if (id.startsWith("see:")) {
+      const to = id.slice("see:".length);
+      if (!segById(to)) return;
+      if (S.play) stopPlay();
+      pick(to, true);
+    } else if (id.startsWith("back:")) {
+      const to = id.slice("back:".length);
+      const was = S.changes[`move:${to}`]?.was;
+      if (was) void saveMove(to, { ...was });
+    } else if (id === "redraw-all") ask(S.p.segments.map((s) => s.frame));
+    else if (S.play || !seg) return;
+    else if (id === "move:reset") void resetMove(pointed()?.element?.id);
+    else if (id.startsWith("move:")) moveTo(id.slice("move:".length), value, done);
+    else if (id === "redraw") viewing() ? askVersion(S.frame, seg.id, viewing()) : ask([S.frame]);
+    else if (id === "around") void playAround(seg);
+    else if (id === "in-video") {
+      startPlay("video", seg.start, seg);
+      window.focus();
+    } else if (id === "record") {
+      void recEnable(!S.rec.on);
+      if (S.rec.on) R.rec?.scrollIntoView({ block: "nearest" });
+      window.focus();
+    }
+  },
+  say: async (text, { send = true } = {}) => {
+    const d = pointed();
+    const seg = segById(S.held);
+    const anchor = d ? draftAnchor(d) : seg ? { segment: seg.id, frame: S.play ? seg.frame : S.frame, kind: "segment", version: S.play ? null : viewing() } : null;
+    try {
+      await post({ op: "new", send, text, anchor });
+    } catch (e) {
+      console.error(e);
+      return false;
+    }
+    if (send) told([sentItem(anchor, text)]);
+    // The place is done with, unless words of its own are still in its box.
+    if (d && S.draft === d && !(S.texts.new ?? "").trim()) Object.assign(S, { draft: null, draftKey: "" });
+    renderPins();
+    renderBubble();
+    await loadComments();
+    return true;
+  },
+  thread: async (id, op, text) => {
+    if (op === "show") return void showThread(id);
+    if (!["reply", "edit", "resolve", "send", "unsend", "drop"].includes(op)) return false;
+    const t = S.threads.find((x) => x.id === id);
+    try {
+      await post(op === "reply" ? { op: "say", id, text, send: true } : op === "edit" ? { op, id, text } : op === "resolve" ? { op, id, resolved: true } : { op, id });
+    } catch (e) {
+      console.error(e);
+      return false;
+    }
+    // Both put words in the agent's queue.
+    if (t && (op === "send" || op === "reply")) told([sentItem(t.anchor, op === "reply" ? text : lastOf(t).text)]);
+    await loadComments();
+    return true;
+  },
+  unpoint: async () => {
+    await closeBubble();
+    Object.assign(S, { active: null, sel: null, held: null });
+    for (const x of R.boxes ?? []) x.classList.remove("sel");
+    renderPins();
+    renderUnder();
+    renderSide();
+  },
+};
+
 // ---- keys ----
 
 function onKey(e) {
@@ -1897,7 +2270,7 @@ function onKey(e) {
     // Embedded: Esc closes the comment box, then what the page has open (playing, a trim, a chosen element);
     // with nothing open it is the host's. No mode to comment: C does nothing.
     if (e.key === "Escape") {
-      if (S.draft || bubbleSubject()) closeBubble();
+      if (S.draft || bubbleSubject() || (shell.on && S.active)) closeBubble();
       else if (S.play) stopPlay();
       else if (S.trim) {
         S.trim = null;
@@ -1948,4 +2321,7 @@ function onKey(e) {
 // ---- start ----
 
 const m = location.pathname.match(/^\/v\/([0-9a-f]{16})/);
-(m ? showProject(m[1]) : showList()).catch((e) => root.replaceChildren(el("div", { class: "center" }, el("p", {}, e.message), el("a", { href: "/" }, T.back))));
+(m ? showProject(m[1]) : showList()).catch((e) => {
+  root.replaceChildren(el("div", { class: "center" }, el("p", {}, e.message), el("a", { href: "/", target: "_top" }, T.back)));
+  if (shell.on) tell("ready", { boards: 0 });
+});

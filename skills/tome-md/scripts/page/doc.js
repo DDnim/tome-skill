@@ -70,6 +70,62 @@ export function changedBlocks(before, after) {
   return out;
 }
 
+/**
+ * What is different between two readings of the file, in the order of `after`: [{at, before, after, show}].
+ * `at`: the block of `after` it is (a part taken out: the block that follows it); `before`, `after`: its Markdown
+ * then and now (null: there was none, there is none). `show`: the two, cut down to where they differ.
+ */
+export function changesOf(before, after) {
+  const a = before.map((b) => b.raw.trim());
+  const b = after.map((x) => x.raw.trim());
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  // The longest run of blocks both have, between what is the same at both ends.
+  // (Thousands of blocks between them: too many to compare, all of it is different then.)
+  const n = a.length - head - tail;
+  const m = b.length - head - tail;
+  const many = n * m > 4e6;
+  const same = Array.from({ length: n + 1 }, () => new Uint32Array(many ? 0 : m + 1));
+  for (let i = many ? -1 : n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) same[i][j] = a[head + i] === b[head + j] ? same[i + 1][j + 1] + 1 : Math.max(same[i + 1][j], same[i][j + 1]);
+  const out = [];
+  let gone = [];
+  let come = [];
+  // Between two blocks both have: the first gone is what the first new one was, and so on.
+  const flush = (next) => {
+    for (let k = 0; k < Math.max(gone.length, come.length); k++) out.push({ at: come[k] ?? next, before: gone[k] ?? null, after: come[k] === undefined ? null : b[come[k]] });
+    gone = [];
+    come = [];
+  };
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    if (!many && i < n && j < m && a[head + i] === b[head + j]) {
+      flush(head + j);
+      i++;
+      j++;
+    } else if (j >= m || (i < n && (many || same[i + 1][j] >= same[i][j + 1]))) gone.push(a[head + i++]);
+    else come.push(head + j++);
+  }
+  flush(head + m);
+  return out.map((c) => ({ ...c, show: differ(c.before, c.after) }));
+}
+
+/** Two texts cut down to where they differ, with a few words around it; one alone stays as it is. */
+function differ(before, after) {
+  if (before === null || after === null) return [before ?? "", after ?? ""];
+  const x = [...before];
+  const y = [...after];
+  let head = 0;
+  while (head < x.length && head < y.length && x[head] === y[head]) head++;
+  let tail = 0;
+  while (tail < x.length - head && tail < y.length - head && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail++;
+  const from = head > 30 ? head - 20 : 0;
+  const cut = tail > 30 ? tail - 20 : 0;
+  return [x, y].map((z) => (from ? "…" : "") + z.slice(from, z.length - cut).join("") + (cut ? "…" : ""));
+}
+
 const squash = (s) => s.replace(/\s+/g, " ").trim();
 
 /**

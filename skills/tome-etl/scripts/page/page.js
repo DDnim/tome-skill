@@ -10,6 +10,15 @@
 // ---- words ----
 
 const zh = {
+  "Lineage": "血缘",
+  "Pick a model in Models: what it reads and what reads it is drawn here.": "到「模型」里选一个，这里画它的上下游。",
+  "What is drawn": "画哪些",
+  "Project": "项目",
+  "Look at it": "看这个",
+  "Mark all as seen": "都看过了",
+  "New": "新的",
+  "Taken out": "去掉了",
+  "{n} models here: too many to draw at once. Pick one in Models, or choose a folder.": "这里有 {n} 个模型，一次画不下。到「模型」里选一个，或者选一个目录。",
   "Projects": "项目",
   "No project is open. An agent opens one with the tome-etl skill.": "还没有打开的项目。让 agent 用 tome-etl skill 打开一个。",
   "{n} models": "{n} 个模型",
@@ -141,6 +150,15 @@ const zh = {
   "Send comment": "发送评论",
 };
 const ja = {
+  "Lineage": "リネージ",
+  "Pick a model in Models: what it reads and what reads it is drawn here.": "「モデル」で 1 つ選ぶと、その上流と下流をここに描きます。",
+  "What is drawn": "描く範囲",
+  "Project": "プロジェクト",
+  "Look at it": "これを見る",
+  "Mark all as seen": "すべて確認済みにする",
+  "New": "新しい",
+  "Taken out": "取り除かれた",
+  "{n} models here: too many to draw at once. Pick one in Models, or choose a folder.": "ここには {n} 個のモデルがあり、一度に描けません。「モデル」で 1 つ選ぶか、フォルダを選んでください。",
   "Projects": "プロジェクト",
   "No project is open. An agent opens one with the tome-etl skill.": "開いているプロジェクトはありません。agent が tome-etl skill で開きます。",
   "{n} models": "モデル {n} 個",
@@ -310,6 +328,8 @@ if (EMBED) {
   document.documentElement.classList.add("embed");
   applyTheme(host?.theme);
 }
+/** The app draws the bar, the comments and the details itself (docs/EMBED.md, sections 9–12): it is told them. */
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
 const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
@@ -385,7 +405,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 const root = document.getElementById("root");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const gone = (text) => {
-  root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All projects"))}</a></div>`;
+  root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/"${shell.on ? ' target="_top"' : ""}>${esc(t("All projects"))}</a></div>`;
   maybeReady();
 };
 const pad = (n) => String(n).padStart(2, "0");
@@ -487,7 +507,7 @@ const NODE_H = 60;
 const LANE = 20;
 const LIST_MAX = 400;
 
-function graphHtml(g, sel, lit) {
+function graphHtml(g, sel, lit, pins = {}) {
   const cols = Math.max(...g.nodes.map((s) => s.at[0])) + 1;
   const lanes = g.lanes ?? {};
   const rows = Math.max(...g.nodes.map((s) => s.at[1]), ...Object.values(lanes).flat().map((c) => c[1])) + 1;
@@ -539,8 +559,10 @@ function graphHtml(g, sel, lit) {
       return `<button class="${cls}" data-node="${esc(s.id)}" style="left:${pos[s.id][0]}px;top:${pos[s.id][1]}px" title="${esc(s.name)}">${more("up", s.moreUp)}${more("down", s.moreDown)}<span class="k ${esc(s.type)}">${esc(chip(s))}</span>${s.findings ? `<span class="flag" title="${esc(t("{n} to review", { n: s.findings }))}">${s.findings}</span>` : ""}<div class="t">${esc(s.name)}</div><div class="s">${esc(st.text)}</div></button>`;
     })
     .join("");
+  // in a shell: the comments' marks on a model's corner, each a button of its own
+  const marks = g.nodes.filter((s) => pins[s.id]).map((s) => `<div class="pins" style="left:${pos[s.id][0]}px;top:${pos[s.id][1]}px">${pins[s.id]}</div>`).join("");
   const marker = (id, color) => `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:${color};stroke:none"/></marker>`;
-  return `<div class="graph" style="width:${w}px;height:${h}px"><svg width="${w}" height="${h}" aria-hidden="true"><defs>${marker("ah", "var(--edge)")}${marker("ahon", "var(--sel)")}</defs>${edges.join("")}</svg>${nodes}</div>`;
+  return `<div class="graph" style="width:${w}px;height:${h}px"><svg width="${w}" height="${h}" aria-hidden="true"><defs>${marker("ah", "var(--edge)")}${marker("ahon", "var(--sel)")}</defs>${edges.join("")}</svg>${nodes}${marks}</div>`;
 }
 
 /** The ids on the way into and out of `id` in a drawn graph. */
@@ -567,7 +589,7 @@ async function showProject(id) {
   const asked = new URLSearchParams(location.search).get("node");
   const state = {
     sel: asked && p.nodes.some((n) => n.id === asked) ? asked : null,
-    mode: p.nodes.length > p.maxDraw || asked ? "focus" : "all",
+    mode: p.nodes.length > p.maxDraw || (asked && !shell.on) ? "focus" : "all",
     up: 2,
     down: 2,
     folder: "",
@@ -588,6 +610,10 @@ async function showProject(id) {
     texts: {},
     bubble: null, // embedded: the place the comment box is open at, {node, name, column, key}, or null
     counts: "", // embedded: the counts the host heard last
+    view: "lineage", // in a shell: how the project is seen, the graph or one of the side's lists over the whole width
+    column: null, // in a shell: the chosen model's column that is pointed at
+    seenNodes: p.nodes, // in a shell: the models as the person last saw them (what `changes` is told against)
+    changedAt: {},
   };
 
   root.innerHTML = `<div class="etl">
@@ -644,6 +670,7 @@ async function showProject(id) {
       state.counts = `${pending} ${n}`;
       tell("counts", { pending, open: n });
     }
+    tellShell();
     for (const b of root.querySelectorAll(".side-tabs button")) {
       b.classList.toggle("on", b.dataset.side === state.side);
       b.textContent = b.dataset.side === "models" ? `${t("Models")} ${p.nodes.length}` : `${t("Review")} ${p.findings.length}`;
@@ -666,12 +693,13 @@ async function showProject(id) {
 
   function renderRows() {
     const box = $(".rows");
+    const pins = shell.on ? shellPins("span") : {};
     if (state.side === "review") {
       if (!p.findings.length) return void (box.innerHTML = `<p class="empty">${esc(t("Nothing to review."))}</p>`);
       const groups = new Map();
       for (const f of p.findings) (groups.get(f.rule) ?? groups.set(f.rule, []).get(f.rule)).push(f);
       box.innerHTML = [...groups]
-        .map(([rule, list]) => `<h4>${esc(ruleText(rule))} <span class="dim">${list.length}</span></h4>${list.slice(0, LIST_MAX).map((f) => `<button class="row${f.node === state.sel ? " sel" : ""}" data-node="${esc(f.node)}" title="${esc(f.detail)}"><span class="t">${esc(f.name)}</span><span class="d">${esc(f.detail)}</span></button>`).join("")}`)
+        .map(([rule, list]) => `<h4>${esc(ruleText(rule))} <span class="dim">${list.length}</span></h4>${list.slice(0, LIST_MAX).map((f) => `<button class="row${f.node === state.sel ? " sel" : ""}" data-node="${esc(f.node)}" title="${esc(f.detail)}"><span class="t">${esc(f.name)}</span><span class="d">${esc(f.detail)}</span>${pins[f.node] ?? ""}</button>`).join("")}`)
         .join("");
       return;
     }
@@ -682,7 +710,7 @@ async function showProject(id) {
     for (const n of list.slice(0, LIST_MAX)) {
       if (n.folder !== folder) html += `<h4 class="mono">${esc((folder = n.folder) || "·")}</h4>`;
       const st = stateOf(n);
-      html += `<button class="row ${st.cls}${n.id === state.sel ? " sel" : ""}" data-node="${esc(n.id)}"><span class="k ${esc(n.type)}">${esc(chip(n))}</span><span class="t">${esc(n.name)}</span>${n.findings ? `<span class="flag">${n.findings}</span>` : ""}</button>`;
+      html += `<button class="row ${st.cls}${n.id === state.sel ? " sel" : ""}" data-node="${esc(n.id)}"><span class="k ${esc(n.type)}">${esc(chip(n))}</span><span class="t">${esc(n.name)}</span>${n.findings ? `<span class="flag">${n.findings}</span>` : ""}${shell.on ? `<span class="s">${esc(st.text)}</span>${pins[n.id] ?? ""}` : ""}</button>`;
     }
     if (list.length > LIST_MAX) html += `<p class="empty">${esc(t("{n} more: narrow the search", { n: list.length - LIST_MAX }))}</p>`;
     box.innerHTML = html;
@@ -718,14 +746,16 @@ async function showProject(id) {
     const say = (text) => (wrap.innerHTML = `<p class="empty big">${esc(text)}</p>`);
     if (p.missing && !p.nodes.length) return say(p.unreadable ? t("target/manifest.json could not be read. Run dbt parse again.") : t("No manifest yet. Run dbt parse in the project (the agent: parse)."));
     if (!g) return;
-    if (g.pick) return say(t("Select a model."));
+    if (g.pick) return say(shell.on ? t("Pick a model in Models: what it reads and what reads it is drawn here.") : t("Select a model."));
+    if (g.tooMany && shell.on) return say(t("{n} models here: too many to draw at once. Pick one in Models, or choose a folder.", { n: g.tooMany }));
     if (g.tooMany) return say(t("{n} models here: too many to draw at once. Pick one on the left, or a folder.", { n: g.tooMany }));
     if (!g.nodes?.length) return say(t("Nothing to draw."));
     const [sx, sy] = [wrap.scrollLeft, wrap.scrollTop];
     const lit = state.mode === "all" && state.sel ? lineage(g, state.sel) : null;
-    wrap.innerHTML = graphHtml(g, state.sel, lit) + (g.cut?.trimmed ? `<p class="empty">${esc(t("Only the nearest {n} are drawn.", { n: g.nodes.length }))}</p>` : "");
+    wrap.innerHTML = graphHtml(g, state.sel, lit, shell.on ? shellPins("button") : {}) + (g.cut?.trimmed ? `<p class="empty">${esc(t("Only the nearest {n} are drawn.", { n: g.nodes.length }))}</p>` : "");
     wrap.scrollLeft = sx;
     wrap.scrollTop = sy;
+    if (shell.on) placeBubble();
   }
 
   const reveal = () => $(".graph-wrap .node.sel")?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -758,6 +788,7 @@ async function showProject(id) {
     if (!d) {
       left.innerHTML = `<p class="empty">${esc(t("Select a model."))}</p>`;
       right.innerHTML = "";
+      tellShell();
       return;
     }
     const st = stateOf(d);
@@ -806,12 +837,14 @@ async function showProject(id) {
     }
     right.innerHTML = `<div class="tabs node-tabs">${tabs.map(([k, label]) => `<button data-tab="${k}" class="${k === state.tab ? "on" : ""}">${esc(label)}</button>`).join("")}</div>${content}`;
     if (EMBED) placeBubble();
+    tellShell();
   }
 
   // -- choosing --
 
   async function select(nodeId, { refocus = true } = {}) {
     if (!byId().has(nodeId)) return;
+    if (nodeId !== state.sel) state.column = null;
     state.sel = nodeId;
     if (EMBED) {
       // The address keeps `embed=team`; the box of another model's place closes (its words are kept).
@@ -830,7 +863,10 @@ async function showProject(id) {
   }
 
   root.addEventListener("click", (e) => {
+    const pin = shell.on && e.target.closest(".pin[data-thread]");
+    if (pin) return void showThread(pin.dataset.thread);
     const node = e.target.closest("[data-node]");
+    if (node && shell.on) return void pointAt(node);
     if (node && !e.target.closest(".panel")) return void select(node.dataset.node);
     const side = e.target.closest("[data-side]");
     if (side) {
@@ -1115,10 +1151,11 @@ async function showProject(id) {
   let bubbleTold = false;
 
   /** Embedded: the button the box belongs to, while its model is the one shown. */
-  const bubbleAt = (a) => (state.node?.id !== a.node ? null : a.column ? [...root.querySelectorAll(".col-comment")].find((b) => b.dataset.column === a.column) : $(".comment-here"));
+  const bubbleAt = (a) => (shell.on ? placesOf(a.node)[a.nth ?? 0] ?? null : state.node?.id !== a.node ? null : a.column ? [...root.querySelectorAll(".col-comment")].find((b) => b.dataset.column === a.column) : $(".comment-here"));
 
   /** Embedded: puts the box under its button (above it near the bottom), inside the window. */
   function placeBubble() {
+    if (shell.on) return placeBox();
     const at = state.bubble && bubbleAt(state.bubble);
     if (!at) return;
     const r = at.getBoundingClientRect();
@@ -1130,9 +1167,28 @@ async function showProject(id) {
     bubble.style.top = `${Math.max(8, Math.min(top, innerHeight - h - 8))}px`;
   }
 
+  /** In a shell: where a model is on the work, in the view it is seen in (a finding of it on each of its rows). */
+  const placesOf = (nodeId) => [...$(state.view === "lineage" ? ".graph-wrap" : ".rows").querySelectorAll(`[data-node="${CSS.escape(nodeId)}"]`)];
+
+  /** In a shell: puts the box under its model (over it when there is no room): what comes next, on its right, stays in sight. Its model out of sight: not shown. */
+  function placeBox() {
+    if (!state.bubble) return;
+    const at = bubbleAt(state.bubble);
+    const r = at?.getBoundingClientRect();
+    const box = at?.closest(".graph-wrap, .rows").getBoundingClientRect();
+    const out = !r || r.bottom < box.top || r.top > box.bottom || r.right < box.left || r.left > box.right;
+    bubble.style.visibility = out ? "hidden" : "";
+    if (out) return;
+    const [w, h] = [bubble.offsetWidth, bubble.offsetHeight];
+    const under = r.bottom + 10 + h <= innerHeight - 8;
+    bubble.style.left = `${Math.max(8, Math.min(r.left + (state.view === "lineage" ? 0 : 24), innerWidth - w - 8))}px`;
+    bubble.style.top = `${Math.max(8, under ? r.bottom + 10 : r.top - h - 10)}px`;
+  }
+
   function openBubble(a) {
     const key = `at:${a.node}|${a.column ?? ""}`;
-    if (state.bubble?.key !== key) {
+    if (state.bubble?.key === key) state.bubble.nth = a.nth;
+    else {
       state.bubble = { ...a, key };
       const name = a.column ? `${a.name} · ${a.column}` : a.name;
       const hint = a.column ? t("What about this column? Ask, or say what to change.") : t("What about this model? Ask, or say what to change.");
@@ -1140,6 +1196,7 @@ async function showProject(id) {
         `<form class="pin-form"><label title="${esc(name)}">${esc(name)}</label>` +
         `<textarea rows="1" placeholder="${esc(hint)}" aria-label="${esc(name)}">${esc(state.texts[key] ?? "")}</textarea>` +
         `<button type="button" class="x" title="${esc(t("Close comment"))} (esc)" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+        (shell.on ? `<button type="button" class="keep">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>` : "") +
         `<button type="button" class="up" title="${esc(t("Send comment"))} (↵)" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>`;
     }
     bubble.hidden = false;
@@ -1161,6 +1218,22 @@ async function showProject(id) {
     if (bubbleTold) {
       bubbleTold = false;
       tell("bubble", { open: false });
+    }
+  }
+
+  /** In a shell: closes the box; what was written in it is kept, not sent. */
+  async function keepDraft() {
+    const a = state.bubble;
+    if (!a) return;
+    const text = (state.texts[a.key] ?? "").trim();
+    closeBubble();
+    if (!text) return;
+    delete state.texts[a.key];
+    try {
+      await act({ op: "new", anchor: { node: a.node, column: a.column }, text, send: false });
+    } catch (e) {
+      state.texts[a.key] = text;
+      console.error(e);
     }
   }
 
@@ -1193,6 +1266,277 @@ async function showProject(id) {
     }
   }
 
+  // -- in a shell: what it is told, and what it asks for (docs/EMBED.md, sections 10 and 11) --
+
+  const cutLine = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+  /** The model a comment is about: by its id, else by its name (a plan that was written is a model now). */
+  const nodeOf = (a) => (a ? byId().get(a.node) ?? p.nodes.find((n) => n.name === a.name) ?? null : null);
+  function markOf(n) {
+    const cls = n ? stateOf(n).cls : "";
+    return { failed: "bad", unknown: "bad", warn: "wait", ok: "ok" }[cls] ?? "idle";
+  }
+  const shellThreads = () => shell.threads(state.threads, { active: state.active, listening: state.listening, nameOf: (a) => ({ board: a?.name ?? "", where: a?.column ?? "" }) });
+
+  /** The comments' marks by model: one look for each state, as in the shell's list. `tag`: a button, or a span inside a row that is one. */
+  function shellPins(tag) {
+    const look = { pending: " pending", working: " working", taken: " taken", answered: " replied" };
+    const out = {};
+    for (const x of shellThreads().items) {
+      const n = nodeOf(state.threads.find((y) => y.id === x.id)?.anchor);
+      if (n) out[n.id] = (out[n.id] ?? "") + `<${tag} class="pin${look[x.state] ?? ""}${x.id === state.active ? " on" : ""}" data-thread="${esc(x.id)}">${x.n}</${tag}>`;
+    }
+    return out;
+  }
+  function drawMarks() {
+    renderGraph();
+    renderRows();
+    placeBubble();
+    tellShell();
+  }
+
+  /** The chosen model in words: [label, value, mono]. */
+  function factsOf(d) {
+    const rows = [];
+    if (d.pkg) rows.push([t("Package"), d.pkg, true]);
+    if (d.path) rows.push([t("File"), d.path, true]);
+    if (d.patch && d.patch !== d.path) rows.push([t("Properties"), d.patch, true]);
+    if (d.relation) rows.push([t("Relation"), d.relation, true]);
+    if (d.grain) rows.push([t("One row"), d.grain]);
+    if (d.key) rows.push([t("Key"), `${d.key.columns.join(", ")} (${{ constraint: t("from a constraint"), unique_key: t("from unique_key"), tests: t("from its tests"), plan: t("planned") }[d.key.from] ?? d.key.from})`]);
+    if (d.watermark) rows.push([t("Watermark"), d.watermark, true]);
+    if (d.freshness) {
+      const f = d.freshness;
+      const parts = [f.warn ? t("warn after {a}", { a: f.warn }) : null, f.error ? t("error after {a}", { a: f.error }) : null].filter(Boolean);
+      rows.push([t("Freshness"), [parts.join(" · ") || t("not set"), f.loadedAt, f.status, f.maxLoadedAt ? t("newest row {when}", { when: when(f.maxLoadedAt) }) : null].filter(Boolean).join(" · ")]);
+    }
+    if (d.tags?.length) rows.push([t("Tags"), d.tags.join(" · ")]);
+    for (const [k, x] of Object.entries(d.config ?? {})) rows.push([k, typeof x === "string" ? x : JSON.stringify(x), true]);
+    if (d.result) rows.push([t("Last run"), [d.result.status, d.result.seconds !== null ? `${d.result.seconds}s` : null, d.result.rows !== null ? t("{n} rows", { n: count(d.result.rows) }) : null, d.result.at ? when(d.result.at) : null].filter(Boolean).join(" · ")]);
+    if (d.stats && (d.stats.rows !== null || d.stats.bytes !== null)) rows.push([t("Size"), [d.stats.rows !== null ? t("{n} rows", { n: count(d.stats.rows) }) : null, d.stats.bytes !== null ? bytes(d.stats.bytes) : null].filter(Boolean).join(" · ")]);
+    if (d.note) rows.push([t("Note"), d.note]);
+    return rows;
+  }
+
+  /** A description's Markdown as lines of words: a table's row is "cell: cell", its rule is nothing. */
+  const linesOf = (md) =>
+    md
+      .split("\n")
+      .filter((x) => !/^\s*\|[\s|:-]*$/.test(x))
+      .map((x) => (/^\s*\|.*\|\s*$/.test(x) ? x.split("|").map((y) => y.trim()).filter(Boolean).join(": ") : x.trim()))
+      .filter(Boolean)
+      .slice(0, 12);
+
+  /** What `selected` says: the model chosen and its column, else the project; and what of the project is drawn. */
+  function shellSelected() {
+    const text = (words, tone) => ({ type: "text", text: words, ...(tone ? { tone } : {}) });
+    const field = ([label, value, mono = false]) => ({ type: "field", label, value: String(value), mono });
+    const sections = [];
+    const chosen = state.sel ? byId().get(state.sel) : null;
+    const d = chosen && state.node?.id === chosen.id ? state.node : null;
+    if (d) {
+      const st = stateOf(d);
+      const hint = d.type === "plan" ? [text(t("Not written yet. The agent writes {file} from this plan (scaffold).", { file: d.path }), "dim")] : d.planned ? [text(t("Written: this plan can be taken out of tome-etl.json."), "dim")] : [];
+      const broken = d.testList.filter((x) => FAILED.includes(x.status));
+      sections.push({
+        title: d.name,
+        note: [chip(d), st.text].filter(Boolean).join(" · "),
+        items: [
+          ...(d.description ? linesOf(d.description).map((x) => text(x)) : []),
+          ...hint,
+          ...d.review.map((f) => text(`${ruleText(f.rule)} · ${f.detail}`, "wait")),
+          ...(d.result?.message && FAILED.includes(d.result.status) ? [text(d.result.message, "bad")] : []),
+          ...broken.map((x) => text([x.kind, x.column ?? (x.columns?.length ? x.columns.join(", ") : t("whole model")), x.message ?? x.detail, x.failures || null].filter(Boolean).join(" · "), "bad")),
+          ...factsOf(d).map(field),
+        ],
+      });
+      const same = (a, b) => (a ?? "").toLowerCase() === b.toLowerCase();
+      const testsOf = (c) => d.testList.filter((x) => same(x.column, c.name));
+      const c = d.columns.find((x) => x.name === state.column);
+      if (c) {
+        sections.push({
+          title: t("column {name}", { name: c.name }),
+          note: c.type ?? "",
+          items: [
+            ...(c.undocumented ? [text(t("in the warehouse, not described"), "dim")] : c.description ? linesOf(c.description).map((x) => text(x)) : []),
+            ...testsOf(c).map((x) => text([x.kind, x.detail, x.status ?? t("not run"), x.failures || null].filter(Boolean).join(" · "), FAILED.includes(x.status) ? "bad" : x.status === "warn" ? "wait" : "dim")),
+            ...(testsOf(c).length ? [] : [text(t("No tests."), "dim")]),
+          ],
+        });
+      }
+      if (d.columns.length) {
+        const mark = (x) => {
+          const said = testsOf(x).map((y) => y.status);
+          return !said.length ? "" : said.some((y) => FAILED.includes(y)) ? "bad" : said.includes("warn") ? "wait" : said.every((y) => PASSED.includes(y)) ? "ok" : "idle";
+        };
+        const isKey = (x) => d.key?.columns.some((k) => same(k, x.name));
+        sections.push({ title: t("Columns"), note: String(d.columns.length), items: [{ type: "list", id: "column", items: d.columns.map((x) => ({ id: x.name, label: x.name, note: cutLine([isKey(x) ? t("Key") : null, ...x.tests].filter(Boolean).join(" · "), 34), mark: mark(x), now: x.name === state.column })) }] });
+      }
+      for (const [title, near] of [[t("Reads"), d.reads], [t("Read by"), d.readBy]]) if (near.length) sections.push({ title, note: String(near.length), items: [{ type: "list", id: "node", items: near.map((x) => ({ id: x.id, label: x.name, mark: markOf(byId().get(x.id)) })) }] });
+    }
+    if (state.view === "lineage" && !p.missing) {
+      const options = (all, list) => [{ id: "", label: all }, ...list.slice(0, 59).map((x) => ({ id: x.name, label: `${x.name} (${x.n})` }))];
+      const steps = [1, 2, 3, "all"].map((n) => ({ id: String(n), label: n === "all" ? t("all") : String(n) }));
+      const items =
+        state.mode === "focus"
+          ? [{ type: "choice", id: "up", label: t("Reads"), options: steps, now: String(state.up) }, { type: "choice", id: "down", label: t("Read by"), options: steps, now: String(state.down) }]
+          : [...(p.folders.length > 1 ? [{ type: "choice", id: "folder", options: options(t("All folders"), p.folders), now: state.folder }] : []), ...(p.tags.length ? [{ type: "choice", id: "tag", options: options(t("All tags"), p.tags), now: state.tag }] : [])];
+      if (items.length) sections.push({ title: t("What is drawn"), items });
+    }
+    sections.push({
+      title: t("Project"),
+      note: p.missing ? t("not parsed yet") : "",
+      items: [
+        ...p.problems.slice(0, 8).map((x) => text(x, "bad")),
+        ...(p.stale ? [text([t("Files changed since: run parse"), ...(p.changed ?? []).slice(0, 8)].join(" · "), "wait")] : []),
+        ...(p.missing ? [] : [text([p.tool.version ? `${p.tool.name} ${p.tool.version}` : p.tool.name, p.tool.adapter, p.parsedAt ? t("parsed {when}", { when: when(p.parsedAt) }) : ""].filter(Boolean).join(" · "), "dim")]),
+      ],
+    });
+    return { name: !chosen ? "" : state.column ? `${chosen.name} › ${state.column}` : chosen.name, board: chosen?.name ?? "", sections };
+  }
+
+  /** What changed in the models since the person last saw them: new, taken out, or which part of one is another now. */
+  function changedNodes() {
+    const parts = [t("SQL"), t("Columns"), t("Tests"), t("Reads"), t("Settings")];
+    const before = new Map(state.seenNodes.map((n) => [n.id, n]));
+    const out = [];
+    for (const n of p.nodes) {
+      const old = before.get(n.id);
+      before.delete(n.id);
+      if (!old) out.push([n, t("New")]);
+      else if (old.sum && n.sum && old.sum !== n.sum) {
+        const was = old.sum.split(".");
+        out.push([n, parts.filter((_, i) => was[i] !== n.sum.split(".")[i]).join(" · ")]);
+      }
+    }
+    for (const n of before.values()) if (!p.nodes.some((x) => x.name === n.name)) out.push([n, t("Taken out"), true]);
+    const known = state.changedAt;
+    state.changedAt = Object.fromEntries(out.map(([n]) => [n.id, known[n.id]?.sum === n.sum ? known[n.id] : { sum: n.sum, at: new Date().toISOString() }]));
+    return out.map(([n, where, taken]) => ({ id: n.id, title: n.name, where, at: state.changedAt[n.id].at, ...(taken ? {} : { actions: [{ type: "button", id: `see:${n.id}`, label: t("Look at it"), look: true }] }) })).sort((a, b) => cmp(b.at, a.at));
+  }
+
+  let shellDue = 0;
+  function tellShell() {
+    if (!shell.on || shellDue) return;
+    shellDue = setTimeout(() => {
+      shellDue = 0;
+      shell.tell("work", { kind: "etl", title: p.project, path: p.root, problems: p.problems.length });
+      shell.tell("views", { items: [{ id: "lineage", label: t("Lineage") }, { id: "models", label: `${t("Models")} ${p.nodes.length}` }, { id: "review", label: `${t("Review")} ${p.findings.length}` }], now: state.view });
+      shell.tell("tools", { items: state.view === "lineage" && p.nodes.length ? [{ type: "choice", id: "scope", options: [{ id: "all", label: t("Whole project") }, { id: "focus", label: t("Around the selected") }], now: state.mode }] : [] });
+      shell.tell("selected", shellSelected());
+      shell.tell("threads", shellThreads());
+      shell.tell("changes", { items: changedNodes(), clear: { type: "button", id: "seen", label: t("Mark all as seen") } });
+    }, 30);
+  }
+
+  /** A model clicked on the work: chosen, and a comment on it begun beside it. */
+  function pointAt(at) {
+    const n = byId().get(at.dataset.node);
+    if (!n) return;
+    // Pointing at the next model keeps what was written about the one before.
+    if (state.bubble && state.bubble.node !== n.id) keepDraft();
+    state.active = null;
+    state.column = null;
+    const nth = placesOf(n.id).indexOf(at);
+    const going = select(n.id);
+    // On a phone there is one box, the shell's.
+    if (matchMedia("(max-width: 699px)").matches) tell("compose");
+    else openBubble({ node: n.id, name: n.name, column: null, nth });
+    going.then(placeBubble);
+  }
+
+  /** A comment opened from its mark or from the shell's list: its model (and column) is chosen too. */
+  async function showThread(threadId) {
+    if (state.bubble) keepDraft();
+    state.active = threadId;
+    const a = state.threads.find((x) => x.id === threadId)?.anchor;
+    const n = nodeOf(a);
+    if (!n) return drawMarks();
+    const going = select(n.id);
+    state.column = a.column ?? null;
+    await going;
+    tellShell();
+  }
+
+  const shellAsks = {
+    setView: (view) => {
+      if (!["lineage", "models", "review"].includes(view)) return;
+      if (state.bubble) keepDraft();
+      state.view = view;
+      if (view !== "lineage") state.side = view;
+      page.classList.toggle("at-list", view !== "lineage");
+      const url = new URL(location.href);
+      if (view === "lineage") url.searchParams.delete("view");
+      else url.searchParams.set("view", view);
+      history.replaceState(null, "", url);
+      renderFilters();
+      drawMarks();
+      if (view === "lineage") reveal();
+      else $(".rows .row.sel")?.scrollIntoView({ block: "nearest" });
+    },
+    act: async (name, value) => {
+      if (name === "scope") {
+        state.mode = value === "focus" ? "focus" : "all";
+        await loadGraph(false);
+        reveal();
+      } else if (name === "up" || name === "down") {
+        state[name] = value === "all" ? "all" : Number(value);
+        await loadGraph(false);
+      } else if (name === "folder" || name === "tag") {
+        state[name] = value;
+        renderFilters();
+        renderRows();
+        await loadGraph(false);
+      } else if (name === "column") {
+        if (state.bubble) keepDraft();
+        state.column = state.column === value ? null : value;
+        // A column has no place on the work: the shell's box is the one for it.
+        if (state.column) tell("compose");
+      } else if (name === "node") await select(value);
+      else if (String(name).startsWith("see:")) await select(name.slice("see:".length));
+      else if (name === "seen") state.seenNodes = p.nodes;
+      tellShell();
+    },
+    say: async (text, { send = true } = {}) => {
+      const n = state.sel ? byId().get(state.sel) : null;
+      const anchor = n ? { node: n.id, name: n.name, column: state.column } : null;
+      try {
+        await act({ op: "new", anchor: anchor && { node: anchor.node, column: anchor.column }, text, send });
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+      if (send) tellSent([itemOf(anchor, text)]);
+      // The box beside the model is done with, unless it holds words of its own.
+      if (state.bubble && !(state.texts[state.bubble.key] ?? "").trim()) closeBubble();
+      return true;
+    },
+    thread: async (threadId, op, text) => {
+      if (op === "show") return void showThread(threadId);
+      if (!["reply", "edit", "resolve", "send", "unsend", "drop"].includes(op)) return false;
+      const x = state.threads.find((y) => y.id === threadId);
+      try {
+        await act(op === "reply" ? { op: "say", id: threadId, text, send: true } : op === "edit" ? { op, id: threadId, text } : { op, id: threadId });
+        if (x && (op === "reply" || op === "send")) tellSent([itemOf(x.anchor, op === "reply" ? text : lastOf(x).text)]);
+        return true;
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+    },
+    unpoint: () => {
+      keepDraft();
+      Object.assign(state, { active: null, sel: null, column: null });
+      if (state.mode === "focus" && p.nodes.length <= p.maxDraw) state.mode = "all";
+      const url = new URL(location.href);
+      url.searchParams.delete("node");
+      history.replaceState(null, "", url);
+      loadGraph(false);
+      loadNode(false);
+      renderRows();
+      tellShell();
+    },
+  };
+
   if (EMBED) {
     bubble.addEventListener("input", (e) => {
       if (!state.bubble || e.target.tagName !== "TEXTAREA") return;
@@ -1205,7 +1549,7 @@ async function showProject(id) {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        return void closeBubble();
+        return void (shell.on ? keepDraft() : closeBubble());
       }
       // Enter sends, Shift+Enter is a new line.
       const how = e.key === "Enter" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey ? "send" : keyAction(e);
@@ -1216,7 +1560,8 @@ async function showProject(id) {
     });
     bubble.addEventListener("submit", (e) => e.preventDefault());
     bubble.addEventListener("click", (e) => {
-      if (e.target.closest(".x")) closeBubble();
+      if (e.target.closest(".x")) shell.on ? keepDraft() : closeBubble();
+      else if (e.target.closest(".keep")) sendBubble("pend");
       else if (e.target.closest(".up")) sendBubble("send");
     });
     // The box follows its button when the model's pane scrolls or the window changes size.
@@ -1225,14 +1570,17 @@ async function showProject(id) {
     // Esc: the comment box first; nothing of the page's own left to close, the host's.
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
-      if (state.bubble) closeBubble();
-      else if (e.target.matches?.("input[type=search]") && e.target.value) return; // the field empties itself
+      if (state.bubble) shell.on ? keepDraft() : closeBubble();
+      else if (shell.on && state.active) {
+        state.active = null;
+        drawMarks();
+      } else if (e.target.matches?.("input[type=search]") && e.target.value) return; // the field empties itself
       else tell("escapeUnhandled");
       e.preventDefault();
     });
     window.tomeEmbed = {
       setTheme: (theme) => void applyTheme(theme),
-      closeBubble: () => void closeBubble(),
+      closeBubble: () => void (shell.on ? keepDraft() : closeBubble()),
       sendAll: () => void sendAll(),
       showPanel: (on) => void page.classList.toggle("panel-open", on ?? !page.classList.contains("panel-open")),
       // A model by its id or its name.
@@ -1240,6 +1588,7 @@ async function showProject(id) {
         const n = p.nodes.find((x) => x.id === model) ?? p.nodes.find((x) => x.name === model);
         if (n) select(n.id);
       },
+      ...(shell.on ? shellAsks : {}),
     };
   }
 
@@ -1255,6 +1604,7 @@ async function showProject(id) {
       if (state.editing && !inState("pending").some((x) => x.id === state.editing)) state.editing = null;
       renderPanel();
       renderBar();
+      if (shell.on) drawMarks();
     } catch {
       // The server is away for a moment: what was last read stays.
     }
@@ -1262,14 +1612,22 @@ async function showProject(id) {
 
   // -- keeping up --
 
-  if (!state.sel && p.nodes.length <= p.maxDraw) state.sel = (p.nodes.find((n) => n.failing) ?? p.nodes.find((n) => n.type === "plan"))?.id ?? null;
+  if (!state.sel && p.nodes.length <= p.maxDraw) state.sel = (p.nodes.find((n) => n.failing) ?? (shell.on ? null : p.nodes.find((n) => n.type === "plan")))?.id ?? null;
   if (innerWidth >= 1700 && !EMBED) page.classList.add("panel-open");
+  if (shell.on) {
+    const view = new URLSearchParams(location.search).get("view");
+    if (view) shellAsks.setView(view);
+    // Too many to draw and none chosen: the list is where to begin.
+    else if (state.mode === "focus" && !state.sel) shellAsks.setView("models");
+  }
   renderBar();
   renderFilters();
   renderRows();
   renderPanel();
   await Promise.all([loadGraph(true), loadNode(true), loadComments()]);
   reveal();
+  // The model chosen stays in sight, also when the shell's right column comes and goes.
+  if (EMBED && shell.on) addEventListener("resize", reveal);
   if (EMBED) {
     readyModels = p.nodes.filter((n) => n.type === "model").length;
     maybeReady();
@@ -1311,6 +1669,8 @@ async function showProject(id) {
     }
     if (EMBED && document.hidden) continue;
     await loadComments();
+    // A comment an agent took and says nothing of is not "working" for ever.
+    tellShell();
   }
 }
 

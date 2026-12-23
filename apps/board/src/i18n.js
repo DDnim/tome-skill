@@ -3,6 +3,19 @@
 import { EMBED, host } from "./embed.js";
 
 const zh = {
+  "Whole board": "整张画板",
+  "Board": "画板",
+  "State": "状态",
+  "Shapes": "图形数",
+  "Size": "大小",
+  "Connected": "连着",
+  "Pick an area": "框一块区域",
+  "Look at it": "看这里",
+  "Mark all as seen": "都看过了",
+  "{name} and {n} more": "{name} 等，另 {n} 个",
+  "{n} added": "加了 {n} 个",
+  "{n} edited": "改了 {n} 个",
+  "{n} removed": "删了 {n} 个",
   "Interact": "交互",
   "Comments": "评论",
   "Close": "关闭",
@@ -80,6 +93,19 @@ const zh = {
 };
 
 const ja = {
+  "Whole board": "ボード全体",
+  "Board": "ボード",
+  "State": "状態",
+  "Shapes": "図形の数",
+  "Size": "サイズ",
+  "Connected": "つながり",
+  "Pick an area": "範囲を選ぶ",
+  "Look at it": "これを見る",
+  "Mark all as seen": "すべて確認済みにする",
+  "{name} and {n} more": "{name} ほか {n} 個",
+  "{n} added": "{n} 個追加",
+  "{n} edited": "{n} 個変更",
+  "{n} removed": "{n} 個削除",
   "Interact": "インタラクション",
   "Comments": "コメント",
   "Close": "閉じる",

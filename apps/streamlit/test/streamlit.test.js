@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 // Its notes go to a folder of the test's own.
 process.env.TOME_STREAMLIT_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tome-streamlit-home-")));
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../skills/tome-streamlit/scripts");
-const { Apps, appFolder, cleanAnchor, Comments, handle, pythonCandidates, serve, shell, sourceOf, startApp, stopApp, threadState, withProbe } = await import(path.join(scripts, "app.mjs"));
+const { Apps, appFolder, cleanAnchor, codeOf, Comments, handle, pythonCandidates, serve, shell, sourceOf, startApp, stopApp, threadState, withProbe } = await import(path.join(scripts, "app.mjs"));
 
 const APP = `import streamlit as st
 
@@ -125,6 +125,7 @@ function ask(port, p) {
 
 test("an app embeds its page and finds an app's page by its .py file (/__tome/use, /__tome/works)", async () => {
   assert.equal(shell.embed, true);
+  assert.equal(shell.contract, 1, "an app may draw its shell around the page (docs/EMBED.md, sections 9–12)");
   const dir = appDir();
   const file = path.join(dir, "app.py");
   const app = new Apps().put({ id: Apps.idOf(file), file, cwd: dir, title: "Sales", python: "python3", streamlit: "1", args: [], at: "" });
@@ -137,12 +138,48 @@ test("an app embeds its page and finds an app's page by its .py file (/__tome/us
     const use = await ask(state.port, "/__tome/use");
     assert.equal(use.status, 200);
     assert.equal(use.body.embed, true);
+    assert.equal(use.body.shell, 1);
     const works = await ask(state.port, "/__tome/works");
     assert.equal(works.status, 200);
     assert.deepEqual(works.body.works.find((w) => w.root === file), work);
   } finally {
     await shell.stop();
   }
+});
+
+test("in a shell: what it asks is answered, its rules and paths are behind .shelled or shell.on", async () => {
+  const js = fs.readFileSync(path.join(scripts, "page/page.js"), "utf8");
+  // Asked for only in a shell: a server still running from before has no such file.
+  assert.match(js, /const shell = EMBED && host\?\.shell \? \(await import\("\/__tome\/embed\.js"\)\)\.shellOf\(host, tell\) : \{ on: false, tell\(\) \{\} \};/);
+  const asks = js.slice(js.indexOf("const shellAsks = {"), js.indexOf("// -- the bar's buttons and the keys --"));
+  for (const f of ["setMode", "act", "say", "thread", "unpoint"]) assert.match(asks, new RegExp(`^    ${f}: `, "m"), f);
+  for (const v of ["work", "tools", "mode", "selected", "threads", "changes"]) assert.match(js, new RegExp(`shell\\.tell\\("${v}"`), v);
+  const css = fs.readFileSync(path.join(scripts, "page/page.css"), "utf8");
+  const at = css.indexOf("/* -- in an app's shell");
+  assert.ok(at > 0 && !css.slice(0, at).includes(".shelled"));
+});
+
+test("the app's code: its file and the ones it loaded, one's text when asked for, nothing else", async () => {
+  const dir = appDir();
+  const file = path.join(dir, "app.py");
+  const app = new Apps().put({ id: Apps.idOf(file), file, cwd: dir, title: "t", python: "python3", streamlit: "1", args: [], at: "" });
+  fs.mkdirSync(path.join(dir, "lib"));
+  for (const f of ["lib/data.py", "lib/parts.py", "other.py"]) fs.writeFileSync(path.join(dir, f), `# ${f}\n`);
+  assert.deepEqual(codeOf(app).map((f) => f.name), ["app.py"], "before it ran: its file");
+  const notes = path.join(process.env.TOME_STREAMLIT_HOME, "apps", app.id, "sources.json");
+  fs.mkdirSync(path.dirname(notes), { recursive: true });
+  fs.writeFileSync(notes, JSON.stringify({ version: 1, files: [path.join(dir, "lib/data.py"), path.join(dir, "gone.py")], sessions: { s: { elements: { "[0,0]": { file: path.join(dir, "lib/parts.py"), line: 1 } } } } }));
+  const ctx = { build: "t", proxy: 1 };
+  const { files } = json(await handle(ctx, req("GET", `/api/code?id=${app.id}`)));
+  assert.deepEqual(files.map((f) => f.name), ["app.py", "lib/data.py", "lib/parts.py"]);
+  const one = (f) => handle(ctx, req("GET", `/api/code?${new URLSearchParams({ id: app.id, file: f })}`));
+  assert.equal(json(await one(files[1].file)).text, "# lib/data.py\n");
+  assert.equal((await one(path.join(dir, "other.py"))).status, 404, "not a file the app uses");
+  assert.equal((await one("/etc/hosts")).status, 404);
+  fs.writeFileSync(files[1].file, "# lib/data.py, changed\n");
+  const again = json(await handle(ctx, req("GET", `/api/code?id=${app.id}`))).files;
+  assert.notEqual(again[1].rev, files[1].rev);
+  assert.equal(again[2].rev, files[2].rev);
 });
 
 test("without ?embed=team nothing changes: every embedded rule and path is behind html.embed or EMBED", () => {
@@ -330,6 +367,8 @@ test("every word the page says has its 中文 and 日本語", () => {
 test("tome_run.py notes the line that made each element and block", { skip: PY ? false : "no Python with Streamlit", timeout: 120000 }, () => {
   const dir = appDir();
   const out = path.join(dir, "notes.json");
+  fs.writeFileSync(path.join(dir, "names.py"), "ROWS = 'rows'\n");
+  fs.appendFileSync(path.join(dir, "app.py"), "import names\n");
   const code = [
     "import sys",
     `sys.path.insert(0, ${JSON.stringify(scripts)})`,
@@ -342,6 +381,7 @@ test("tome_run.py notes the line that made each element and block", { skip: PY ?
   const r = spawnSync(PY, ["-c", code], { encoding: "utf8", timeout: 120000, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
   assert.equal(r.status, 0, r.stderr);
   const notes = JSON.parse(fs.readFileSync(out, "utf8"));
+  assert.deepEqual(notes.files.map((f) => path.basename(f)), ["app.py", "names.py"], "the app's own modules it loaded, none of Streamlit's");
   const els = Object.values(notes.sessions)[0].elements;
   const at = (p) => els[JSON.stringify(p)];
   assert.equal(at([0, 0]).type, "heading");

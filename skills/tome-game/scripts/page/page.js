@@ -1654,13 +1654,13 @@ async function showGame(id) {
       shell.tell("threads", shell.threads(state.threads, {
         active: state.active,
         listening: state.listening,
-        nameOf: (a) => (a ? { board: boardName(boardOf(a.board)) || a.board, where: a.whole ? "" : placeName(a), ...(a.replay ? { actions: [{ type: "button", id: "moment", label: t("Show that moment") }] } : {}) } : { board: "", where: "" }),
+        nameOf: (a) => (a ? { board: boardName(boardOf(a.board)) || a.board, where: a.whole ? "" : placeName(a), ...(a.replay ? { actions: [{ type: "button", id: "moment", label: t("Show that moment"), look: true }] } : {}) } : { board: "", where: "" }),
       }));
       const at = (x, y) => (x.at < y.at ? 1 : -1);
       shell.tell("changes", {
         items: [
           ...Object.entries(state.turned).map(([name, x]) => ({ id: `number:${name}`, title: name, where: d.boards.find((b) => b.kind === "tuning")?.file ?? "", at: x.at, before: String(short(x.before)), after: String(short(d.tuning[name] ?? standard(name))), actions: [{ type: "button", id: `back:${name}`, label: t("Put it back") }] })),
-          ...[...state.changed].map((f) => ({ id: f, title: boardName(boardOf(f)) || f, where: boardOf(f)?.file ?? "", at: state.changedAt[f] ?? "", actions: [{ type: "button", id: `see:${f}`, label: t("Look at it") }] })),
+          ...[...state.changed].map((f) => ({ id: f, title: boardName(boardOf(f)) || f, where: boardOf(f)?.file ?? "", at: state.changedAt[f] ?? "", actions: [{ type: "button", id: `see:${f}`, label: t("Look at it"), look: true }] })),
         ].sort(at),
         clear: { type: "button", id: "seen", label: t("Mark all as seen") },
       });

@@ -67,6 +67,11 @@ function t(text, values = {}) {
   return fill(tables[lang]?.[text] ?? text, values);
 }
 
+// In an app's shell (docs/EMBED.md, sections 9-12): what goes around the project is told to it as data; here are
+// the project, the pins, the box beside a place, and Changes (each proposal whole, before the person sends it).
+// Asked for only in a shell: a server that still runs from before this file has no such file.
+const shell = EMBED && host?.shell ? (await import("/__tome/embed.js")).shellOf(host, tell) : { on: false, tell() {} };
+
 // Embedded: the host hears `ready` once, when the project is drawn (or after a few seconds: GitHub may be slow).
 let toldReady = false;
 function sayReady() {
@@ -159,6 +164,8 @@ const gone = (text) => {
   root.innerHTML = `<div class="center"><div>${esc(text)}</div><a href="/">${esc(t("All projects"))}</a></div>`;
   sayReady();
 };
+/** The Board's name; in a shell another word for it in 中文 and 日本語 where the app has its own use for this one. */
+const boardName = () => (shell.on && lang !== "en" ? t("Board columns") : t("Board"));
 const pad = (n) => String(n).padStart(2, "0");
 const clock = (iso) => {
   const d = new Date(iso);
@@ -370,6 +377,11 @@ async function showProject(id) {
     savedBusy: null, // the view being asked
     savedBefore: null, // Board's columns and List's grouping before a view was picked
     updOpen: false, // the status update shown whole, with the earlier ones
+    hand: null, // in a shell: what the person has in hand: "item", "checked", "group", "finding", "part", "proposal", or null
+    held: null, // the part in hand: {key, kind, name}
+    pointer: null, // the place in hand, as a comment's: {items, part?, group?, label?, proposal?}
+    writing: false, // the box is beside it
+    seenChange: null, // the newest change on GitHub the person said they saw
   };
   // People's split and sum are remembered for this project in this browser (none when it keeps nothing).
   const KEPT = `tome-project:people:${id}`;
@@ -427,6 +439,16 @@ async function showProject(id) {
   const rail = $(".rail");
   const main = $(".main");
   const side = $(".side");
+  // In a shell: the filter's box, where the view's name is without one; the box beside a place.
+  const finder = document.createElement("label");
+  const bubble = document.createElement("div");
+  if (shell.on) {
+    finder.className = "finder";
+    finder.innerHTML = `<i class="ic search" aria-hidden="true"></i><input type="search" placeholder="${esc(t("Filter"))}" aria-label="${esc(t("Filter"))}">`;
+    bubble.className = "pin-bubble";
+    bubble.hidden = true;
+    $(".app").append(finder, bubble);
+  }
   const openThreads = () => state.threads.filter((x) => !x.resolved);
   const NARROW = matchMedia("(max-width: 899px)");
   const MID = matchMedia("(max-width: 1100px)");
@@ -438,7 +460,7 @@ async function showProject(id) {
   const panelShown = () => (MID.matches ? state.sideOpen : !sideOff);
   let bubbleTold = false;
   /** Embedded: whether a comment is being written on a place, in the Comments shown. */
-  const bubbleOpen = () => Boolean(state.draft) && state.side === "comments" && panelShown();
+  const bubbleOpen = () => (shell.on ? state.writing : Boolean(state.draft) && state.side === "comments" && panelShown());
   function tellBubble() {
     if (!EMBED || bubbleOpen() === bubbleTold) return;
     bubbleTold = !bubbleTold;
@@ -450,16 +472,17 @@ async function showProject(id) {
     if (EMBED) {
       if (state.sideOpen) sideOff = false;
       app.classList.toggle("side-off", sideOff);
+      if (shell.on) app.classList.toggle("deciding", changesShown());
       tellBubble();
     }
   }
   /** The views whose rows open an item whole in the middle (Now shows it beside its rows). */
-  const opensWhole = () => ["board", "list", "tree", "people"].includes(state.view);
+  const opensWhole = () => shell.on || ["board", "list", "tree", "people"].includes(state.view);
   /** Whether an item fills the middle (the open item of Board, List, Tree and People; on a narrow page, Now's too). */
   const whole = () => Boolean(state.open) && items.has(state.open) && (opensWhole() || NARROW.matches);
   for (const m of [NARROW, MID])
     m.addEventListener("change", () => {
-      if (!NARROW.matches && state.view === "now") state.open = null;
+      if (!shell.on && !NARROW.matches && state.view === "now") state.open = null;
       renderMain();
     });
   const inState = (st) => openThreads().filter((x) => commentState(x) === st);
@@ -500,8 +523,22 @@ async function showProject(id) {
       .filter((g) => g.items.length);
   const pinsOf = () => {
     const pins = new Map();
-    for (const x of openThreads()) for (const i of x.anchor?.items ?? []) pins.set(i.key, x.n);
+    // In a shell a comment on a group has its pin on the group's head, when that is in sight.
+    for (const x of openThreads()) if (!(shell.on && x.anchor?.group?.view === state.view)) for (const i of x.anchor?.items ?? []) pinned(pins, i.key, x);
     return pins;
+  };
+  const pinned = (pins, key, x) => pins.set(key, [...(pins.get(key) ?? []), x]);
+  const PIN_LOOK = { pending: " pending", working: " working", taken: " taken", answered: " replied" };
+  /** The pin of the comments at one place: the last one's number; in a shell each its own, looking as it does in the shell's list, and it opens it there. */
+  const pinTag = (xs) => {
+    if (!shell.on) return `<span class="pin">${xs[xs.length - 1].n}</span>`;
+    const { items: told } = shell.threads(xs, { nameOf: () => ({}) });
+    return told.map((x) => `<button type="button" class="pin${PIN_LOOK[x.state] ?? ""}${x.id === state.active ? " on" : ""}" data-pin="${esc(x.id)}" aria-label="${esc(`${t("Comments")} ${x.n}`)}">${x.n}</button>`).join("");
+  };
+  /** In a shell: the pins of the comments on a group of Now or List, on its head. */
+  const groupPins = (is) => {
+    const xs = shell.on ? openThreads().filter((x) => x.anchor?.group?.view === state.view && is(x.anchor.group)) : [];
+    return xs.length ? pinTag(xs) : "";
   };
 
   // -- what the agent proposed: nothing of it is on GitHub until the person applies it in Changes --
@@ -580,6 +617,7 @@ async function showProject(id) {
     }
     state.propCur = pid;
     state.propFocus = true;
+    if (shell.on) inHand("proposal");
     lightProposal();
     layout();
     renderTop();
@@ -905,28 +943,29 @@ async function showProject(id) {
     const total = groups.reduce((n, g) => n + g.items.length, 0);
     state.order = groups.flatMap((g) => g.items);
     if (state.sel && !state.order.includes(state.sel) && !items.has(state.sel)) state.sel = null;
-    if (!state.sel && state.order.length) state.sel = state.order[0];
+    // In a shell nothing is in hand until the person points at it.
+    if (!state.sel && state.order.length && !shell.on) state.sel = state.order[0];
     const rows = groups
       .map((g) => {
         const sel = state.group?.group.view === "now" && state.group.group.id === g.id;
         return (
-          `<h3 class="grp${sel ? " sel" : ""}" data-group="${esc(g.id)}">${esc(NOW_LABEL[state.who][g.id](p))} <span class="n">${g.items.length}</span>${sel ? `<span class="sp"></span><span>${esc(t("C · comment on this group"))}</span>` : ""}</h3>` +
+          `<h3 class="grp${sel ? " sel" : ""}" data-group="${esc(g.id)}">${esc(NOW_LABEL[state.who][g.id](p))} <span class="n">${g.items.length}</span>${groupPins((x) => x.id === g.id && x.who === state.who)}${sel ? `<span class="sp"></span><span class="hint-c">${esc(t("C · comment on this group"))}</span>` : ""}</h3>` +
           g.items
             .map((k) => {
               const i = items.get(k);
-              return `<div class="row${k === state.sel ? " sel" : ""}${state.lit.has(k) ? " lit" : ""}" data-key="${esc(k)}">${iconOf(i)}<span class="t"><span class="tt">${esc(i.title)}</span>${roTag(i)}${propTags(k)}</span><span class="age">${pins.has(k) ? `<span class="pin">${pins.get(k)}</span>` : ""}${esc(ago(i.updatedAt))}</span><span class="m">${metaOf(i)}</span></div>`;
+              return `<div class="row${k === state.sel ? " sel" : ""}${state.lit.has(k) ? " lit" : ""}" data-key="${esc(k)}">${iconOf(i)}<span class="t"><span class="tt">${esc(i.title)}</span>${roTag(i)}${propTags(k)}</span><span class="age">${pins.has(k) ? `${pinTag(pins.get(k))}` : ""}${esc(ago(i.updatedAt))}</span><span class="m">${metaOf(i)}</span></div>`;
             })
             .join("")
         );
       })
       .join("");
-    main.className = "main split";
+    main.className = shell.on ? "main" : "main split";
     main.innerHTML =
       `<section class="list" aria-label="${esc(t("Now"))}"><div class="lhead"><b class="h">${esc(t("Now"))}</b><span class="dim">${esc(t("{n} wait for you", { n: total }))}</span>${filterChips()}<span class="sp"></span><span class="seg"><button class="${state.who === "me" ? "on" : ""}" data-who="me">${esc(t("Me"))}</button><button class="${state.who === "everyone" ? "on" : ""}" data-who="everyone">${esc(t("Everyone"))}</button></span></div>` +
       banner() +
       `<div class="rows">${rows || `<div class="empty">${esc(p.syncedAt ? t("Nothing waits for you.") : p.error ? "" : t("Reading GitHub…"))}</div>`}</div></section>` +
-      `<article class="read" aria-label="${esc(t("The chosen item"))}"></article>`;
-    renderDetail(main.querySelector(".read"));
+      (shell.on ? "" : `<article class="read" aria-label="${esc(t("The chosen item"))}"></article>`);
+    if (!shell.on) renderDetail(main.querySelector(".read"));
   }
 
   // List: one line an item, grouped.
@@ -1006,7 +1045,7 @@ async function showProject(id) {
     const row = (i) => {
       const prc = prCell(i);
       const mid = p.kind === "project" ? fields.map((f) => `<span class="cs">${esc(i.fields?.[f.name] ?? "")}</span>`).join("") : `<span class="cs">${(i.labels ?? []).map((l) => `<span class="chip">${esc(l)}</span>`).join("")}</span>`;
-      return `<div class="tr${i.key === state.sel ? " sel" : ""}${state.checked.has(i.key) ? " checked" : ""}${state.lit.has(i.key) ? " lit" : ""}" data-key="${esc(i.key)}"><button class="cb${state.checked.has(i.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? "—" : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${propTags(i.key)}${pins.has(i.key) ? `<span class="pin">${pins.get(i.key)}</span>` : ""}</span>${mid}<span class="who">${i.assignees?.[0] ? avatar(i.assignees[0]) : ""}</span><span class="prc">${prc}</span><span class="age">${esc(ago(i.updatedAt))}</span></div>`;
+      return `<div class="tr${i.key === state.sel ? " sel" : ""}${state.checked.has(i.key) ? " checked" : ""}${state.lit.has(i.key) ? " lit" : ""}" data-key="${esc(i.key)}"><button class="cb${state.checked.has(i.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? "—" : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${propTags(i.key)}${pins.has(i.key) ? `${pinTag(pins.get(i.key))}` : ""}</span>${mid}<span class="who">${i.assignees?.[0] ? avatar(i.assignees[0]) : ""}</span><span class="prc">${prc}</span><span class="age">${esc(ago(i.updatedAt))}</span></div>`;
     };
     const ghead = (g) => {
       const sel = state.group?.group.view === "list" && state.group.group.by === state.groupBy && state.group.group.value === (g.value ?? null);
@@ -1015,7 +1054,7 @@ async function showProject(id) {
         const total = g.ms.open + g.ms.closed;
         extra = `${g.ms.dueOn ? `<small>${esc(t("due {date}", { date: day(g.ms.dueOn) }))}</small>` : `<small>${esc(t("no date"))}</small>`}<div class="bar"><i style="width:${total ? Math.round((g.ms.closed / total) * 100) : 0}%"></i></div><small>${esc(t("{a} open · {b} closed", { a: g.ms.open, b: g.ms.closed }))}</small>`;
       }
-      return `<div class="gh${sel ? " sel" : ""}" data-gvalue="${esc(JSON.stringify(g.value ?? null))}"><b>${esc(g.label)}</b>${extra}<small>${esc(t("{n} here", { n: g.items.length }))}</small><span class="sp"></span>${sel ? `<small>${esc(t("C · comment on this group"))}</small>` : ""}</div>`;
+      return `<div class="gh${sel ? " sel" : ""}" data-gvalue="${esc(JSON.stringify(g.value ?? null))}"><b>${esc(g.label)}</b>${extra}<small>${esc(t("{n} here", { n: g.items.length }))}</small>${groupPins((x) => (x.by ?? null) === (state.groupBy === "none" ? null : state.groupBy) && (x.value ?? null) === (g.value ?? null))}<span class="sp"></span>${sel ? `<small class="hint-c">${esc(t("C · comment on this group"))}</small>` : ""}</div>`;
     };
     main.className = "main";
     main.innerHTML =
@@ -1091,13 +1130,13 @@ async function showProject(id) {
     const byField = d.by.kind === "field";
     const pins = pinsOf();
     const blockPins = new Map();
-    for (const x of openThreads()) if (x.anchor?.group?.view === "people") blockPins.set(groupKey(x.anchor.group), x.n);
+    for (const x of openThreads()) if (x.anchor?.group?.view === "people") pinned(blockPins, groupKey(x.anchor.group), x);
     const it = p.kind === "project" ? (p.project?.fields ?? []).find((f) => f.type === "iteration")?.name ?? null : null;
     const cols = [d.field ? "112px 34px" : "112px", it ? "84px" : "", "150px"].filter(Boolean).join(" ");
     // A bar is full for the block with the largest sum (with no field summed: the most open).
     const scale = Math.max(1e-9, ...d.people.map((x) => (d.field ? x.sum : x.open)));
     const order = [];
-    const cells = (i) => `<button class="cb${state.checked.has(i.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? "—" : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${pins.has(i.key) ? `<span class="pin">${pins.get(i.key)}</span>` : ""}</span>`;
+    const cells = (i) => `<button class="cb${state.checked.has(i.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? "—" : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${pins.has(i.key) ? `${pinTag(pins.get(i.key))}` : ""}</span>`;
     const trClass = (k, more = "") => `tr p${more}${k === state.sel ? " sel" : ""}${state.checked.has(k) ? " checked" : ""}${state.lit.has(k) ? " lit" : ""}`;
     const estCell = (r, i) => (!d.field ? "" : r.estimate === null ? `<span class="est${i.kind !== "pr" ? " none" : " dim"}">–</span>` : `<span class="est">${esc(num(r.estimate))}</span>`);
     const rowOf = (r) => {
@@ -1135,7 +1174,7 @@ async function showProject(id) {
           ? `<button class="unfold" data-more="${esc(key)}" data-to="${limit ? 0 : 12}">${esc(limit ? t("Show less") : t("Show {n}", { n: x.open }))}</button>`
           : ""
         : `<div class="lb">${x.stages.map((s) => ((d.field ? s.sum : s.count) > 0 ? `<i class="${stageClass(s.stage, d)}" style="width:${(((d.field ? s.sum : s.count) / scale) * 100).toFixed(2)}%"></i>` : "")).join("")}</div>`;
-      const pin = blockPins.has(key) ? `<span class="pin">${blockPins.get(key)}</span>` : "";
+      const pin = blockPins.has(key) ? `${pinTag(blockPins.get(key))}` : "";
       const color = OPTION_COLORS.includes(x.color) ? x.color.toLowerCase() : "gray";
       const face = none ? `<span class="av">–</span>` : byField ? `<span class="av opt o-${color}"></span>` : avatar(x.who);
       let html =
@@ -1238,7 +1277,7 @@ async function showProject(id) {
     if (!d) return waiting(t("Board"), state.board);
     const pins = pinsOf();
     const colPins = new Map();
-    for (const x of openThreads()) if (x.anchor?.group?.view === "board") colPins.set(JSON.stringify([x.anchor.group.by === "stage" ? "stage" : x.anchor.group.by, x.anchor.group.value ?? null]), x.n);
+    for (const x of openThreads()) if (x.anchor?.group?.view === "board") pinned(colPins, JSON.stringify([x.anchor.group.by === "stage" ? "stage" : x.anchor.group.by, x.anchor.group.value ?? null]), x);
     // Looks like a duplicate (Review's hint): the other one, on the card.
     const dups = new Map();
     for (const f of p.review ?? []) if (f.rule === "looks-duplicate" && f.items.length === 2) for (const [a, b] of [f.items, [...f.items].reverse()]) dups.set(a, b);
@@ -1275,7 +1314,7 @@ async function showProject(id) {
       const who = (i.assignees ?? []).slice(0, 3).map(avatar).join("");
       return (
         `<div class="card${c.key === state.sel ? " sel" : ""}${state.checked.has(c.key) ? " checked" : ""}${state.lit.has(c.key) ? " lit" : ""}${c.behind ? " behind" : ""}${st !== "open" && st !== "draft" ? " shut" : ""}" data-key="${esc(c.key)}">` +
-        `<div class="h"><button class="cb${state.checked.has(c.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? t("Draft") : ref(i))}</span>${pins.has(c.key) ? `<span class="pin">${pins.get(c.key)}</span>` : ""}<span class="avs">${who}</span></div>` +
+        `<div class="h"><button class="cb${state.checked.has(c.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button>${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? t("Draft") : ref(i))}</span>${pins.has(c.key) ? `${pinTag(pins.get(c.key))}` : ""}<span class="avs">${who}</span></div>` +
         `<div class="t">${esc(i.title)}${roTag(i)}</div>` +
         (chips.length ? `<div class="f">${chips.join("")}</div>` : "") +
         `<div class="x">${facts.join(" ")}</div></div>`
@@ -1287,7 +1326,7 @@ async function showProject(id) {
         const key = colKey(d, c);
         const folded = colFolded(d, c);
         const sel = state.group?.group.view === "board" && JSON.stringify([state.group.group.by, state.group.group.value ?? null]) === key;
-        const pin = colPins.has(key) ? `<span class="pin">${colPins.get(key)}</span>` : "";
+        const pin = colPins.has(key) ? `${pinTag(colPins.get(key))}` : "";
         const name = colName(d, c);
         const hint = d.by.kind === "stage" ? BOARD_HINT[c.value]?.(d) ?? "" : "";
         const fold = `<button class="cf" data-colfold="${n}" aria-label="${esc(folded ? t("Unfold") : t("Fold"))}" aria-expanded="${folded ? "false" : "true"}"><i class="ic chev${folded ? " r" : ""}" aria-hidden="true"></i></button>`;
@@ -1340,8 +1379,8 @@ async function showProject(id) {
     const d = state.tree?.data;
     if (!d) return waiting(t("Tree"), state.tree);
     const pins = pinsOf();
-    const groupPins = new Map();
-    for (const x of openThreads()) if (x.anchor?.group?.view === "tree") groupPins.set(x.anchor.group.parent, x.n);
+    const parentPins = new Map();
+    for (const x of openThreads()) if (x.anchor?.group?.view === "tree") pinned(parentPins, x.anchor.group.parent, x);
     const chosen = state.group?.group.view === "tree" ? new Set(state.group.items) : new Set();
     const kids = new Map();
     for (const r of d.rows) if (r.parent) (kids.get(r.parent) ?? kids.set(r.parent, []).get(r.parent)).push(r);
@@ -1365,11 +1404,11 @@ async function showProject(id) {
       const folded = state.treeFold.has(r.key);
       const car = parent ? `<button class="car" data-car="${esc(r.key)}" aria-label="${esc(folded ? t("Unfold") : t("Fold"))}" aria-expanded="${folded ? "false" : "true"}"><i class="ic chev${folded ? " r" : ""}" aria-hidden="true"></i></button>` : `<span class="car"></span>`;
       const pr = r.progress;
-      const gp = groupPins.has(r.key) ? `<span class="pin">${groupPins.get(r.key)}</span>` : "";
+      const gp = parentPins.has(r.key) ? `${pinTag(parentPins.get(r.key))}` : "";
       const prog = pr ? `<span class="prog${r.items ? " can" : ""}"${r.items ? ` data-prog="${esc(r.key)}" title="${esc(t("Shift-click: this and the open items under it"))}"` : ""}><span class="bar"><i style="width:${pr.total ? Math.round((pr.completed / pr.total) * 100) : 0}%"></i></span><span>${esc(t("{a} of {b}", { a: pr.completed, b: pr.total }))}</span>${gp}</span>` : `<span class="prog">${gp}</span>`;
       return (
         `<div class="tr tn${r.key === state.sel ? " sel" : ""}${state.checked.has(r.key) ? " checked" : ""}${state.lit.has(r.key) || chosen.has(r.key) ? " lit" : ""}${r.context ? " ctx" : ""}${shut || i.state !== "open" ? " shut" : ""}" data-key="${esc(r.key)}" ${ind}>` +
-        `<button class="cb${state.checked.has(r.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button><span class="tw">${car}${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? t("Draft") : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${propTags(r.key)}${pins.has(r.key) ? `<span class="pin">${pins.get(r.key)}</span>` : ""}</span></span>` +
+        `<button class="cb${state.checked.has(r.key) ? " on" : ""}" aria-label="${esc(t("Select"))}"></button><span class="tw">${car}${iconOf(i)}<span class="no">${esc(i.kind === "draft" ? t("Draft") : ref(i))}</span><span class="t"><span>${esc(i.title)}</span>${roTag(i)}${propTags(r.key)}${pins.has(r.key) ? `${pinTag(pins.get(r.key))}` : ""}</span></span>` +
         `${prog}<span class="who">${i.assignees?.[0] ? avatar(i.assignees[0]) : ""}</span><span class="age">${esc(ago(i.updatedAt))}</span></div>`
       );
     };
@@ -1416,6 +1455,10 @@ async function showProject(id) {
         el.scrollLeft = left;
       }
     }
+    if (shell.on) {
+      repoint();
+      markPlace();
+    }
     if (EMBED) {
       // One item shown whole: Esc closes it before the host's own.
       const alone = whole();
@@ -1449,6 +1492,8 @@ async function showProject(id) {
   }
 
   main.addEventListener("click", (e) => {
+    const pin = e.target.closest("[data-pin]");
+    if (pin) return void showThread(pin.dataset.pin);
     const proposed = e.target.closest(".prop-tag, .tn.proposed, .prop-ln");
     if (proposed) return void focusProposal(proposed.dataset.prop);
     const marked = e.target.closest(".mark-tag[data-mark-item]");
@@ -1618,7 +1663,8 @@ async function showProject(id) {
     }
     if (tr) {
       state.part = null;
-      if (opensWhole() ? state.sel === tr.dataset.key || e.target.closest(".t") : NARROW.matches) state.open = tr.dataset.key;
+      // In a shell the box beside a place takes the keys: a click on a row begins a comment there, on its name (or again) opens it.
+      if (opensWhole() ? state.sel === tr.dataset.key || onName(e.target) || (shell.on && SLIM.matches) : NARROW.matches) state.open = tr.dataset.key;
       choose(tr.dataset.key);
     }
   });
@@ -1640,14 +1686,18 @@ async function showProject(id) {
     state.part = part ? { key: part.dataset.key, kind: part.dataset.part, name: part.dataset.name } : null;
   });
 
+  /** On an item's name; in a shell the room beside a row's name is the row's. */
+  const onName = (el) => Boolean(el.closest(".t")) && !(shell.on && el.matches(".tr .t, .row .t"));
   function toggle(key) {
     state.touched = true;
+    if (shell.on) inHand("checked");
     if (state.checked.has(key)) state.checked.delete(key);
     else state.checked.add(key);
   }
   function choose(key) {
     state.moved = key;
     state.sel = key;
+    if (shell.on) inHand("item");
     state.propFocus = false;
     renderMain();
     loadDetail(key);
@@ -1675,9 +1725,14 @@ async function showProject(id) {
     const el = main.querySelector(".read");
     if (el) renderDetail(el, whole());
   }
+  /** In a shell: the pins of the comments on the item itself, on its head. */
+  const itemPins = (key) => {
+    const xs = openThreads().filter((x) => !x.anchor?.part && !x.anchor?.group && x.anchor?.items?.some((i) => i.key === key));
+    return xs.length ? pinTag(xs) : "";
+  };
   const anchorPins = (key) => {
     const out = new Map();
-    for (const x of openThreads()) if (x.anchor?.part && x.anchor.items?.[0]?.key === key) out.set(`${x.anchor.part.kind}:${x.anchor.part.name}`, x.n);
+    for (const x of openThreads()) if (x.anchor?.part && x.anchor.items?.[0]?.key === key) pinned(out, `${x.anchor.part.kind}:${x.anchor.part.name}`, x);
     return out;
   };
   function renderDetail(el, inList = false) {
@@ -1697,15 +1752,15 @@ async function showProject(id) {
     const st = x.kind === "pr" && x.state === "open" && x.draft ? "draft" : x.state;
     const partLine = (kind, name, inner, extra = "") => {
       const k = `${kind}:${name}`;
-      return `<div class="ln${pins.has(k) ? " pinned" : ""}" data-part="${esc(kind)}" data-name="${esc(name)}" data-key="${esc(key)}"${extra}>${inner}<span class="hint">${esc(t("C · comment on this"))}</span>${pins.has(k) ? `<span class="pin">${pins.get(k)}</span>` : ""}</div>`;
+      return `<div class="ln${pins.has(k) ? " pinned" : ""}" data-part="${esc(kind)}" data-name="${esc(name)}" data-key="${esc(key)}"${extra}>${inner}<span class="hint">${esc(t("C · comment on this"))}</span>${pins.has(k) ? `${pinTag(pins.get(k))}` : ""}</div>`;
     };
     const refLine = (r) => `<div class="ln">${iconOf({ kind: r.key?.includes("#") && items.get(r.key)?.kind === "pr" ? "pr" : "issue", state: r.state })}<span>${esc(refOfKey(r.key))} ${esc(r.title ?? "")}</span><span class="r">${esc(r.state ?? "")}</span></div>`;
-    const back = { now: () => t("Now"), board: () => t("Board"), tree: () => t("Tree"), people: () => t("People") }[state.view]?.() ?? t("List");
+    const back = { now: () => t("Now"), board: () => boardName(), tree: () => t("Tree"), people: () => t("People") }[state.view]?.() ?? t("List");
     let html = inList ? `<div class="backline"><button class="back-to-list">‹ ${esc(back)}</button><span>${esc(t("Esc"))}</span></div>` : "";
     // Merge… on an open pull request that can merge: a proposal of the person's, sent by its own button in Changes (this computer only).
     const canMerge = x.kind === "pr" && x.state === "open" && !x.draft && x.mergeable !== "CONFLICTING" && !readOnly(i);
     const mergeBtn = !canMerge ? "" : LOCAL ? `<button class="sbtn own-merge" data-own-merge="${esc(key)}">${esc(t("Merge…"))}</button>` : `<button class="sbtn own-merge" disabled title="${esc(t("Only on this computer: what cannot be taken back is not sent from a shared page."))}">${esc(t("Merge… only on this computer"))}</button>`;
-    html += `<div class="kind"><span class="state ${esc(st)}">${iconOf(x)}${esc((STATE_WORD[st] ?? (() => st))())}</span><code>${esc(x.kind === "draft" ? t("Draft item") : `${x.repo.split("/")[1]} #${x.number}`)}</code><span class="sp"></span>${mergeBtn}${EMBED ? `<button class="sbtn comment-item" data-comment="${esc(key)}">${esc(t("Comment"))}</button>` : ""}${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">GitHub <i class="ic out" aria-hidden="true"></i></a>` : ""}</div>`;
+    html += `<div class="kind"><span class="state ${esc(st)}">${iconOf(x)}${esc((STATE_WORD[st] ?? (() => st))())}</span><code>${esc(x.kind === "draft" ? t("Draft item") : `${x.repo.split("/")[1]} #${x.number}`)}</code>${shell.on ? itemPins(key) : ""}<span class="sp"></span>${mergeBtn}${EMBED ? `<button class="sbtn comment-item" data-comment="${esc(key)}">${esc(t("Comment"))}</button>` : ""}${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">GitHub <i class="ic out" aria-hidden="true"></i></a>` : ""}</div>`;
     html += `<h1>${esc(x.title)}</h1>`;
     html += `<div class="by">${x.kind === "pr" ? esc(t("{who} · {head} → {base} · updated {ago} ago", { who: x.author, head: x.head ?? "", base: x.base ?? "", ago: ago(x.updatedAt) })) : esc(t("{who} · opened {ago} ago · updated {ago2} ago", { who: x.author, ago: ago(x.createdAt), ago2: ago(x.updatedAt) }))}</div>`;
     const facts = [];
@@ -1782,6 +1837,7 @@ async function showProject(id) {
         mine.map((y) => `<div class="ln prop-ln" data-prop="${esc(y.id)}">${y.do === "comment" ? `${avatar(p.viewer)}<span>${esc(t("Your reply, proposed"))} · ${esc(y.id)}<span class="said">${esc(y.content?.body ?? "")}</span></span>` : `<span>${esc(y.what)} · ${esc(y.id)}</span>`}</div>`).join(""),
       );
     el.innerHTML = html;
+    if (shell.on) markPlace();
     // A failing job's log says why at its end (its last error): each log box starts there.
     for (const log of el.querySelectorAll(".log")) log.scrollTop = log.scrollHeight;
   }
@@ -1789,6 +1845,7 @@ async function showProject(id) {
   // -- the side panel --
 
   function renderSide() {
+    if (shell.on && state.side !== "changes") return tellShell();
     if (state.side === "review") return renderReview();
     if (state.side === "changes") return renderChanges();
     renderComments();
@@ -1819,6 +1876,16 @@ async function showProject(id) {
     if (lacks) html += `<div class="cap">${esc(t("This GitHub"))}</div><div class="gnote">${esc(lacks)}</div>`;
     html += `</div><div class="keys"><span><kbd>↵</kbd> ${esc(t("Show them"))}</span><span><kbd>C</kbd> ${esc(t("Comment on them"))}</span></div>`;
     side.innerHTML = html;
+  }
+  /** Cards behind the facts, moved now: sent by this page's server, each in Changes with Undo. */
+  async function moveThem(f) {
+    try {
+      const r = await api.markMove(id, f.moves.map(({ item, from, to }) => ({ item, from, to })));
+      say([r.started?.length ? t("Moving {n}: each is in Changes, with Undo.", { n: r.started.length }) : "", ...(r.refused ?? []).map((x) => `${refOfKey(x.item ?? "")}: ${markRefused(x.code, t)}`)].filter(Boolean).join(" · "));
+    } catch (err) {
+      say(err.message);
+    }
+    return refresh();
   }
   function findingGroup(f) {
     return { group: { view: "review", rule: f.rule, ...(f.repo ? { repo: f.repo } : {}), ...(f.milestone ? { milestone: f.milestone } : {}), ...(f.rule === "looks-duplicate" ? { items: f.items } : {}) }, label: `${t("Review")}: ${RULE_LABEL[f.rule]?.(f) ?? f.rule}${f.milestone ? ` · ${f.milestone}` : ""}`, items: f.items };
@@ -1960,6 +2027,7 @@ async function showProject(id) {
   }
   /** The countdown of an unclear one, each second the page looks; when it ends, it can be checked again. */
   function tickRetry() {
+    if (shell.on) tellShell();
     if (state.side === "comments") return void tickMarks();
     if (state.side !== "changes") return;
     if (ownProps().some((x) => x.retryAt && Date.parse(x.retryAt) > Date.now() - 3000) && !state.ownOpen) return void renderChanges();
@@ -2015,6 +2083,10 @@ async function showProject(id) {
     side.innerHTML = html;
     const scroll = side.querySelector(".scroll");
     if (scroll && was) scroll.scrollTop = was;
+    if (shell.on) {
+      repoint();
+      tellShell();
+    }
   }
   /** Sends the checked proposals: the server's process sends them one by one, exactly as shown (their rev). */
   async function applyChecked() {
@@ -2061,6 +2133,7 @@ async function showProject(id) {
     if (!order.length) return;
     const at = order.indexOf(state.propCur);
     state.propCur = order[Math.max(0, Math.min(order.length - 1, at < 0 ? 0 : at + d))];
+    if (shell.on) inHand("proposal");
     lightProposal();
     renderChanges();
     side.querySelector(`.op[data-prop="${CSS.escape(state.propCur)}"]`)?.scrollIntoView({ block: "nearest" });
@@ -2167,6 +2240,7 @@ async function showProject(id) {
     side.querySelector(`.mark-entry[data-mark-item="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest" });
   }
   function renderComments() {
+    if (shell.on) return tellShell();
     const focused = document.activeElement?.closest?.(".composer")?.dataset.key;
     const caret = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
     const pending = inState("pending").sort(byQueue);
@@ -2222,6 +2296,7 @@ async function showProject(id) {
   }
   /** Starts a comment on what is chosen: a part of an item, the checked items, a group, a finding, or the chosen item (embedded: `only`, that item). */
   function startComment(only = null) {
+    if (shell.on) return void writeHere(only);
     // A comment that was started and not sent, and the person went on to an item it is not about: the checks or the
     // group it was started from are let go (unless they changed them since), so this one is about what is chosen now.
     const old = state.draft;
@@ -2269,7 +2344,7 @@ async function showProject(id) {
   }
   // Embedded: what was sent to the agent's queue, as the host shows it: which part of the project (the repo, or
   // the view a group is of) and where (the item in words, its part, the group, the proposal).
-  const VIEW_NAME = { now: () => t("Now"), list: () => t("List"), board: () => t("Board"), tree: () => t("Tree"), people: () => t("People"), review: () => t("Review") };
+  const VIEW_NAME = { now: () => t("Now"), list: () => t("List"), board: () => boardName(), tree: () => t("Tree"), people: () => t("People"), review: () => t("Review") };
   const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
   function sentItem(x) {
     const a = x.anchor;
@@ -2286,6 +2361,8 @@ async function showProject(id) {
     const sent = threads.filter((x) => x?.sent).slice(0, 20);
     if (sent.length) tell("commentsSent", { items: sent.map(sentItem) });
   }
+  /** The place of a comment being written, as the server takes it (null: the whole project). */
+  const anchorOf = (draft) => (draft ? { items: draft.items, ...(draft.part ? { part: draft.part } : {}), ...(draft.group ? { group: draft.group, label: draft.label } : {}), ...(draft.proposal ? { proposal: draft.proposal } : {}) } : null);
   async function submit(key, how) {
     const text = (state.texts[key] ?? "").trim();
     if (!text) return void (how === "all" && sendAll());
@@ -2295,8 +2372,7 @@ async function showProject(id) {
     try {
       if (key === "new") {
         state.draft = null;
-        const anchor = draft ? { items: draft.items, ...(draft.part ? { part: draft.part } : {}), ...(draft.group ? { group: draft.group, label: draft.label } : {}), ...(draft.proposal ? { proposal: draft.proposal } : {}) } : null;
-        const r = await act({ op: "new", anchor, text, send });
+        const r = await act({ op: "new", anchor: anchorOf(draft), text, send });
         if (send) tellSent([r?.thread]);
         if (EMBED && !hostPanel) {
           hidePanel();
@@ -2320,6 +2396,7 @@ async function showProject(id) {
   }
   /** Everything not sent yet: the person's marks (this page's server sends them) and their pending comments (to the agent). */
   async function sendAll() {
+    if (shell.on) return void (await sendKept());
     const picks = sendableMarks(p.marks);
     if (picks.length) await sendMarks(picks);
     if (inState("pending").length) tellSent((await act({ op: "send-all" }))?.threads ?? []);
@@ -2390,6 +2467,7 @@ async function showProject(id) {
         hidePanel();
         hostPanel = false;
       }
+      if (shell.on) return void closeChanges();
       layout();
       return void (EMBED && renderTop());
     }
@@ -2408,13 +2486,7 @@ async function showProject(id) {
       const f = p.review?.[state.finding];
       if (!f?.moves?.length) return;
       moveThese.disabled = true;
-      try {
-        const r = await api.markMove(id, f.moves.map(({ item, from, to }) => ({ item, from, to })));
-        say([r.started?.length ? t("Moving {n}: each is in Changes, with Undo.", { n: r.started.length }) : "", ...(r.refused ?? []).map((x) => `${refOfKey(x.item ?? "")}: ${markRefused(x.code, t)}`)].filter(Boolean).join(" · "));
-      } catch (err) {
-        say(err.message);
-      }
-      return void refresh();
+      return void moveThem(f);
     }
     const ownOpen = e.target.closest("[data-own-open]");
     if (ownOpen) return void openOwn(ownOpen.dataset.ownOpen);
@@ -2484,6 +2556,7 @@ async function showProject(id) {
     if (op && !e.target.closest("a, button, textarea")) {
       state.propCur = op.dataset.prop;
       state.propFocus = true;
+      if (shell.on) inHand("proposal");
       lightProposal();
       return void renderChanges();
     }
@@ -2583,7 +2656,8 @@ async function showProject(id) {
   }
   /** Opens a key's picker on the checked items, else the chosen one; false when there is none. */
   function openPicker(kind, field = null) {
-    const keys = targetsOf(state.checked, state.open ?? state.sel).filter((k) => items.has(k));
+    // In a shell, what is in hand: the checked ones only while they are.
+    const keys = targetsOf(shell.on && state.hand !== "checked" ? new Set() : state.checked, state.open ?? state.sel).filter((k) => items.has(k));
     if (!keys.length) return false;
     if (kind === "field" && p.kind !== "project") {
       say(t("S and ⇧S set a GitHub Project's fields; these are repos."));
@@ -2719,13 +2793,767 @@ async function showProject(id) {
     if (state.picker && !pickerEl.contains(e.target)) closePicker();
   });
 
+  // -- in a shell: what the person has in hand, the box beside it, what the shell is told and what it asks for (docs/EMBED.md, sections 10-12) --
+
+  const SLIM = matchMedia("(max-width: 699px)");
+  /** One thing is in hand at a time; the checked items stay checked. */
+  function inHand(what) {
+    state.hand = what;
+    if (what !== "group") state.group = null;
+    if (what !== "part") state.held = null;
+    if (what !== "finding") state.finding = null;
+    state.lit = new Set();
+  }
+  /** A Review finding by what it is: its place in the list changes as GitHub is read again. */
+  const findKey = (f) => JSON.stringify([f.rule, f.repo ?? "", f.milestone ?? "", ...(f.rule === "looks-duplicate" ? f.items : [])]).slice(0, 380);
+  const findingNow = () => (state.hand === "finding" ? (p.review ?? []).find((f) => findKey(f) === state.finding) ?? null : null);
+  function handPlace() {
+    if (state.hand === "part" && state.held && items.has(state.held.key)) return { items: [state.held.key], part: { kind: state.held.kind, name: state.held.name } };
+    if (state.hand === "proposal") {
+      const x = waitingProps().find((y) => y.id === state.propCur);
+      return x ? { items: x.target?.key && items.has(x.target.key) ? [x.target.key] : [], proposal: { id: x.id, do: x.do, what: x.what, title: x.target?.title ?? null } } : null;
+    }
+    if (state.hand === "checked") return state.checked.size ? { items: [...state.checked].filter((k) => items.has(k)) } : null;
+    const f = findingNow();
+    if (f) return findingGroup(f);
+    if (state.hand === "group" && state.group) return { ...state.group };
+    const key = state.open ?? state.sel;
+    return state.hand === "item" && items.has(key) ? { items: [key] } : null;
+  }
+  /** After anything the person chose: the place in hand is that; words written at the one before are kept pending there. */
+  function repoint() {
+    const before = state.pointer;
+    state.pointer = handPlace();
+    const [from, to] = [placeOf(before), placeOf(state.pointer)];
+    if (from !== to) {
+      if (state.writing) void keepWords(before);
+      state.writing = false;
+      state.texts.new = state.kept.get(to) ?? "";
+      state.kept.delete(to);
+    }
+    renderBox();
+    tellShell();
+  }
+  /** The element in the project a place is at now (in Changes, for a proposal shown there). */
+  function placeEl(a) {
+    if (!a) return null;
+    const at = (el, s) => el.querySelector(s);
+    if (a.proposal) return (changesShown() && at(side, `.op[data-prop="${CSS.escape(a.proposal.id)}"]`)) || at(main, `[data-prop="${CSS.escape(a.proposal.id)}"]`);
+    if (a.part) return [...main.querySelectorAll(".ln[data-part]")].find((el) => el.dataset.key === a.items[0] && el.dataset.part === a.part.kind && el.dataset.name === a.part.name) ?? null;
+    if (whole()) return at(main, ".read .facts:not(:empty)") ?? at(main, ".read .by");
+    if (a.group && a.group.view !== "review") return at(main, ".grp.sel, .gh.sel, .ph.sel, .colh.sel") ?? (a.group.parent ? at(main, `[data-prog="${CSS.escape(a.group.parent)}"]`) : null);
+    const has = new Set(a.items);
+    return [...main.querySelectorAll(".row[data-key], .tr[data-key], .card[data-key]")].find((el) => has.has(el.dataset.key)) ?? (a.group ? at(main, ".lhead") : null);
+  }
+  function markPlace() {
+    if (state.pointer?.part) placeEl(state.pointer)?.classList.add("pointed");
+    // The item chosen before, when something else is in hand now.
+    if (!["item", "part"].includes(state.hand)) for (const el of main.querySelectorAll("[data-key].sel")) el.classList.remove("sel");
+  }
+
+  // The box beside the place: one line that grows, the same as the other tome skills'.
+  const X_ICON = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+  const UP_ICON = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2"/></svg>';
+  /** A comment begins at what is in hand; with nothing in hand, or on a phone, in the shell's own box. */
+  function openBox() {
+    if (!state.pointer || SLIM.matches) return void tell("compose");
+    state.writing = true;
+    renderBox();
+    bubble.querySelector("textarea")?.focus();
+  }
+  function renderBox() {
+    const a = state.writing && !SLIM.matches ? state.pointer : null;
+    tellBubble();
+    const at = a ? placeOf(a) : "";
+    if (bubble.dataset.at !== at) {
+      bubble.dataset.at = at;
+      const icon = (cls, title, svg) => `<button type="button" class="${cls}" title="${esc(title)}" aria-label="${esc(title)}">${svg}</button>`;
+      bubble.innerHTML = a
+        ? `<form class="pin-form"><label title="${esc(nameOfPlace(a))}">${esc(shortName(a))}</label><textarea rows="1" placeholder="${esc(t("Ask, or say what to do"))}" aria-label="${esc(nameOfPlace(a))}">${esc(state.texts.new ?? "")}</textarea>` +
+          `${icon("x", t("Close comment"), X_ICON)}<button type="button" class="keep">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>${icon("up", t("Send comment"), UP_ICON)}</form>`
+        : "";
+    }
+    placeBox();
+    growBox();
+  }
+  function growBox() {
+    const box = bubble.querySelector("textarea");
+    if (!box || bubble.hidden) return;
+    box.style.height = "auto";
+    box.style.height = Math.min(box.scrollHeight, 120) + "px";
+  }
+  /** Under its place, over it when there is no room; hidden while its place is out of sight. */
+  function placeBox() {
+    const el = bubble.firstChild ? placeEl(state.pointer) : null;
+    const seen = (el && side.contains(el) ? side : main).getBoundingClientRect();
+    const r = el?.getBoundingClientRect();
+    if (!r || !(r.width || r.height) || r.bottom < seen.top + 8 || r.top > seen.bottom - 8) return void (bubble.hidden = true);
+    bubble.hidden = false;
+    const [w, h] = [bubble.offsetWidth, bubble.offsetHeight];
+    const under = Math.min(r.bottom, seen.bottom) + 6;
+    const y = under + h <= seen.bottom - 8 ? under : Math.max(r.top, seen.top) - h - 6;
+    bubble.style.left = Math.max(8, Math.min(r.left + 8, innerWidth - w - 8)) + "px";
+    bubble.style.top = Math.max(seen.top + 8, Math.min(y, seen.bottom - h - 8)) + "px";
+  }
+
+  // -- comments from the box, and from the shell's --
+
+  async function commentOn(a, text, send) {
+    try {
+      const r = await act({ op: "new", anchor: anchorOf(a), text, send });
+      if (send) tellSent([r?.thread]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  /** The person went on to another place, or closed the box: the words are kept pending where they were written. */
+  async function keepWords(a) {
+    const text = (state.texts.new ?? "").trim();
+    state.texts.new = "";
+    if (!text || state.sending || (await commentOn(a, text, false))) return;
+    if (placeOf(a) === placeOf(state.pointer) && !state.texts.new) {
+      state.texts.new = text;
+      bubble.dataset.at = "";
+      if (a) openBox();
+    } else state.kept.set(placeOf(a), text);
+    say(t("It was not saved. Your words are still where you wrote them."));
+  }
+  function closeBox() {
+    if (!state.writing) return;
+    state.writing = false;
+    void keepWords(state.pointer);
+    renderBox();
+  }
+  async function fromBox(how) {
+    const text = (state.texts.new ?? "").trim();
+    if (!text) return void (how === "all" && sendAll().catch(() => {}));
+    if (state.sending) return;
+    const a = state.pointer;
+    state.sending = true;
+    const done = await commentOn(a, text, how === "send");
+    state.sending = false;
+    if (!done) {
+      say(t("It was not saved. Your words are still where you wrote them."));
+      if (placeOf(a) !== placeOf(state.pointer)) state.kept.set(placeOf(a), text);
+      return;
+    }
+    if (placeOf(a) === placeOf(state.pointer)) {
+      state.texts.new = "";
+      state.writing = false;
+      placeDone();
+    }
+    if (how === "all") await sendAll().catch(() => {});
+  }
+  /** What was in hand was commented on: the checks and the group are let go, a part gives way to its item. */
+  function placeDone() {
+    if (state.hand === "checked") {
+      state.checked.clear();
+      inHand(null);
+    } else if (state.hand === "group") inHand(null);
+    else if (state.hand === "part") inHand("item");
+    renderMain();
+  }
+  /** Send all, as the shell counts it: the comments. The person's marks go to GitHub, so they have their own button, in the shell's changes. */
+  async function sendKept() {
+    if (inState("pending").length) tellSent((await act({ op: "send-all" }))?.threads ?? []);
+  }
+  /** C, a part clicked, an item's Comment. */
+  function writeHere(only) {
+    if (only && items.has(only)) {
+      state.sel = only;
+      inHand("item");
+    } else if (state.part && items.has(state.part.key)) {
+      const held = state.part;
+      state.sel = held.key;
+      inHand("part");
+      state.held = held;
+    } else if (!handPlace() && items.has(state.open ?? state.sel)) inHand("item");
+    state.part = null;
+    renderMain();
+    openBox();
+  }
+
+  // -- going to a place, and stepping back --
+
+  function goItem(key) {
+    if (!items.has(key)) return;
+    state.sel = key;
+    inHand("item");
+    // In the view when it has a row there, else whole.
+    if (state.open || !state.order.includes(key)) state.open = key;
+    renderMain();
+    loadDetail(key);
+    placeEl({ items: [key] })?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  function goFinding(name) {
+    const f = (p.review ?? []).find((x) => findKey(x) === name);
+    if (!f) return;
+    inHand("finding");
+    state.finding = name;
+    state.lit = new Set(f.items);
+    state.open = null;
+    renderMain();
+    placeEl(state.pointer)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  /** Opens a comment: its place in sight, its thread the active one. Opened again: told again, the shell may show something else by now. */
+  function showThread(tid) {
+    const x = openThreads().find((y) => y.id === tid);
+    if (!x) return;
+    if (state.active === tid) {
+      state.active = null;
+      shell.tell("threads", shellThreads());
+    }
+    state.active = tid;
+    const a = x.anchor;
+    const keys = (a?.items ?? []).map((y) => y.key).filter((k) => items.has(k));
+    if (a?.proposal && waitingProps().some((y) => y.id === a.proposal.id)) focusProposal(a.proposal.id);
+    else if (a?.part && keys.length) {
+      state.sel = state.open = keys[0];
+      inHand("part");
+      state.held = { key: keys[0], kind: a.part.kind, name: a.part.name };
+      const seen = () => placeEl(state.pointer)?.scrollIntoView({ block: "nearest" });
+      loadDetail(keys[0]).then(seen);
+      renderMain();
+      seen();
+    } else if (a?.group?.view === "review") {
+      const f = (p.review ?? []).find((y) => y.rule === a.group.rule && (y.repo ?? null) === (a.group.repo ?? null) && (y.milestone ?? null) === (a.group.milestone ?? null) && (!a.group.items || JSON.stringify(a.group.items) === JSON.stringify(y.items)));
+      if (f) goFinding(findKey(f));
+      else lightUp(keys);
+    } else if (a?.group) {
+      const g = a.group;
+      Object.assign(state, { view: g.view, open: null });
+      if (g.view === "now") state.who = g.who ?? state.who;
+      if (g.view === "list") Object.assign(state, { groupBy: g.by ?? "none", show: g.show ?? "all" });
+      if (g.view === "board") state.columns = g.by;
+      if (g.view === "people") state.by = g.by ?? null;
+      inHand("group");
+      state.group = { group: { ...g, ...(g.filter ? { filter: serverFilter() } : {}) }, label: a.label ?? t("A group"), items: keys };
+      renderMain();
+      placeEl(state.pointer)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    } else if (keys.length === 1) goItem(keys[0]);
+    else lightUp(keys);
+  }
+  function lightUp(keys) {
+    inHand(null);
+    state.lit = new Set(keys);
+    if (keys.length) state.open = null;
+    renderMain();
+    main.querySelector(".lit")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  function letGo() {
+    if (state.hand === "checked") state.checked.clear();
+    Object.assign(state, { sel: null, active: null, propFocus: false, part: null });
+    inHand(null);
+    renderMain();
+  }
+  function closeChanges() {
+    hidePanel();
+    Object.assign(state, { side: "comments", propFocus: false, ownOpen: null });
+    if (state.hand === "proposal") inHand(items.has(state.open ?? state.sel) ? "item" : null);
+    layout();
+    renderMain();
+  }
+  /** Changes beside the project: every proposal whole, Apply, what has its own button, and what was sent. */
+  function showChanges() {
+    if (!changesShown()) openChanges();
+    Object.assign(state, { side: "changes", sideOpen: true });
+    layout();
+    renderChanges();
+  }
+  /** Esc, one step at a time; false: nothing of the page's to close. */
+  function stepBack() {
+    if (state.picker) closePicker();
+    else if (state.writing) closeBox();
+    else if (changesShown()) closeChanges();
+    else if (state.open) {
+      state.open = null;
+      renderMain();
+    } else if (state.hand || state.sel || state.lit.size) letGo();
+    else if (state.checked.size) {
+      state.checked.clear();
+      renderMain();
+    } else return false;
+    return true;
+  }
+
+  // -- what the shell is told --
+
+  const plain = (html) => new DOMParser().parseFromString(html, "text/html").body.textContent;
+  const press = (name, label, more = {}) => ({ type: "button", id: name, label, ...more });
+  const words = (text, tone) => ({ type: "text", text, ...(tone ? { tone } : {}) });
+  const fact = (label, value) => ({ type: "field", label, value: String(value) });
+  const factOr = (label, list) => fact(label, list?.length ? list.join(", ") : t("none"));
+  const part = (title, list, note) => (list.length ? [{ title, ...(note ? { note } : {}), items: list }] : []);
+  /** A comment's place in words; a proposal's in the page's, while it is known here. */
+  const placeWords = (a) => {
+    const x = a?.proposal && proposals().find((y) => y.id === a.proposal.id);
+    return x ? `${t("Proposal {id}", { id: x.id })} · ${headOf(x)}` : whereOf(a);
+  };
+  const nameOfPlace = (a) => (a.proposal || a.group || a.part ? placeWords({ ...a, items: a.items.map((key) => ({ key })) }) : a.items.length === 1 ? `${refOfKey(a.items[0])} ${items.get(a.items[0])?.title ?? ""}` : t("{n} items", { n: a.items.length }));
+  const shortName = (a) => (a.proposal ? t("Proposal {id}", { id: a.proposal.id }) : a.part ? a.part.name : a.group ? a.label : a.items.length === 1 ? refOfKey(a.items[0]) : t("{n} items", { n: a.items.length }));
+  const stateWord = (i) => (STATE_WORD[i.kind === "pr" && i.state === "open" && i.draft ? "draft" : i.state] ?? (() => i.state))();
+  const goList = (keys) => [{ type: "list", id: "go", items: keys.filter((k) => items.has(k)).slice(0, 200).map((k) => ({ id: k, label: `${refOfKey(k)} ${items.get(k).title}`, note: items.get(k).state === "open" ? ago(items.get(k).updatedAt) : stateWord(items.get(k)) })) }].filter((c) => c.items.length);
+
+  /** The keys' picker, as buttons: what is chosen there is a mark, not sent. */
+  const markButtons = () => [
+    ...[["label", t("Label")], ["milestone", t("Milestone")], ["assignee", t("Assignee")], ["close", t("Close or reopen")]].map(([kind, label]) => press(`mark:${kind}`, `${label}…`)),
+    ...(statusField() ? [press("mark:status", `${statusField()}…`)] : []),
+    ...(fieldDefs().length > 1 ? [press("mark:field", `${t("Which field")}…`)] : []),
+  ];
+  const openMarks = () => pendingEntries([], p.marks);
+  const markLines = (en) => en.marks.map((m) => ({ m, text: markWords(m, { t, refOf: refOfKey }).join(", "), going: ["queued", "sending"].includes(m.state), problem: markProblem(m, t) }));
+  const markDeeds = (en) => [press(`marks-send:${en.key}`, t("Send to GitHub"), { main: true, disabled: !sendableMarks(en.marks).length }), press(`marks-drop:${en.key}`, t("Take back"))];
+  const markTold = (en) => [
+    ...markLines(en).flatMap((x) => [words(x.going ? `${x.text} · ${t("Sending…")}` : x.text), ...(x.problem ? [words(x.problem, "bad")] : [])]),
+    ...(state.markSaid[en.key] ? [words(state.markSaid[en.key], "bad")] : []),
+    ...markDeeds(en),
+  ];
+
+  function itemTold(key) {
+    const i = items.get(key);
+    const det = state.detail?.key === key ? state.detail.data?.detail : null;
+    const pr = i.kind === "pr";
+    const facts = [
+      fact(t("State"), stateWord(i)),
+      ...(many() && i.repo ? [fact(t("Repo"), i.repo)] : []),
+      ...(pr
+        ? [
+            ...(i.checks ? [fact(t("Checks"), plain(checksText(i)))] : []),
+            ...(i.review && REVIEW_WORD[i.review] ? [fact(t("Reviews"), REVIEW_WORD[i.review]())] : []),
+            ...(i.mergeable === "CONFLICTING" ? [fact(t("Merge"), t("conflicts"))] : []),
+            fact(t("Branch"), `${i.head ?? ""} → ${i.base ?? ""}`),
+            fact(t("Files"), `${i.files ?? 0} · +${i.additions ?? 0} −${i.deletions ?? 0}`),
+          ]
+        : []),
+      ...(i.kind === "draft" ? [] : [factOr(t("Labels"), i.labels), fact(t("Milestone"), i.milestone ?? t("none"))]),
+      factOr(t("Assignee"), i.assignees),
+      ...(p.kind === "project" ? fieldDefs().map((f) => fact(f.name, i.fields?.[f.name] ?? t("none"))) : []),
+      ...(i.type ? [fact(t("Type"), i.type)] : []),
+      fact(t("Opened"), `${i.author} · ${ago(i.createdAt)}`),
+      fact(t("Updated"), ago(i.updatedAt)),
+      ...(readOnly(i) ? [words(t("read-only: the repo is archived"), "wait")] : []),
+      press(state.open === key ? "back" : "open", state.open === key ? t("Back to the view") : t("Open it here")),
+      ...(i.url ? [press("github", t("Open on GitHub"))] : []),
+    ];
+    const mine = openMarks().find((en) => en.key === key);
+    const waits = [...waitingProps(), ...ownProps()].filter((x) => x.target?.key === key);
+    const near = [...new Set([...(i.closes ?? []), ...(i.linkedPrs ?? []).map((x) => x.key), ...[det?.parent, ...(det?.subIssues ?? []), ...(det?.blockedBy ?? []), ...(det?.blocking ?? [])].map((x) => x?.key)])].filter((k) => k && k !== key);
+    return [
+      { title: "", items: facts },
+      ...part(t("Proposed, not on GitHub yet"), waits.length ? [{ type: "list", id: "decide", items: waits.map((x) => ({ id: x.id, label: headOf(x), note: x.id, mark: "wait" })) }] : []),
+      ...part(t("Your marks, not sent yet"), mine ? markTold(mine) : []),
+      ...(readOnly(i) && p.kind !== "project" ? [] : part(t("Mark"), markButtons(), t("Not sent until you send it"))),
+      ...part(t("Linked"), goList(near)),
+    ];
+  }
+  function partTold(a) {
+    const det = state.detail?.key === a.items[0] ? state.detail.data?.detail : null;
+    const { kind, name } = a.part;
+    if (kind === "check") {
+      const c = det?.checks?.find((x) => x.name === name);
+      if (!c) return [];
+      return [fact(t("State"), CHECK_WORD[c.state]?.() ?? c.state ?? ""), ...(c.seconds !== null && c.seconds !== undefined ? [fact(t("Took"), `${Math.floor(c.seconds / 60)}m ${pad(c.seconds % 60)}s`)] : []), ...(c.summary ? [words(c.summary, c.state === "failure" ? "bad" : "dim")] : []), ...(c.log?.length ? [{ type: "code", text: c.log.join("\n").slice(-3900) }] : [])];
+    }
+    if (kind === "file") {
+      const f = det?.files?.find((x) => x.path === name);
+      return f ? [fact(t("Lines"), `+${f.additions} −${f.deletions}`)] : [];
+    }
+    const th = det?.threads?.find((x) => (x.line ? `${x.path}:${x.line}` : x.path) === name);
+    return (th?.comments ?? []).flatMap((c) => [words(`${c.by}: ${c.text}`)]);
+  }
+  /** The filters: the same lists the rail has. */
+  function filtersTold() {
+    const all = openItems();
+    const f = state.filter;
+    const list = (name, title, rows) => part(title, rows.length ? [{ type: "list", id: name, items: rows }] : []);
+    const row = (value, label, note, now, mark) => ({ id: String(value ?? ""), label, note: String(note ?? ""), ...(now ? { now: true } : {}), ...(mark ? { mark } : {}) });
+    const out = [];
+    if (p.kind === "project") {
+      out.push(...list("saved", t("Saved on GitHub"), (p.project?.views ?? []).map((v) => row(v.number, v.name, state.savedBusy === v.number ? "…" : railCount(state.savedKept, v, p.syncedAt) ?? "", state.saved?.number === v.number))));
+      for (const fd of fieldDefs().slice(0, 4)) {
+        const n = counts(all, (i) => [i.fields?.[fd.name] ?? null]);
+        const values = fd.type === "iteration" ? (fd.iterations ?? []).filter((x) => !x.done || n.has(x.title)).map((x) => x.title) : (fd.options ?? []).map((o) => o.name);
+        out.push(...list(`field:${fd.name}`, fd.name, values.map((v) => row(v, v, n.get(v) ?? 0, f.field?.name === fd.name && f.field.value === v))));
+      }
+    } else {
+      const ms = new Map();
+      for (const r of Object.values(p.repoFacts ?? {})) for (const m of r.milestones ?? []) {
+        const o = ms.get(m.title) ?? ms.set(m.title, { title: m.title, open: 0, closed: 0, dueOn: m.dueOn }).get(m.title);
+        o.open += m.open;
+        o.closed += m.closed;
+      }
+      out.push(...list("milestone", t("Milestones"), [...ms.values()].sort((a, b) => cmp(a.dueOn ?? "9", b.dueOn ?? "9")).map((m) => row(m.title, m.title, `${m.closed} / ${m.open + m.closed} · ${m.dueOn ? t("due {date}", { date: day(m.dueOn) }) : t("no date")}`, f.milestone === m.title, m.dueOn && Date.parse(m.dueOn) - Date.now() < 7 * 864e5 && m.open ? "wait" : null))));
+      out.push(...list("label", t("Labels"), [...counts(all, (i) => i.labels ?? []).entries()].sort((a, b) => b[1] - a[1]).slice(0, 14).map(([l, n]) => row(l, l, n, f.label === l))));
+    }
+    const repos = counts(all, (i) => [i.repo ?? null]);
+    if (repos.size > 1 || p.kind === "project") out.push(...list("repo", t("Repos"), [...repos.entries()].sort((a, b) => b[1] - a[1]).map(([r, n]) => row(r, r ? r.split("/")[1] : t("Draft, no repo yet"), n, f.repo === r))));
+    return out;
+  }
+  function shellSelected() {
+    const a = state.pointer;
+    // The checked ones, when something else is in hand.
+    const checks = state.checked.size && state.hand !== "checked" ? [{ title: "", items: [press("checked", t("{n} selected", { n: state.checked.size })), press("uncheck", t("Clear"))] }] : [];
+    if (a?.proposal) {
+      const x = waitingProps().find((y) => y.id === a.proposal.id);
+      return { name: nameOfPlace(a), sections: [...checks, { title: "", items: [words(t("Nothing goes to GitHub until you apply it in the list beside the project."), "wait"), ...(x && !changesShown() ? [press(`decide:${x.id}`, t("Look at it"), { main: true, look: true })] : [])] }, ...(a.items.length ? itemTold(a.items[0]).slice(0, 1).map((s) => ({ ...s, title: refOfKey(a.items[0]) })) : [])] };
+    }
+    if (a?.part) return { name: nameOfPlace(a), board: items.get(a.items[0])?.title ?? "", sections: [...checks, ...part("", partTold(a)), ...part(t("Item"), goList(a.items))] };
+    const f = findingNow();
+    if (f) {
+      const old = f.rule === "status-update-old";
+      return {
+        name: RULE_LABEL[f.rule]?.(f) ?? f.rule,
+        board: t("Review"),
+        sections: [
+          ...checks,
+          ...part("", [
+            ...(f.repo ? [fact(t("Repo"), f.repo)] : []),
+            ...(f.milestone ? [fact(t("Milestone"), f.milestone)] : []),
+            ...(f.detail ? [words(f.detail)] : []),
+            ...(old ? [words(oldUpdateText(f, { t, day })), words(t("A status update is said in your name: the agent can draft one from these facts, and it goes to GitHub only when you apply it. It can be deleted afterwards."), "dim"), press("draft", t("Ask for a draft"), { main: true }), press("updates", t("Open the updates on GitHub ↗"))] : []),
+            ...(f.rule === "column-behind" && f.moves?.length ? [press("move", t("Move these {n}", { n: f.moves.length }), { main: true, title: t("Sent to GitHub now, each with Undo") })] : []),
+          ]),
+          ...part(t("{n} items", { n: f.items.length }), goList(f.items)),
+        ],
+      };
+    }
+    if (a?.group) return { name: a.label, sections: [...checks, ...part("", goList(a.items))] };
+    if (a && state.hand === "checked") return { name: nameOfPlace(a), sections: [...part("", [...goList(a.items), press("uncheck", t("Clear"))]), ...part(t("Mark"), markButtons(), t("Not sent until you send it"))] };
+    if (a) return { name: nameOfPlace(a), board: items.get(a.items[0])?.repo ?? "", sections: [...checks, ...itemTold(a.items[0])] };
+    const review = p.review ?? [];
+    const fl = state.filter;
+    const filtered = fl.text || fl.milestone !== undefined || fl.label !== undefined || fl.repo !== undefined || fl.field || state.saved;
+    const w = whoOf(p.host, p.viewer);
+    const lacks = lacksNote(p.host, t);
+    return {
+      name: "",
+      sections: [
+        ...checks,
+        ...(filtered ? [{ title: "", items: [press("unfilter", t("Clear the filters"))] }] : []),
+        ...part(t("Review"), review.length ? [{ type: "list", id: "finding", items: review.slice(0, 200).map((x) => ({ id: findKey(x), label: [RULE_LABEL[x.rule]?.(x) ?? x.rule, x.milestone ?? (x.repo && !x.items.length ? x.repo.split("/")[1] : "")].filter(Boolean).join(" · "), note: x.items.length === 1 ? refOfKey(x.items[0]) : String(x.items.length || "") })) }] : [words(p.syncedAt ? t("Nothing to review.") : t("Reading GitHub…"), "dim")]),
+        ...filtersTold(),
+        { title: "GitHub", items: [fact("gh", whoText(w, t)), ...(w.host ? [fact(t("Host"), w.host)] : []), ...(lacks ? [words(lacks, "wait")] : []), ...(p.changes?.length ? [press("log", t("What was sent, with Undo"))] : [])] },
+      ],
+    };
+  }
+
+  function shellThreads() {
+    return shell.threads(
+      state.threads.map((x) => ({ ...x, anchor: { x } })),
+      {
+        active: state.active,
+        listening: state.listening,
+        nameOf: ({ x }) => {
+          const a = x.anchor;
+          const repo = a?.items?.length === 1 && many() && !a.group && !a.proposal ? "" : null;
+          const waits = [...waitingProps(), ...ownProps()].filter((y) => y.for?.thread === x.id);
+          return {
+            board: a?.group ? VIEW_NAME[a.group.view]?.() ?? "" : repo ?? "",
+            where: [cut(placeWords(a), 160), plain(changedLine(a))].filter(Boolean).join(" · "),
+            ...(waits.length ? { actions: [press(`decide:${waits[0].id}`, t("{n} proposed: look and decide", { n: waits.length }), { main: true })] } : {}),
+          };
+        },
+      },
+    );
+  }
+
+  const undoing = new Set();
+  /** What was sent since the person said they saw it (first opened: from then on). */
+  const newChanges = () => {
+    const list = p.changes ?? [];
+    const at = list.findIndex((c) => c.id === state.seenChange);
+    return at < 0 ? list : list.slice(0, at);
+  };
+  const whyOf = (c) => (c.for === "chat" ? t("said in the chat") : c.for === "review" ? t("Move these, from Review") : c.for?.undo ? t("undo of {id}", { id: c.for.undo }) : c.for?.n ? t("from comment {n}", { n: c.for.n }) : "");
+  /** What a proposal does and on what, in the page's words. */
+  const headOf = (x) => (x.own ? `${OWN_HEAD[x.do]?.() ?? x.do} ${refOfKey(x.content?.item ?? x.target?.key ?? "")}` : [plain(proposalHead(x, { esc: (s) => esc(` ${s}`), t, refOf: refOfKey })).trim().replace(/\s+/g, " "), x.do === "new-issue" || x.do === "draft" ? x.content?.title : ""].filter(Boolean).join(" · "));
+  /** A proposal in short: its words, or the title it changes. The whole of it, and its Apply, are in Changes beside the project. */
+  const inShort = (x) => {
+    const c = x.content ?? {};
+    if (x.do === "edit" || x.do === "draft-edit") return "title" in c ? { before: c.before?.title ?? "", after: c.title } : {};
+    const text = [c.title, c.body].filter(Boolean).join("\n");
+    return text ? { after: cut(text, 300) } : {};
+  };
+  function shellChanges() {
+    const marks = openMarks();
+    const all = sendableMarks(p.marks).length;
+    const mine = [
+      ...(marks.length > 1 && all > 1 ? [{ id: "marks", title: t("Your marks, not sent yet"), actions: [press("marks-send", t("Send all {n} to GitHub", { n: all }), { main: true })] }] : []),
+      ...marks.map((en) => ({ id: `m:${en.key}`, title: `${refOfKey(en.key)} ${items.get(en.key)?.title ?? ""}`, where: t("Your marks, not sent yet"), at: en.at, actions: markTold(en) })),
+    ];
+    const waits = [...waitingProps(), ...ownProps()].map((x) => {
+      const problem = x.own ? ownProblem(x) : problemText(x, t)?.text;
+      return {
+        id: `p:${x.id}`,
+        title: headOf(x),
+        where: [x.own ? t("Cannot be undone") : t("Proposed, not on GitHub yet"), x.id, x.state !== "waiting" ? PROP_STATE[x.state]?.() ?? "" : ""].filter(Boolean).join(" · "),
+        at: x.at ?? null,
+        ...inShort(x),
+        actions: [...(problem ? [words(problem, "bad")] : []), press(`decide:${x.id}`, t("Look at it"), { main: true, look: true }), ...(SENDABLE.includes(x.state) ? [press(`leave:${x.id}`, t("Leave it out"), { title: t("Leave it out: it is not sent") })] : [])],
+      };
+    });
+    const unseen = newChanges();
+    const sent = unseen.map((c) => {
+      const notes = (c.notes ?? []).map((x) => noteText(x, t)).filter(Boolean);
+      const said = state.undoSaid[c.id] || notes.join(" ") || (c.also ?? []).join(" ");
+      return {
+        id: `c:${c.id}`,
+        title: c.what.includes(refOfKey(c.item)) ? c.what : `${refOfKey(c.item)} ${c.what}`,
+        where: [t("Sent · on GitHub"), c.id, whyOf(c), c.undone ? t("undone") : ""].filter(Boolean).join(" · "),
+        at: c.at,
+        actions: [...(said ? [words(said, state.undoSaid[c.id] ? "bad" : "dim")] : []), ...(c.undone || c.undoOf ? [] : c.noUndo ? [words(noUndoWord(c, t), "dim")] : [press(`undo:${c.id}`, t("Undo"), { disabled: undoing.has(c.id) })])],
+      };
+    });
+    return { items: [...mine, ...waits, ...sent], ...(unseen.length ? { clear: press("seen", t("Mark what was sent as seen")) } : {}) };
+  }
+
+  let shellDue = 0;
+  let pinsDrawn = "";
+  function tellShell() {
+    if (!shell.on || shellDue) return;
+    shellDue = setTimeout(() => {
+      shellDue = 0;
+      const syncing = Boolean(p.syncing);
+      shell.tell("work", { kind: "project", title: p.title, path: p.kind === "project" ? p.project?.url ?? "" : (p.repos ?? []).join(" · ") });
+      shell.tell("views", { items: ["now", "board", "list", "tree", "people"].map((v) => ({ id: v, label: VIEW_NAME[v]() })), now: state.view });
+      shell.tell("tools", { items: [words(syncing ? t("Syncing…") : p.syncedAt ? t("Synced {time}", { time: clock(p.syncedAt) }) : t("Not read yet"), p.rateLow || p.error ? "wait" : "dim"), press("sync", t("Read again"), { disabled: syncing, title: p.rate ? t("GitHub's rate: {n} of {m} left this hour", { n: p.rate.remaining, m: p.rate.limit }) : "" })] });
+      shell.tell("selected", shellSelected());
+      const threads = shellThreads();
+      shell.tell("threads", threads);
+      shell.tell("changes", shellChanges());
+      // An agent quiet for a while: its pins look so too.
+      const now = JSON.stringify(threads.items.map((x) => [x.id, x.state, x.id === threads.active]));
+      if (now !== pinsDrawn) {
+        pinsDrawn = now;
+        renderMain();
+      }
+    }, 30);
+  }
+
+  // -- what the shell asks for --
+
+  function filterBy(kind, value, name = null) {
+    const f = state.filter;
+    if (kind === "field") f.field = f.field?.name === name && f.field.value === value ? null : { name, value };
+    else {
+      const v = kind === "repo" ? value || null : value;
+      f[kind] = f[kind] === v ? undefined : v;
+    }
+    state.open = null;
+    renderRail();
+    renderMain();
+  }
+  const doing = {
+    go: (key) => goItem(key),
+    finding: (name) => goFinding(name),
+    saved: (n) => pickSaved(Number(n)),
+    milestone: (v) => filterBy("milestone", v),
+    label: (v) => filterBy("label", v),
+    repo: (v) => filterBy("repo", v),
+    unfilter: () => {
+      state.filter = { text: "", milestone: undefined, label: undefined, repo: undefined, field: null };
+      finder.querySelector("input").value = "";
+      if (state.saved) leaveSaved();
+      renderRail();
+      renderMain();
+    },
+    sync: () => syncNow(),
+    open: () => {
+      state.open = state.sel;
+      renderMain();
+    },
+    back: () => {
+      state.open = null;
+      renderMain();
+    },
+    github: () => {
+      const i = items.get(state.open ?? state.sel);
+      if (i?.url) window.open(i.url, "_blank", "noopener,noreferrer");
+    },
+    updates: () => void (p.project?.url && window.open(p.project.url, "_blank", "noopener,noreferrer")),
+    mark: (kind) => {
+      // The box with nothing written in it gives way to the picker.
+      if (state.writing && !(state.texts.new ?? "").trim()) closeBox();
+      openPicker(kind === "status" ? "field" : kind, kind === "status" ? statusField() : null);
+    },
+    checked: () => {
+      inHand("checked");
+      state.open = null;
+      renderMain();
+    },
+    uncheck: () => {
+      state.checked.clear();
+      renderMain();
+    },
+    "marks-send": async (key) => {
+      const picks = sendableMarks(key ? openMarks().find((en) => en.key === key)?.marks : p.marks);
+      if (picks.length) await sendMarks(picks);
+      tellShell();
+    },
+    "marks-drop": async (key) => {
+      for (const m of openMarks().find((en) => en.key === key)?.marks ?? []) if (!["queued", "sending"].includes(m.state)) await api.markDrop(id, m.id).catch((err) => say(err.message));
+      await refresh();
+    },
+    decide: (pid) => focusProposal(pid),
+    leave: async (pid) => {
+      await api.leave(id, pid).then(() => state.propCheck.delete(pid)).catch((err) => say(err.message));
+      await refresh();
+    },
+    undo: async (cid) => {
+      if (undoing.has(cid)) return;
+      undoing.add(cid);
+      tellShell();
+      try {
+        const r = await api.undo(id, cid);
+        state.undoSaid[cid] = r.refused ? undoText(r, t) : "";
+      } catch (err) {
+        state.undoSaid[cid] = err.message;
+      }
+      await refresh();
+      undoing.delete(cid);
+      if (changesShown()) renderChanges();
+      tellShell();
+    },
+    log: () => showChanges(),
+    seen: () => {
+      state.seenChange = p.changes?.[0]?.id ?? null;
+      try {
+        localStorage.setItem(SEEN_CHANGE, state.seenChange ?? "");
+      } catch {
+        // A browser that keeps nothing: seen for this visit only.
+      }
+      tellShell();
+    },
+    move: async () => {
+      const f = findingNow();
+      if (f?.moves?.length) await moveThem(f);
+    },
+    // The words to the agent are there to send or change; on a phone, where there is no box, they are sent.
+    draft: async () => {
+      const a = state.pointer;
+      const text = t("Draft a status update from these facts: what was closed since the last one, what lags behind, how the milestones and iterations stand.");
+      if (SLIM.matches) return void ((await commentOn(a, text, true)) || say(t("It was not saved. Try again.")));
+      if (!(state.texts.new ?? "").trim()) state.texts.new = text;
+      bubble.dataset.at = "";
+      openBox();
+    },
+  };
+  const shellAsks = {
+    setView: (v) => {
+      if (!VIEW_NAME[v] || v === "review") return;
+      Object.assign(state, { view: v, open: null });
+      if (state.hand === "group") inHand(null);
+      renderRail();
+      renderMain();
+    },
+    act: (name, value) => {
+      if (state.picker) closePicker();
+      const at = String(name).indexOf(":");
+      const [what, arg] = at < 0 ? [String(name), value] : [String(name).slice(0, at), String(name).slice(at + 1)];
+      if (what === "field") return void filterBy("field", value, arg);
+      if (Object.hasOwn(doing, what)) void doing[what](arg);
+    },
+    say: async (text, { send = true } = {}) => {
+      const a = state.pointer;
+      const done = await commentOn(a, text, send);
+      if (done && placeOf(a) === placeOf(state.pointer) && !(state.texts.new ?? "").trim()) {
+        state.writing = false;
+        placeDone();
+      }
+      return done;
+    },
+    thread: async (tid, op, text) => {
+      if (op === "show") return void showThread(tid);
+      if (!state.threads.some((x) => x.id === tid)) return false;
+      const body = { reply: { op: "say", id: tid, text, send: true }, edit: { op, id: tid, text }, resolve: { op, id: tid }, send: { op, id: tid }, unsend: { op, id: tid }, drop: { op, id: tid } }[op];
+      if (!body) return false;
+      try {
+        const r = await act(body);
+        if (op === "send" || op === "reply") tellSent([r?.thread]);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    unpoint: () => letGo(),
+    closeBubble: () => closeBox(),
+    closeFocus: () => void stepBack(),
+  };
+
+  const SEEN_CHANGE = `tome-project:seen-change:${id}`;
+  function startShell() {
+    state.side = "comments";
+    try {
+      state.seenChange = localStorage.getItem(SEEN_CHANGE) || null;
+      if (!state.seenChange && p.changes?.length) localStorage.setItem(SEEN_CHANGE, (state.seenChange = p.changes[0].id));
+    } catch {
+      state.seenChange = p.changes?.[0]?.id ?? null;
+    }
+    if (state.sel) {
+      inHand("item");
+      repoint();
+    }
+    finder.addEventListener("input", (e) => {
+      state.filter.text = e.target.value;
+      renderMain();
+    });
+    bubble.addEventListener("input", (e) => {
+      state.texts.new = e.target.value;
+      growBox();
+    });
+    bubble.addEventListener("submit", (e) => e.preventDefault());
+    bubble.addEventListener("click", (e) => {
+      if (e.target.closest(".x")) closeBox();
+      else if (e.target.closest(".keep")) void fromBox("pend");
+      else if (e.target.closest(".up")) void fromBox("send");
+    });
+    bubble.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      // Nothing while a word is being composed (an input method).
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        return closeBox();
+      }
+      if (e.key !== "Enter" || (e.shiftKey && !e.metaKey && !e.ctrlKey)) return;
+      e.preventDefault();
+      void fromBox(keyAction(e) ?? "send");
+    });
+    // What a click in the project took in hand: the box opens beside it.
+    let was = null;
+    main.addEventListener("click", () => (was = { group: state.group, sel: state.sel, open: state.open, view: main.firstChild }), true);
+    main.addEventListener("click", (e) => {
+      if (e.target.closest("a, input, select, label, [data-pin], [data-prop], [data-mark-item], [data-part], [data-comment]")) return;
+      if (state.group !== was.group) {
+        const group = state.group;
+        inHand(group ? "group" : null);
+        state.group = group;
+        renderMain();
+        return void (group && openBox());
+      }
+      const row = e.target.closest(".tr[data-key], .row[data-key], .card[data-key]");
+      if (e.target.closest("button")) return;
+      // Its name (or a second click) opened it whole: to read, no box.
+      if (row) return void (state.sel === row.dataset.key && !state.open && openBox());
+      if (e.target.closest(".read .kind, .read h1, .read .by, .read .facts")) return void writeHere(state.open);
+      if (e.target.matches(".rows, .tbl, .cols, .col, .cards, .ppl, .pp, .empty")) return void (state.writing ? closeBox() : letGo());
+    });
+    SLIM.addEventListener("change", () => renderBox());
+    (function follow() {
+      if (bubble.firstChild) placeBox();
+      requestAnimationFrame(follow);
+    })();
+  }
+
   // -- keys --
 
   document.addEventListener("keydown", (e) => {
     if (keyAction(e) === "all" && !e.target.closest?.(".composer")) {
       e.preventDefault();
       // With Changes open and no text box taking the keys, the same keys apply the checked proposals; else they send the pending comments.
-      if (appliesOnKeys({ inField: Boolean(e.target.closest?.("input, textarea, select, [contenteditable]")), changesOpen: changesShown(), waiting: waitingProps().length })) return void applyChecked();
+      // In a shell these keys send the comments, as its own button says; the proposals go by Apply alone.
+      if (!shell.on && appliesOnKeys({ inField: Boolean(e.target.closest?.("input, textarea, select, [contenteditable]")), changesOpen: changesShown(), waiting: waitingProps().length })) return void applyChecked();
       return void sendAll();
     }
     if (state.picker) {
@@ -2761,6 +3589,7 @@ async function showProject(id) {
       e.preventDefault();
       if (k === "j" || k === "k") return void stepProposal(k === "j" ? 1 : -1);
       if (space) return void toggleProposal(state.propCur);
+      if (shell.on) return void stepBack();
       state.propFocus = false;
       state.lit = new Set();
       renderMain();
@@ -2782,11 +3611,16 @@ async function showProject(id) {
       const i = items.get(state.open ?? state.sel);
       if (i?.url) window.open(i.url, "_blank", "noopener,noreferrer");
     } else if (k === "r") syncNow();
-    else if (k === "/") rail.querySelector("input")?.focus();
+    else if (k === "/") (shell.on ? finder : rail).querySelector("input")?.focus();
     else if (k === "enter" && opensWhole() && state.sel) {
       state.open = state.sel;
       renderMain();
     } else if (k === "escape") {
+      if (shell.on) {
+        e.preventDefault();
+        if (!stepBack() && EMBED) tell("escapeUnhandled");
+        return;
+      }
       // Embedded: the comment being written first, then the item shown alone, else the host's (escapeUnhandled).
       if (EMBED && bubbleOpen()) {
         e.preventDefault();
@@ -2830,6 +3664,7 @@ async function showProject(id) {
       if (state.active && !openThreads().some((x) => x.id === state.active)) state.active = null;
       if (state.editing && !inState("pending").some((x) => x.id === state.editing)) state.editing = null;
       renderTop();
+      if (shell.on) renderMain();
       if (state.side === "comments") renderComments();
     } catch {
       // The server is away for a moment: what was last read stays.
@@ -2868,6 +3703,7 @@ async function showProject(id) {
   renderSide();
   if (EMBED) {
     // The side panel closed until the host asks for it or a comment starts.
+    if (shell.on) startShell();
     layout();
     window.tomeEmbed = {
       setTheme: (theme) => void applyTheme(theme),
@@ -2888,6 +3724,7 @@ async function showProject(id) {
         renderTop();
         renderSide();
       },
+      ...(shell.on ? shellAsks : {}),
     };
   }
   await loadComments(true);

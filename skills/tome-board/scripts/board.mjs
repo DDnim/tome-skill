@@ -242,7 +242,8 @@ export class Boards {
 // holds `comments.json` ({path, next, threads}) and a picture of each
 // region (`<thread id>.png`). A thread: {id, n, at, rect, elements,
 // region, messages: [{from: "user" | "agent", text, at}], sent, taken,
-// batch, resolved}. `sent`: when the person handed it to an agent; `taken`:
+// batch, resolved}; `whole: true`: about the whole drawing, no part of it (its
+// `rect` is empty then). `sent`: when the person handed it to an agent; `taken`:
 // when an agent got it; `batch`: the threads the person sent together (Send
 // all) share one, null for one sent alone.
 
@@ -337,9 +338,10 @@ export class Comments {
     return got;
   }
 
-  /** A new thread on `rel`. `png`: a picture of the region (a Buffer) or null. */
-  add(rel, { rect, elements, text, png, send }) {
+  /** A new thread on `rel`. `png`: a picture of the region (a Buffer) or null. `whole`: on the whole drawing, with no region. */
+  add(rel, { rect, elements, text, png, send, whole = false }) {
     const body = commentText(text);
+    if (whole) [rect, elements, png] = [{ x: 0, y: 0, width: 0, height: 0 }, [], null];
     const r = rect && typeof rect === "object" ? [rect.x, rect.y, rect.width, rect.height] : [];
     if (r.length !== 4 || !r.every((n) => typeof n === "number" && Number.isFinite(n))) throw new Fail("Invalid", "rect");
     if (png && (png.length > MAX_PNG || !png.subarray(0, 8).equals(PNG_MAGIC))) throw new Fail("Invalid", "not a png, or too large");
@@ -355,6 +357,7 @@ export class Comments {
       at,
       rect: { x: r[0], y: r[1], width: r[2], height: r[3] },
       elements: els,
+      ...(whole ? { whole: true } : {}),
       region: Boolean(png),
       messages: [{ from: "user", text: body, at }],
       sent: send ? at : null,
@@ -473,7 +476,9 @@ function describeThread(boards, comments, rel, thread) {
     file,
     png: path.join(boards.root, pngPath(rel)),
     region: comments.regionPng(rel, thread),
-    rect: thread.rect,
+    // About the whole drawing: no part of it.
+    ...(thread.whole ? { whole: true } : {}),
+    rect: thread.whole ? null : thread.rect,
     elements: thread.elements,
     messages: thread.messages,
     state: threadState(thread),
@@ -613,7 +618,7 @@ export async function handle(ctx, req) {
       return json(200, { threads: comments.load(rel).threads, listening: listening(rel) });
     }
     if (route === "POST /api/comments") {
-      // What the page does: {op: "new", rect, elements, text, png?, send?}, {op: "say", id, text, send?} (send:
+      // What the page does: {op: "new", rect, elements, text, png?, send?} (or whole: true, for the whole drawing), {op: "say", id, text, send?} (send:
       // alone, now; else it waits, pending), {op: "send", id}, {op: "send-all"}, {op: "unsend", id},
       // {op: "edit", id, text}, {op: "drop", id}, {op: "resolve", id, resolved}.
       const rel = req.query.get("path");
@@ -627,7 +632,7 @@ export async function handle(ctx, req) {
           if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b.png)) return bad("png is not base64");
           png = Buffer.from(b.png, "base64");
         }
-        return json(200, { thread: comments.add(rel, { rect: b.rect, elements: b.elements, text: b.text, png, send: b.send === true }) });
+        return json(200, { thread: comments.add(rel, { rect: b.rect, elements: b.elements, text: b.text, png, send: b.send === true, whole: b.whole === true }) });
       }
       if (b.op === "send-all") {
         const r = comments.sendAll(rel);
@@ -734,6 +739,8 @@ export function shellOf(vault) {
     build: ownBuild,
     // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a drawing's page by its file.
     embed: true,
+    // The page follows the shell's contract too (sections 9–12).
+    shell: true,
     works: (ctx) => worksOfBoards((ctx.boards ??= new Boards(root))),
   });
 }

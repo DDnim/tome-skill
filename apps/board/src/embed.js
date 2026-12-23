@@ -19,6 +19,24 @@ export function tell(type, more = {}) {
   }
 }
 
+/** The app draws the bar, the comments and the details itself (docs/EMBED.md, sections 9–12): it is told them. Off until `loadShell`. */
+export let shell = { on: false, tell() {}, threads: () => null, stateOf: () => null };
+/** Asks the page's server for the page's side of a shell; only in one (a server still running from before has no such file). */
+export async function loadShell() {
+  if (!EMBED || !host?.shell) return;
+  // A name, not a literal: it is the server's file, not one to bundle.
+  const file = "/__tome/embed.js";
+  try {
+    const { shellOf, threadState } = await import(file);
+    shell = { ...shellOf(host, tell), stateOf: threadState };
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+/** Another of this page's addresses, still in the shell if this one is. */
+export const staying = (url) => url + (shell.on ? location.search : "");
+
 /** The host's colours and fonts: CSS variables on the page (`--bg`, `--panel`…) and its scheme. */
 export function applyTheme(theme) {
   if (!EMBED || !theme) return;

@@ -48,6 +48,14 @@ const isDir = (p) => fs.statSync(p, { throwIfNoEntry: false })?.isDirectory() ==
 const mtime = (p) => fs.statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
 const now = () => new Date().toISOString();
+/** What a file holds, in short; null: there is none. */
+const sumOf = (file) => {
+  try {
+    return shortHash(fs.readFileSync(file));
+  } catch {
+    return null;
+  }
+};
 const num = (v) => typeof v === "number" && Number.isFinite(v);
 
 function homeDir() {
@@ -457,7 +465,7 @@ class Project {
     return newest(this.root, this.config.code, new Set([this.layoutFile, this.versionsFile].filter(Boolean)));
   }
 
-  /** Each still's state: fresh, or old (the code or a move it shows changed since). */
+  /** Each still's state: fresh, or old (the code or a move it shows changed since); `sum`: the picture itself, `drawn`: the moves it was drawn with. */
   stills() {
     const idx = this.index();
     const code = this.codeStamp();
@@ -468,7 +476,7 @@ class Project {
       const moved = (s.boxes ?? []).some((b) => JSON.stringify(layout[b.id] ?? {}) !== JSON.stringify(s.moves?.[b.id] ?? {}));
       // A still of the chosen version (key = frame) is old when another version was chosen since.
       const swapped = !frame.includes("~") && s.seg !== undefined && (chosen[s.seg] ?? null) !== (s.ver ?? null);
-      out[frame] = { file: s.file, boxes: s.boxes ?? [], texts: s.texts ?? [], at: s.at, error: s.error ?? null, old: !s.error && (s.code < code || moved || swapped), v: Math.floor(mtime(path.join(this.stillsDir, s.file ?? "")) || 0).toString(36) };
+      out[frame] = { file: s.file, boxes: s.boxes ?? [], texts: s.texts ?? [], at: s.at, error: s.error ?? null, old: !s.error && (s.code < code || moved || swapped), sum: s.sum ?? null, drawn: s.moves ?? {}, v: Math.floor(mtime(path.join(this.stillsDir, s.file ?? "")) || 0).toString(36) };
     }
     return out;
   }
@@ -567,7 +575,7 @@ class Project {
             ? r.texts.filter((t) => t && typeof t.text === "string" && t.text.trim() && [t.x, t.y, t.w, t.h].every(num)).slice(0, 300).map((t) => ({ text: t.text.slice(0, 500), x: Math.round(t.x), y: Math.round(t.y), w: Math.round(t.w), h: Math.round(t.h), ...(t.line === true ? { line: true } : {}) }))
             : [];
           const moves = Object.fromEntries(boxes.map((b) => [b.id, layout[b.id] ?? {}]));
-          idx.frames[r.key] = r.error ? { file: idx.frames[r.key]?.file ?? null, boxes: idx.frames[r.key]?.boxes ?? [], at: now(), code, moves, error: String(r.error).slice(0, 1000) } : { file: path.basename(r.out ?? `f${r.key}.png`), boxes, texts, at: now(), code, moves, seg: job?.seg ?? null, ver: job?.ver ?? null };
+          idx.frames[r.key] = r.error ? { file: idx.frames[r.key]?.file ?? null, boxes: idx.frames[r.key]?.boxes ?? [], at: now(), code, moves, error: String(r.error).slice(0, 1000) } : { file: path.basename(r.out ?? `f${r.key}.png`), boxes, texts, at: now(), code, moves, sum: sumOf(job?.out ?? r.out), seg: job?.seg ?? null, ver: job?.ver ?? null };
         }
         for (const j of jobs) if (!done.has(j.key)) idx.frames[j.key] = { ...(idx.frames[j.key] ?? {}), at: now(), code, error: this.workerError ?? "no still came back" };
         atomicWrite(path.join(this.stillsDir, "index.json"), Buffer.from(JSON.stringify(idx)));
@@ -1261,6 +1269,7 @@ export const shell = new PageServer({
   // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a project's page by its folder (or its
   // tome-video.<name>.json).
   embed: true,
+  shell: true,
   works: (ctx) => (ctx.projects ??= new Projects()).list().map((p) => ({ id: p.id, root: p.root, url: `/v/${p.id}`, title: p.title })),
 });
 

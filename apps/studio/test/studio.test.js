@@ -233,6 +233,18 @@ test("a turn keeps what changed; a new thing waits to be taken; undo puts things
   assert.equal(fs.existsSync(path.join(dir, "人物/苏晚.md")), false, "a dropped proposal is gone");
 });
 
+test("what the person took is kept as it was then, so that the page can show it as a change", () => {
+  const dir = work();
+  const turns = new Turns(dir);
+  const turn = turns.begin({ threads: ["x"] });
+  fs.writeFileSync(path.join(dir, "人物/新人.md"), "---\n年龄: 30\n---\n新来的\n");
+  turns.end(turn.id, (rel) => /^人物\/.*\.md$/.test(rel));
+  const taken = turns.settle(turn.id, "人物/新人.md", true);
+  const change = taken.changes.find((c) => c.path === "人物/新人.md");
+  assert.equal(change.was, null);
+  assert.match(turns.blob(change.now).toString("utf8"), /新来的/);
+});
+
 test("turns that overlap keep their changes apart", () => {
   const dir = work();
   const turns = new Turns(dir);
@@ -436,6 +448,7 @@ test("the page served from a studio's copy says it can be embedded, lists its wo
   }
   assert.ok(use, `it started: ${err}`);
   assert.equal(use.embed, true);
+  assert.equal(use.shell, 1, "it follows the shell contract (docs/EMBED.md, sections 9–12)");
   assert.equal(use.pid, child.pid);
 
   const works = await fetch(`${base}/__tome/works`).then((r) => r.json());
@@ -450,6 +463,14 @@ test("the page served from a studio's copy says it can be embedded, lists its wo
   for (const s of ['get("embed") === "team"', "window.tomeHost", "window.tomeEmbed", '"ready"', '"commentsSent"', '"escapeUnhandled"', '"bubble"', '"counts"', '"serverLost"', '"serverBack"', "AbortController"]) assert.ok(js.includes(s), s);
   const css = await fetch(`${base}/page.css`).then((r) => r.text());
   assert.match(css, /html\.embed \{/);
+  // In a shell: every value it tells and every thing it is asked is there; the shell's own files are the studio's copy.
+  for (const s of ["work", "views", "tools", "zoom", "selected", "threads", "changes"]) assert.ok(js.includes(`shell.tell("${s}"`), `it tells ${s}`);
+  for (const s of ["setView:", "zoomBy:", "act:", "say:", "thread:", "unpoint:"]) assert.ok(js.includes(s), `it answers ${s}`);
+  assert.match(css, /\.shelled \.panel/);
+  const shell = await fetch(`${base}${works.works[0].url}?shell=1`).then((r) => r.text());
+  assert.match(shell, /\/__tome\/shell\.js/);
+  assert.match(await fetch(`${base}${works.works[0].url}?embed=team&host=shell`).then((r) => r.text()), /\/__tome\/host\.js/);
+  assert.match(await fetch(`${base}/__tome/embed.js`).then((r) => r.text()), /export function shellOf/);
   // The page of one work answers as before.
   const d = await fetch(`${base}/api/work?id=${w.id}`).then((r) => r.json());
   assert.equal(d.work.dir, dir);

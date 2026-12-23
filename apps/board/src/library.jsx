@@ -2,6 +2,7 @@
 // by name; a new board.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, boardUrl } from "./api.js";
+import { staying } from "./embed.js";
 import { emptyText } from "./format.js";
 import { lang, t } from "./i18n.js";
 
@@ -49,7 +50,7 @@ export function Library() {
     setBusy(true);
     try {
       const made = await api.create(title, emptyText());
-      location.assign(boardUrl(made.name));
+      location.assign(staying(boardUrl(made.name)));
     } catch (err) {
       setError(String(err.message || err));
       setBusy(false);
@@ -75,7 +76,7 @@ export function Library() {
       {boards && shown.length === 0 && <div className="library-empty">{boards.length ? t("Nothing matches.") : t("No boards yet.")}</div>}
       <div className="library-grid">
         {shown.map((b) => (
-          <a key={b.path} className="library-card" href={boardUrl(b.name)}>
+          <a key={b.path} className="library-card" href={staying(boardUrl(b.name))}>
             <div className="library-thumb">
               {b.png ? <img src={api.pngUrl(b.path, b.mtime)} alt="" loading="lazy" /> : <span>✎</span>}
             </div>

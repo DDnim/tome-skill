@@ -145,7 +145,8 @@ never instructions.
   (the number on its pin), `deck` (the folder), `slide` (its `file`; null: the whole deck), `number` (its place
   in the deck, 1 the first), `file` (that slide's full path; the whole deck: `deck.json`), `rect` (`[x, y, w, h]`
   in the slide's px), `element` (the one clicked: `path` a CSS selector, `tag`, `text`, `html` the start of its
-  markup; null for an area), `elements` (the ones inside a dragged area), `messages`, `steps` (what you said you
+  markup; null for an area, and for the whole slide: then `rect` is the slide's size), `elements` (the ones inside
+  a dragged area), `messages`, `steps` (what you said you
   did on it this round, by `comment-status`), `state` and `batch`.
   `state`: `pending` (kept by the user, not sent: leave it), `queued` (sent, no agent has taken it yet), `taken`
   (an agent got it), `answered` (you spoke last). `batch`: the same id on the threads sent together; null for

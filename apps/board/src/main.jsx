@@ -21,13 +21,14 @@ import {
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import { api, boardUrl } from "./api.js";
-import { Comments, KEY, inState, selectionDraft, useComments } from "./comments.jsx";
-import { EMBED, applyTheme, host, hostScheme, maybeReady, shown, tell } from "./embed.js";
+import { Comments, KEY, inState, placeName, selectionDraft, useComments } from "./comments.jsx";
+import { EMBED, applyTheme, host, hostScheme, loadShell, maybeReady, shell, shown, staying, tell } from "./embed.js";
 import { emptyText, parseFile, sceneSignature, sceneToSave, serializeFile } from "./format.js";
 import { excalidrawLang, t } from "./i18n.js";
 import { Library } from "./library.jsx";
 import { overlayBus, useRedraw } from "./overlay.js";
 import { changedIds } from "./regions.js";
+import { changesOf, outsideEdit, selectedOf } from "./shell.js";
 
 const SAVE_DELAY = 800;
 const THEME_KEY = "tome-board-theme";
@@ -130,6 +131,8 @@ function Board({ name, file }) {
   const [changed, setChanged] = useState([]);
   const [status, setStatus] = useState({ kind: "saved" });
   const [gone, setGone] = useState(false);
+  /** In a shell: the edits from outside since the person last looked: [{id, at, ids, added, edited, removed}]. */
+  const [edits, setEdits] = useState([]);
   const boardName = name.split("/").pop();
   const comments = useComments(file.path, boardName);
   const [commentUi, setCommentUi] = useState({ open: false, picking: false, draft: null, active: null });
@@ -179,7 +182,13 @@ function Board({ name, file }) {
     if (files.length) a.addFiles(files);
     a.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
     // By what they are, not their version: an agent rarely bumps it.
-    setChanged(changedIds(before, a.getSceneElements()));
+    const ids = changedIds(before, a.getSceneElements());
+    if (shell.on) {
+      // In a shell they stay until the person says they looked.
+      const edit = outsideEdit(before, a.getSceneElements(), ids);
+      setChanged((c) => [...new Set([...c, ...ids])]);
+      if (edit.added + edit.edited + edit.removed) setEdits((x) => [...x, { id: crypto.randomUUID(), at: new Date().toISOString(), ...edit }].slice(-50));
+    } else setChanged(ids);
     savedSig.current = sceneSignature(a.getSceneElementsIncludingDeleted(), a.getFiles());
     setStatus({ kind: "saved" });
     // Written again in this page's shape (the Text Elements from the scene) and with a new picture.
@@ -273,6 +282,92 @@ function Board({ name, file }) {
   }, [name, save]);
   useEffect(() => overlayBus.emit(), [changed, comments.threads, commentUi]);
 
+  // ---- in an app's shell: what it is told (docs/EMBED.md, sections 9–12) ----
+  const asks = useRef({});
+  const stateWords = status.kind === "saving" ? t("Saving…") : status.kind === "error" ? t("Not saved") : t("Saved");
+  const tellShell = useRef(() => {});
+  tellShell.current = () => {
+    const a = apiRef.current;
+    if (!shell.on || !a) return;
+    const elements = a.getSceneElements();
+    shell.tell("work", { kind: "board", title: boardName, path: file.file });
+    shell.tell("tools", { items: [{ type: "button", id: "area", label: t("Pick an area"), main: commentUi.picking }] });
+    shell.tell("zoom", { now: Math.round(a.getAppState().zoom.value * 100) / 100 });
+    shell.tell("selected", selectedOf({ chosen: commentUi.draft?.area ? commentUi.draft : selectionDraft(a), elements, nameOf: placeName, state: stateWords }));
+    shell.tell("threads", shell.threads(comments.threads.map((x) => ({ ...x, anchor: x.whole ? null : x.elements })), {
+      active: commentUi.active,
+      listening: comments.listening,
+      nameOf: (at) => ({ board: "", where: at ? placeName(at) : t("Whole board") }),
+    }));
+    shell.tell("changes", { items: changesOf(edits, elements, placeName), clear: { type: "button", id: "seen", label: t("Mark all as seen") } });
+  };
+  useEffect(() => {
+    if (!shell.on) return;
+    let due = 0;
+    // Once for all that moves in a moment.
+    const soon = () => {
+      due ||= setTimeout(() => {
+        due = 0;
+        tellShell.current();
+      }, 30);
+    };
+    overlayBus.listeners.add(soon);
+    // A comment the agent took and says nothing of for a while no longer shows as worked on.
+    const minute = setInterval(() => overlayBus.emit(), 60000);
+    soon();
+    return () => {
+      clearTimeout(due);
+      clearInterval(minute);
+      overlayBus.listeners.delete(soon);
+    };
+  }, []);
+  useEffect(() => {
+    if (shell.on) overlayBus.emit();
+  }, [api_, status, edits, comments.listening]);
+  /** In a shell: a place is done with: the shapes selected, or the area picked (`of` null: whatever is). */
+  const letGo = (of) => {
+    const a = apiRef.current;
+    if (!of?.area) a?.updateScene({ appState: { selectedElementIds: {}, selectedGroupIds: {} }, captureUpdate: CaptureUpdateAction.NEVER });
+    setCommentUi((u) => (u.draft ? { ...u, draft: null } : u));
+  };
+  const seeEdit = (id) => {
+    const a = apiRef.current;
+    const ids = new Set(edits.find((x) => x.id === id)?.ids);
+    const elements = a?.getSceneElements().filter((e) => ids.has(e.id)) ?? [];
+    if (elements.length) a.scrollToContent(elements, { fitToContent: false, animate: true });
+  };
+  const shellAsks = {
+    zoomBy: (k) => {
+      const a = apiRef.current;
+      if (!a) return;
+      const s = a.getAppState();
+      const value = Math.min(30, Math.max(0.1, s.zoom.value * k));
+      // Around the middle: the point there stays.
+      const shift = (px) => px / 2 / value - px / 2 / s.zoom.value;
+      a.updateScene({ appState: { zoom: { value }, scrollX: s.scrollX + shift(s.width), scrollY: s.scrollY + shift(s.height) }, captureUpdate: CaptureUpdateAction.NEVER });
+    },
+    fit: () => {
+      const a = apiRef.current;
+      const elements = a?.getSceneElements() ?? [];
+      if (elements.length) a.scrollToContent(elements, { fitToContent: true, animate: true });
+    },
+    act: (name) => {
+      if (name === "area") setCommentUi((u) => ({ ...u, picking: !u.picking }));
+      else if (name === "seen") {
+        setChanged([]);
+        setEdits([]);
+      } else if (String(name).startsWith("see:")) seeEdit(name.slice("see:".length));
+    },
+    say: (text, how) => asks.current.say(text, how),
+    thread: (id, op, text) => asks.current.thread(id, op, text),
+    unpoint: () => {
+      letGo(null);
+      setCommentUi((u) => ({ ...u, draft: null, active: null, picking: false }));
+    },
+  };
+  const shellAsksRef = useRef(shellAsks);
+  shellAsksRef.current = shellAsks;
+
   // ---- embedded in an app ----
   const closeBubble = useCallback(() => setCommentUi((u) => ({ ...u, draft: null, active: null })), []);
   const bubbleOpen = Boolean(commentUi.draft) || Boolean(commentUi.open && commentUi.active);
@@ -298,6 +393,7 @@ function Board({ name, file }) {
       closeBubble,
       sendAll: () => void sendAllRef.current(),
       showPanel: (on) => setCommentUi((u) => ({ ...u, open: on ?? !u.open, active: (on ?? !u.open) ? u.active : null })),
+      ...(shell.on ? Object.fromEntries(Object.keys(shellAsks).map((name) => [name, (...args) => shellAsksRef.current[name](...args)])) : {}),
     };
     // Shown again: the comments now (the drawing's wait asks again by itself).
     const back = () => !document.hidden && reloadRef.current();
@@ -309,12 +405,14 @@ function Board({ name, file }) {
       // A box of the list being written in takes its own Esc.
       if (el?.closest?.(".board-comments") && el.closest("textarea, input")) return;
       const u = uiRef.current;
-      if (u.draft || (u.open && u.active)) {
+      // An area being picked takes its own Esc (in a shell; without one there is no picking here).
+      if (shell.on && u.picking) return;
+      if (u.draft || (u.active && (u.open || shell.on))) {
         e.preventDefault();
         e.stopPropagation();
         return closeBubble();
       }
-      if (u.open) {
+      if (u.open && !shell.on) {
         e.preventDefault();
         e.stopPropagation();
         return setCommentUi((v) => ({ ...v, open: false }));
@@ -404,10 +502,10 @@ function Board({ name, file }) {
         UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: !EMBED, saveAsImage: !EMBED } }}
         renderTopRightUI={() => EMBED ? (
           // Embedded: the app has the name, the agent and the comments; only what is wrong with the file shows here.
-          (status.kind === "error" || changed.length > 0) && (
+          (status.kind === "error" || (changed.length > 0 && !shell.on)) && (
             <div className="board-status">
               {status.kind === "error" && <span className="bad" title={status.message}>{t("Not saved")}</span>}
-              {changed.length > 0 && (
+              {changed.length > 0 && !shell.on && (
                 <button onClick={() => setChanged([])} title={t("Clear")}>{t("{n} changed from outside", { n: changed.length })} ×</button>
               )}
             </div>
@@ -475,6 +573,8 @@ function Board({ name, file }) {
         comments={comments}
         ui={commentUi}
         setUi={setCommentUi}
+        asks={asks}
+        letGo={letGo}
         picture={(elements) => pngBase64(elements, apiRef.current.getAppState(), apiRef.current.getFiles())}
       />
     </>
@@ -487,7 +587,7 @@ function Missing({ message, onCreate }) {
       <div>{message}</div>
       <div className="missing-actions">
         {onCreate && <button className="primary" onClick={onCreate}>{t("Create it")}</button>}
-        <a href="/">{t("All boards")}</a>
+        <a href={staying("/")}>{t("All boards")}</a>
       </div>
     </div>
   );
@@ -509,7 +609,7 @@ function BoardRoute({ name }) {
   const create = async () => {
     try {
       const made = await api.create(name.split("/").pop(), emptyText());
-      location.replace(boardUrl(made.name));
+      location.replace(staying(boardUrl(made.name)));
     } catch (e) {
       setState({ kind: "error", message: String(e.message || e) });
     }
@@ -529,4 +629,6 @@ function nameFromPath(pathname) {
 const name = nameFromPath(location.pathname);
 // Embedded on the list of boards (or a drawing that is not there): ready at once.
 if (EMBED && !name) maybeReady(embedHint());
-createRoot(document.getElementById("root")).render(name ? <BoardRoute name={name} /> : <Library />);
+const start = () => createRoot(document.getElementById("root")).render(name ? <BoardRoute name={name} /> : <Library />);
+if (EMBED && host?.shell) loadShell().then(start);
+else start();

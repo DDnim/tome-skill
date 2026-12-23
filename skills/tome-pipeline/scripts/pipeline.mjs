@@ -1758,6 +1758,13 @@ function shownState(root, status) {
   return status.state;
 }
 
+/** What a step's files are now (its script or prompt, and what it reads of the folder): changes with them, null: it has none. */
+function sourceOf(root, s) {
+  const files = [s.kind === "sh" && s.run ? runFile(s.run)?.rel : s.kind === "agent" ? s.prompt : null, ...s.in].filter(Boolean).map((f) => inside(root, f));
+  if (!files.length) return null;
+  return shortHash(files.map((f) => (f && isFile(f) ? hashOf(f) : "-")).join("|"));
+}
+
 /** The pipeline as the page draws it, with one run (the latest when `run` is null). */
 export function view(root, id, run = null) {
   const p = readPipeline(root);
@@ -1784,7 +1791,7 @@ export function view(root, id, run = null) {
     params: p.params,
     skill,
     busy: holder(root),
-    steps: p.steps.map((s) => ({ ...s, at: at[s.id], choicesList: s.kind === "human" && name && steps[s.id]?.state === "waiting" ? choicesOf(root, name, s) : undefined })),
+    steps: p.steps.map((s) => ({ ...s, at: at[s.id], source: sourceOf(root, s), choicesList: s.kind === "human" && name && steps[s.id]?.state === "waiting" ? choicesOf(root, name, s) : undefined })),
     runs: runs.slice(0, 30).map((r) => ({ run: r, state: r === name ? state : shownState(root, readStatus(root, r)) })),
     run: status ? { ...status, state } : null,
     rev: shortHash([p.bytes ? shortHash(p.bytes) : "-", name ?? "-", status ? JSON.stringify(status) : "-", runs.length, state ?? "-", p.todo.length, skill ? JSON.stringify([skill.state, skill.places.map((x) => [x.state, x.madeAt, x.mode, x.agents.map((a) => a.linked), x.old.length])]) : "-"].join("|")),
@@ -2312,6 +2319,7 @@ export const shell = new PageServer({
   replace: !IN_SKILL,
   // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a pipeline's page by its folder.
   embed: true,
+  shell: true,
   works: (ctx) => (ctx.pipelines ??= new Pipelines()).list().map((d) => ({ id: d.id, root: d.root, url: `/p/${d.id}`, title: d.title })),
 });
 
