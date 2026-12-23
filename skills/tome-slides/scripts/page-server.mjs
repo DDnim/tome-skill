@@ -251,11 +251,12 @@ export class PageServer {
    * such as one inside a skill made from what it serves); stopMs: how long
    * `stop` waits for the process to end; embed: true, its page can be
    * embedded in an app (`?embed=team`, docs/EMBED.md), which `/__tome/use`
-   * says, and shown in the shell every skill brings (`?shell=1`); works(ctx): the works it has open, [{id, root, url, title?}]
+   * says, and shown in the shell every skill brings (`?shell=1`); shell: true, the page also
+   * does what an app's shell asks (sections 9–12), so an app may draw it itself; works(ctx): the works it has open, [{id, root, url, title?}]
    * (`url` a path of the page, `/d/<id>`), which `/__tome/works` answers.
    */
-  constructor({ name, kind, script, home, id = "main", root = home, ping = "home", args = [], build, replace = true, stopMs = 3000, homeEnv, embed = false, works }) {
-    Object.assign(this, { name, kind, script, homeOf: home, id, rootOf: root, pingKey: ping, args, buildOf: build, replace, stopMs, embed: Boolean(embed), worksOf: works });
+  constructor({ name, kind, script, home, id = "main", root = home, ping = "home", args = [], build, replace = true, stopMs = 3000, homeEnv, embed = false, shell = false, works }) {
+    Object.assign(this, { name, kind, script, homeOf: home, id, rootOf: root, pingKey: ping, args, buildOf: build, replace, stopMs, embed: Boolean(embed), contract: embed && shell ? 1 : 0, worksOf: works });
     /** The variable that moves the skill's home (`TOME_DESIGN_HOME`); a trial moves it. */
     this.homeEnv = homeEnv ?? `TOME_${String(kind).toUpperCase().replace(/-/g, "_")}_HOME`;
     this.trial = process.env.TOME_PAGE_TRIAL === "1";
@@ -654,7 +655,7 @@ async function own(req, shell, ctx) {
   if (no) return { status: 403, type: TEXT, body: Buffer.from(no + "\n") };
   const current = shell.build();
   const stale = current !== ctx.build;
-  if (req.method === "GET" && req.path === `${OWN}use`) return json(200, { inUse: inUse(), open: use.open, last: new Date(use.last).toISOString(), pid: process.pid, build: ctx.build, current, stale, trial: shell.trial, embed: shell.embed });
+  if (req.method === "GET" && req.path === `${OWN}use`) return json(200, { inUse: inUse(), open: use.open, last: new Date(use.last).toISOString(), pid: process.pid, build: ctx.build, current, stale, trial: shell.trial, embed: shell.embed, shell: shell.contract });
   if (req.method === "GET" && req.path === `${OWN}works`) {
     if (!shell.worksOf) return json(404, { works: null, note: "this page does not list its works" });
     return json(200, { works: worksOf(await shell.worksOf(ctx)) });

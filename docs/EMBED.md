@@ -32,7 +32,7 @@ const shell = new PageServer({
 
 | Request | Answer |
 |---|---|
-| `GET /__tome/use` | `{inUse, open, last, pid, build, current, stale, trial, embed}`. `embed` is `true` only when the skill passed `embed: true` (default `false`). |
+| `GET /__tome/use` | `{inUse, open, last, pid, build, current, stale, trial, embed, shell}`. `embed` is `true` only when the skill passed `embed: true` (default `false`). `shell`: the version of sections 9–12 the page follows, `1` when the skill passed `shell: true`, else `0`. |
 | `GET /__tome/works` | With `works`: `{works: [{id, root, url, title?}]}`. `root` is the work's folder or file (an absolute path), `url` a path of the page (`/d/<id>`, never another origin or `//…`). Entries that are not so are left out. Without `works`: `404 {works: null}`. |
 
 Both answer only this machine by name (or the Tailscale address while
@@ -248,6 +248,12 @@ its pins and the box beside the place pointed at.
 The rule both sides keep: **the shell knows no skill, the page knows no app.**
 A shell never asks which kind of work it shows; a page never asks who draws
 the shell. What fits none of the values below stays in the work itself.
+
+An app draws its shell only around a page whose server says `shell: 1` or more
+in `/__tome/use`; any other page (a server from before that field, too) it
+shows as it did. The app's shell has no bar for a newer version of the page:
+`stale` says there is one, and `POST /__tome/restart` (header `x-tome-page: 1`)
+changes over to it.
 
 Two shells follow this file: the one every skill brings (`shared/shell.js`,
 section 13), for a browser and a phone; and an app's own, drawn natively.

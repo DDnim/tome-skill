@@ -820,6 +820,7 @@ export const shell = new PageServer({
   build: ownBuild,
   // An app embeds the page (`?embed=team`, docs/EMBED.md), and finds a design's page by its folder.
   embed: true,
+  shell: true,
   works: (ctx) => (ctx.designs ??= new Designs()).list().map((d) => ({ id: d.id, root: d.root, url: `/d/${d.id}`, title: d.title })),
 });
 

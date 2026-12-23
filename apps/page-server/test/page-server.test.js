@@ -273,6 +273,7 @@ test("embed and works: off unless the skill says; an app reads them from /__tome
   try {
     const u = JSON.parse((await ask(first.port, { path: "/__tome/use" })).text);
     assert.equal(u.embed, false, "a page says it can be embedded only when its skill says so");
+    assert.equal(u.shell, 0);
     const none = await ask(first.port, { path: "/__tome/works" });
     assert.equal(none.status, 404);
     assert.equal(JSON.parse(none.text).works, null);
@@ -287,6 +288,7 @@ test("embed and works: off unless the skill says; an app reads them from /__tome
     const on = await shell.ensure(0);
     const u = JSON.parse((await ask(on.port, { path: "/__tome/use" })).text);
     assert.equal(u.embed, true);
+    assert.equal(u.shell, 0, "embeddable, but it does not follow a shell's sections yet");
     assert.equal(u.inUse, false, "asking does not make it in use");
     const w = await ask(on.port, { path: "/__tome/works" });
     assert.equal(w.status, 200);
