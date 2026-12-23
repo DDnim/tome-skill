@@ -1,7 +1,9 @@
 {
   "note": "The files of the studio runtime, copied from tome-studio-abstract by `studio.mjs sync`. Do not edit them here.",
   "files": [
+    "embed.js",
     "expr.mjs",
+    "host.js",
     "model.mjs",
     "page-server.mjs",
     "page/doc.js",
@@ -11,6 +13,8 @@
     "page/vendor/marked.LICENSE.md",
     "page/vendor/marked.esm.js",
     "page/views.js",
+    "shell.css",
+    "shell.js",
     "studio.mjs",
     "work.mjs"
   ]

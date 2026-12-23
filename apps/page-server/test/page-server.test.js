@@ -440,3 +440,62 @@ async function waitFor(done, ms) {
   }
   return false;
 }
+
+test("the shell: `?shell=1` answers it, its frame gets the page with the app's host object, a page that cannot be embedded has neither", async () => {
+  const plain = await shell.ensure(0);
+  try {
+    const off = await ask(plain.port, { path: "/page?shell=1" });
+    assert.match(off.text, /<title>p<\/title>/, "not embeddable: the page as it is");
+  } finally {
+    await shell.stop();
+  }
+  process.env.TOME_ECHO_EMBED = "1";
+  try {
+    const on = await shell.ensure(0);
+    const outer = await ask(on.port, { path: "/page?shell=1" });
+    assert.match(outer.text, /\/__tome\/shell\.js/);
+    assert.equal(outer.headers["x-frame-options"], "DENY", "nobody frames the shell");
+    assert.match(outer.headers["content-security-policy"], /frame-ancestors 'none'/);
+    const inner = await ask(on.port, { path: "/page?embed=team&host=shell" });
+    assert.match(inner.text, /<script src="\/__tome\/host\.js"><\/script>/);
+    assert.equal(inner.headers["x-frame-options"], "SAMEORIGIN", "only a page of the same origin frames it");
+    // Everything else is as it was: the page alone, the page in another app, a board with a policy of its own.
+    for (const p of ["/page", "/page?embed=team", "/page?host=shell"]) {
+      const r = await ask(on.port, { path: p });
+      assert.doesNotMatch(r.text, /__tome\/(host|shell)/, p);
+      assert.equal(r.headers["x-frame-options"], "DENY", p);
+    }
+    assert.doesNotMatch((await ask(on.port, { path: "/board?shell=1" })).text, /__tome\/shell/);
+    for (const [file, type] of [["shell.js", /javascript/], ["shell.css", /css/], ["host.js", /javascript/], ["embed.js", /javascript/]]) {
+      const r = await ask(on.port, { path: `/__tome/${file}` });
+      assert.equal(r.status, 200, file);
+      assert.match(r.headers["content-type"], type);
+    }
+  } finally {
+    delete process.env.TOME_ECHO_EMBED;
+    await shell.stop();
+  }
+});
+
+test("the shell knows no skill, and says every word in 中文 and 日本語", async () => {
+  const src = fs.readFileSync(path.join(repo, "shared/shell.js"), "utf8");
+  // `kind` picks an icon and nothing else.
+  assert.equal([...src.matchAll(/\.kind\b(?!")/g)].length, 1);
+  const said = new Set([...src.matchAll(/\bt\("((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]));
+  for (const name of ["zh", "ja"]) {
+    const part = src.slice(src.indexOf(`const ${name} = {`), src.indexOf("};", src.indexOf(`const ${name} = {`)));
+    const keys = new Set([...part.matchAll(/^ {2}"((?:[^"\\]|\\.)*)":/gm)].map((m) => m[1]));
+    assert.deepEqual([...said].filter((s) => !keys.has(s)), [], `missing in ${name}`);
+    assert.deepEqual([...keys].filter((s) => !said.has(s)), [], `unused in ${name}`);
+  }
+  const { threadState } = await import(path.join(repo, "shared/embed.js"));
+  const at = "2026-01-01T00:00:00Z";
+  const now = Date.parse(at) + 60000;
+  const mine = { messages: [{ from: "user", text: "x", at }] };
+  assert.equal(threadState(mine, now), "pending");
+  assert.equal(threadState({ ...mine, sent: at }, now), "queued");
+  assert.equal(threadState({ ...mine, sent: at, taken: at }, now), "working");
+  assert.equal(threadState({ ...mine, sent: at, taken: at }, now + 3600000), "taken");
+  assert.equal(threadState({ messages: [...mine.messages, { from: "agent", text: "y", at }], sent: at, taken: at }, now), "answered");
+  assert.equal(threadState({ ...mine, resolved: true }, now), "resolved");
+});

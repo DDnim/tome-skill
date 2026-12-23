@@ -597,7 +597,7 @@ const NEWER_JS = `(() => {
     if (bar) return;
     bar = document.createElement("div");
     bar.setAttribute("role", "status");
-    Object.assign(bar.style, { position: "fixed", bottom: "16px", left: "50%", transform: "translateX(-50%)", width: "max-content", maxWidth: "calc(100% - 32px)", zIndex: "2147483647", display: "flex", alignItems: "center", gap: "14px", padding: "8px 8px 8px 16px", borderRadius: "10px", background: "#1f3350", color: "#e8eef7", font: "13px -apple-system, system-ui, sans-serif", boxShadow: "0 6px 24px rgba(0,0,0,.35)" });
+    Object.assign(bar.style, { position: "fixed", ...(window.tomeShellHost ? { top: "60px" } : { bottom: "16px" }), left: "50%", transform: "translateX(-50%)", width: "max-content", maxWidth: "calc(100% - 32px)", zIndex: "2147483647", display: "flex", alignItems: "center", gap: "14px", padding: "8px 8px 8px 16px", borderRadius: "10px", background: "#1f3350", color: "#e8eef7", font: "13px -apple-system, system-ui, sans-serif", boxShadow: "0 6px 24px rgba(0,0,0,.35)" });
     const text = document.createElement("span");
     text.textContent = words[0];
     const go = document.createElement("button");

@@ -497,7 +497,7 @@ test("skill: installed in the project or for every session, as a copy or a link;
   const z = await handle({}, req("GET", `/api/skill.zip?id=${opened.id}`));
   assert.deepEqual([z.status, z.type, z.headers["Content-Disposition"]], [200, "application/zip", 'attachment; filename="card.zip"']);
   const files = unzip(z.body);
-  assert.deepEqual(Object.keys(files).filter((n) => !n.startsWith("card/scripts/page/")).sort(), ["card/SKILL.md", "card/pipeline/pipeline.json", "card/pipeline/steps/greet.sh", "card/pipeline/steps/post.sh", "card/scripts/page-server.mjs", "card/scripts/pipeline.mjs"]);
+  assert.deepEqual(Object.keys(files).filter((n) => !n.startsWith("card/scripts/page/")).sort(), ["card/SKILL.md", "card/pipeline/pipeline.json", "card/pipeline/steps/greet.sh", "card/pipeline/steps/post.sh", "card/scripts/embed.js", "card/scripts/host.js", "card/scripts/page-server.mjs", "card/scripts/pipeline.mjs", "card/scripts/shell.css", "card/scripts/shell.js"]);
   assert.equal(files["card/pipeline/steps/post.sh"].mode & 0o777, 0o755);
   assert.match(files["card/SKILL.md"].text, /^---\nname: card\n[\s\S]*`<this skill's folder>\/pipeline`/);
   assert.equal(JSON.parse(files["card/pipeline/pipeline.json"].text).runs, "~/.tome-pipeline/runs/card");

@@ -249,8 +249,11 @@ html.embed {
 .shelled .panel, .shelled .present-bar, .shelled .focus-head { display: none !important; }
 .shelled .panel-open .focus { right: 0; }
 .shelled .present { background: var(--canvas); }
+.shelled .present .device { box-shadow: 0 12px 36px var(--shadow), 0 0 0 1px var(--inner-line); }
+.shelled .present-tip { color: var(--dim); }
 .shelled .frame.selected .screen { box-shadow: 0 12px 36px var(--shadow), 0 0 0 calc(2px * var(--inv, 1)) var(--sel); }
 .shelled .strip { font-size: 12px; }
+.shelled .stage.no-dots { background-image: none; }
 /* The pins: one look for each state, as in the shell's list. */
 .shelled .pin { border-radius: 11px; background: var(--queue); color: var(--on-mark); box-shadow: 0 0 0 1.5px var(--panel); }
 .shelled .pin.pending { background: var(--panel); color: var(--queue-text); border: 1.5px dashed var(--pending-line); }
@@ -262,7 +265,7 @@ html.embed {
 .shelled .bubble.pin-bubble { width: min(460px, calc(100vw - 16px)); }
 .shelled .pin-form { padding: 5px 5px 5px 12px; }
 .shelled .pin-form label { font-size: 12px; }
-.shelled .pin-form textarea { font-size: 13px; min-width: 120px; }
+.shelled .pin-form textarea { box-sizing: border-box; font-size: 13px; min-width: 120px; }
 .shelled .pin-form .keep { width: auto; padding: 0 8px; font-size: 12px; white-space: nowrap; }
 .shelled .pin-form .up { border-radius: var(--radius-button); }
 @media (min-width: 700px) {

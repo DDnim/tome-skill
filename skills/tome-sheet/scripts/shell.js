@@ -28,7 +28,7 @@ const zh = {
   "Say what to change, or click a place on the work": "说要改什么，或者在作品上点一处",
   "Say how to change it": "对着它说要改什么",
   "Send": "发",
-  "Keep": "攒着",
+  "Keep": "加入待发",
   "Send all {n}": "一起发 {n} 条",
   "Let go of it": "不指它了",
   "It was not saved. Try again.": "没有存上，再试一次。",
@@ -43,7 +43,7 @@ const zh = {
   "Done, have a look": "改好了，等你看",
   "The agent has it": "agent 拿走了",
   "Queued": "排队",
-  "Kept, not sent": "攒着，还没发",
+  "Kept, not sent": "待发",
   "Whole work": "整个作品",
   "Fine": "可以",
   "Reply": "回复",
@@ -79,7 +79,7 @@ const ja = {
   "Say what to change, or click a place on the work": "どう変えるかを書くか、作品の上をクリック",
   "Say how to change it": "ここをどう変えるかを書く",
   "Send": "送信",
-  "Keep": "ためておく",
+  "Keep": "保留に追加",
   "Send all {n}": "{n} 件まとめて送信",
   "Let go of it": "指すのをやめる",
   "It was not saved. Try again.": "保存できませんでした。もう一度お試しください。",
@@ -94,7 +94,7 @@ const ja = {
   "Done, have a look": "できたので確認",
   "The agent has it": "agent が受け取りました",
   "Queued": "送信待ち",
-  "Kept, not sent": "未送信",
+  "Kept, not sent": "保留中",
   "Whole work": "作品全体",
   "Fine": "これで OK",
   "Reply": "返信",
@@ -300,7 +300,7 @@ function drawFoot() {
   all.innerHTML = `${esc(t("Send all {n}", { n: kept }))} <kbd>${KEY.all}</kbd>`;
   const side = $(".open-side");
   side.hidden = !told.work;
-  side.textContent = `${t("Comments")} ${threads().length}`;
+  side.textContent = `${t("Comments")} ${threads().length || ""}`.trim();
   const name = String(told.selected?.name ?? "");
   $(".ref").hidden = !name;
   $(".ref .cut").textContent = name.slice(0, 80);
@@ -336,7 +336,7 @@ function threadHtml(x) {
         ? `<div class="does">${b("unsend", t("Withdraw"))}</div>`
         : `<textarea data-draft placeholder="${esc(x.state === "answered" ? t("Reply, or say what is still off") : t("Add a word; the agent hears it at its next step"))}" aria-label="${esc(t("Reply"))}">${esc(draft, 8000)}</textarea><div class="does">${b("resolve", t("Fine"), x.state === "answered" && !draft.trim())}${b("reply", t("Reply"), Boolean(draft.trim()))}</div>`;
   const where = [x.board, x.where].filter(Boolean).join(" › ") || t("Whole work");
-  return `<div class="th${on ? " on" : ""}" data-thread="${esc(x.id)}"><span class="pin ${esc(x.state, 20)}">${num(x.n)}</span><div class="body"><div class="at">${esc(where)}${x.at ? ` · ${esc(clock(x.at))}` : ""}</div>${body}${on ? does : ""}</div></div>`;
+  return `<div class="th${on ? " on" : ""}" data-thread="${esc(x.id)}"><span class="pin ${esc(x.state, 20)}">${num(x.n)}</span><div class="body"><div class="at">${esc(where)}${x.at ? ` · ${esc(clock(x.at))}` : ""}</div>${body}${on ? controls(some(x.actions, 4).filter((c) => c.type === "button")) + does : ""}</div></div>`;
 }
 
 const tabNow = () => hand.tab ?? (some(told.selected?.sections, 1).length && !threads().length ? "selected" : "threads");
@@ -357,7 +357,7 @@ function drawSide() {
   let html = "";
   if (now === "selected") {
     html = some(told.selected?.sections, 20)
-      .map((s) => `<section class="sect">${s.title ? `<h3><span class="cut">${esc(s.title, 120)}</span>${s.note ? `<small>${esc(s.note, 120)}</small>` : ""}</h3>` : ""}${controls(s.items)}</section>`)
+      .map(section)
       .join("") || none(t("Nothing is chosen. Click a place on the work."));
   } else if (now === "changes") {
     html =
@@ -387,9 +387,14 @@ function drawSide() {
   }
 }
 
-/** While a slider is dragged, only the numbers beside the sliders and the other sliders follow. */
+const section = (s) => `<section class="sect">${s.title ? `<h3><span class="cut">${esc(s.title, 120)}</span>${s.note ? `<small>${esc(s.note, 120)}</small>` : ""}</h3>` : ""}${controls(s.items)}</section>`;
+
+/** While a slider is dragged, its section keeps its elements (the hand is on one): their numbers follow; the other sections are drawn again. */
 function drawSlides() {
-  for (const s of some(told.selected?.sections, 20)) {
+  const all = some(told.selected?.sections, 20);
+  const nodes = [...pane.querySelectorAll(".sect")];
+  if (nodes.length === all.length) all.forEach((s, i) => !nodes[i].querySelector("[data-slide]") && (nodes[i].outerHTML = section(s)));
+  for (const s of all) {
     for (const c of some(s.items, 200)) {
       if (c.type !== "slider") continue;
       const node = pane.querySelector(`[data-slide="${CSS.escape(String(c.id))}"]`);
@@ -524,7 +529,7 @@ root.addEventListener("click", (e) => {
   if (at(".send")) return void say(true);
   if (at(".keep")) return void say(false);
   if ((n = at(".more"))) return menu(n);
-  if ((n = at("button[data-act]"))) return void ask("act", n.dataset.act, n.dataset.value, { done: true });
+  if ((n = at("button[data-act]"))) return void ask("act", n.dataset.act, n.dataset.value, { done: true, ...(at(".th") ? { thread: at(".th").dataset.thread } : {}) });
   if ((n = at("[data-op]"))) return void operate(n.closest(".th").dataset.thread, n.dataset.op);
   if ((n = at(".th")) && n.dataset.thread !== hand.open) {
     hand.open = n.dataset.thread;

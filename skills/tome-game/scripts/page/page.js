@@ -8,9 +8,22 @@
 // and takes comments on what a board shows: a thing, a tile, some pixels, a number, a line.
 // An agent that waits for them answers in the thread.
 
+import { shellOf } from "/__tome/embed.js";
+
 // ---- words ----
 
 const zh = {
+  "All": "全部",
+  "Numbers": "数值",
+  "File": "文件",
+  "Place": "位置",
+  "Moment": "时刻",
+  "Boards": "画板",
+  "Keys": "按键",
+  "What the numbers mean": "换算",
+  "Put it back": "改回去",
+  "Look at it": "看这张",
+  "Mark all as seen": "都看过了",
   "Games": "游戏",
   "No game is open. An agent opens one with the tome-game skill.": "还没有打开的游戏。让 agent 用 tome-game skill 打开一个。",
   "{n} scenes": "{n} 个场景",
@@ -112,6 +125,17 @@ const zh = {
   "Result": "结果",
 };
 const ja = {
+  "All": "すべて",
+  "Numbers": "数値",
+  "File": "ファイル",
+  "Place": "位置",
+  "Moment": "時点",
+  "Boards": "ボード",
+  "Keys": "キー",
+  "What the numbers mean": "換算",
+  "Put it back": "元に戻す",
+  "Look at it": "これを見る",
+  "Mark all as seen": "すべて確認済みにする",
   "Games": "ゲーム",
   "No game is open. An agent opens one with the tome-game skill.": "開いているゲームはありません。agent が tome-game skill で開きます。",
   "{n} scenes": "シーン {n} 個",
@@ -243,6 +267,8 @@ if (EMBED) {
   document.documentElement.classList.add("embed");
   applyTheme(host?.theme);
 }
+/** The app draws the bar, the comments, the numbers and the details itself (docs/EMBED.md, sections 9–12): it is told them. */
+const shell = shellOf(EMBED ? host : null, tellHost);
 const language = (EMBED && host?.lang) || navigator.language || "en";
 const lang = language.startsWith("zh") ? "zh" : language.startsWith("ja") ? "ja" : "en";
 function t(text, values = {}) {
@@ -386,7 +412,8 @@ async function showGame(id) {
   try {
     game = await api.game(id);
   } catch (e) {
-    root.innerHTML = `<div class="center"><div>${esc(t("The game could not be opened."))} ${esc(e.message)}</div><a href="/">${esc(t("All games"))}</a></div>`;
+    root.innerHTML = `<div class="center"><div>${esc(t("The game could not be opened."))} ${esc(e.message)}</div><a href="/" target="_top">${esc(t("All games"))}</a></div>`;
+    if (shell.on) tellHost("ready", { boards: 0 });
     return;
   }
   root.innerHTML = `
@@ -449,6 +476,11 @@ async function showGame(id) {
     seen: "",
     sessions: {},
     moved: {},
+    // In a shell: the numbers' ranges, what they mean and the keys, as a board said them; what each
+    // number was before it changed here or in the file ({name: {before, at}}); when each board changed.
+    numbers: null,
+    turned: {},
+    changedAt: {},
     // Where the bubble's place is on its board, in the board's own px ({board, at: [x, y]}); null: beside the board.
     place: null,
     // Embedded: the person moved or zoomed the canvas (a new size then keeps their view, not a fit).
@@ -469,7 +501,7 @@ async function showGame(id) {
   const playOrigin = () => `${location.protocol}//${location.hostname}:${state.game.play}`;
   // A table is told the kept results of runs, to say beside a row what the runs said of it (! before one counted before the last change).
   const runsOf = () => state.game.boards.filter((x) => x.kind === "sim").map((x) => `${x.stale ? "!" : ""}${x.file}`).join(",");
-  const frameSrc = (b, mode) => `${playOrigin()}/b/board.html?` + q({ id, board: b.id, mode, from: location.origin, lang, r: b.rev, ...(b.stale ? { stale: 1 } : {}), ...(b.kind === "table" && runsOf() ? { runs: runsOf() } : {}), ...(EMBED ? { embed: 1 } : {}) });
+  const frameSrc = (b, mode) => `${playOrigin()}/b/board.html?` + q({ id, board: b.id, mode, from: location.origin, lang, r: b.rev, ...(b.stale ? { stale: 1 } : {}), ...(b.kind === "table" && runsOf() ? { runs: runsOf() } : {}), ...(EMBED ? { embed: 1 } : {}), ...(shell.on ? { shell: 1 } : {}) });
   const iframes = () => [...page.querySelectorAll(".screen iframe, .focus-fill iframe")];
   /** Says something to a board that has said it is there (before that its frame is not the board's yet). */
   const tell = (frame, msg) => frame.dataset.ready && frame.contentWindow?.postMessage({ tome: 1, ...msg }, playOrigin());
@@ -528,6 +560,7 @@ async function showGame(id) {
       tellHost("counts", { pending, open: openThreads().length });
     }
     sendAllButton.disabled = pending === 0;
+    tellShell();
     sendAllButton.innerHTML = `${esc(t("Send all"))} <span class="n">${pending}</span>` + (pending ? `<kbd>${esc(KEY.all)}</kbd>` : "");
   }
 
@@ -543,6 +576,9 @@ async function showGame(id) {
     stage.style.backgroundSize = `${g}px ${g}px`;
     stage.style.backgroundPosition = `${x}px ${y}px`;
     zoomButton.textContent = Math.round(s * 100) + "%";
+    // Dots this close together are only a darker ground.
+    if (shell.on) stage.classList.toggle("no-dots", g < 7);
+    tellShell();
     placeBubble();
   }
 
@@ -642,6 +678,7 @@ async function showGame(id) {
       node.style.top = n.y + "px";
       world.prepend(node);
     }
+    tellShell();
   }
 
   /** The comments' marks: each frame draws its own, where the thing is now. */
@@ -725,6 +762,8 @@ async function showGame(id) {
     const b = boardOf(bid);
     if (!b) return;
     if (!state.focus) tellHost("board", { open: true });
+    // In a shell a scene is there to be played, anything else to be pointed at; the shell's switch changes it.
+    if (shell.on && state.focus !== bid) state.picking = b.kind !== "play";
     state.focus = bid;
     state.selected = bid;
     page.classList.add("focused");
@@ -737,6 +776,7 @@ async function showGame(id) {
   function closeFocus() {
     if (!state.focus) return;
     state.focus = null;
+    if (shell.on) state.picking = true;
     page.querySelector(".focus")?.remove();
     page.classList.remove("focused");
     const url = new URL(location.href);
@@ -875,9 +915,11 @@ async function showGame(id) {
   const backToBoard = () => state.focus && !bubbleSubject() && page.querySelector(".focus-fill iframe")?.focus();
 
   /** The place pointed at takes the box; another place than before starts empty, the same one keeps its words. */
-  function takePlace(anchor, attach, at, source) {
-    if (state.draft) dropDraft(source);
+  async function takePlace(anchor, attach, at, source) {
     const key = placeKey(anchor);
+    // In a shell, what was written for the place before is kept, not dropped.
+    if (shell.on && key !== state.draftKey) await keepDraft(source);
+    if (state.draft) dropDraft(source);
     if (key !== state.draftKey) {
       state.draftKey = key;
       state.draftText = "";
@@ -888,9 +930,11 @@ async function showGame(id) {
     state.draftEmpty = false;
     state.active = null;
     state.place = at ? { board: anchor.board, at } : null;
+    if (shell.on) state.selected = anchor.board;
     renderMarks();
     renderPanel();
     const box = bubble.querySelector(".pin-form textarea");
+    if (shell.on && !box) tellHost("compose");
     if (box) {
       box.focus();
       box.select();
@@ -898,7 +942,7 @@ async function showGame(id) {
   }
 
   /** The box's words go to the agent's queue as a comment of their own; the host hears what was sent. */
-  async function sendDraft() {
+  async function sendDraft(send = true) {
     const draft = state.draft;
     if (!draft) return;
     const text = state.draftText.trim();
@@ -916,9 +960,9 @@ async function showGame(id) {
     renderPanel();
     backToBoard();
     try {
-      await act({ op: "new", anchor: draft.anchor, attach: draft.attach ?? null, text, send: true });
+      await act({ op: "new", anchor: draft.anchor, attach: draft.attach ?? null, text, send });
       if (draft.anchor.tweaks) state.moved = {};
-      tellHost("commentsSent", { items: [item] });
+      if (send) tellHost("commentsSent", { items: [item] });
     } catch (e) {
       state.draft = draft;
       state.draftKey = placeKey(draft.anchor);
@@ -982,6 +1026,7 @@ async function showGame(id) {
     const alone = frame.dataset.mode === "focus";
     if (m.type === "ready") {
       frame.dataset.ready = "1";
+      if (shell.on) tell(frame, { type: "theme", vars: boardTheme() });
       tell(frame, { type: "hello", threads: threadsOn(bid), active: state.active, picking: state.picking, session: alone ? (state.sessions[bid] ?? null) : null });
       readyBoards.add(bid);
       maybeReady();
@@ -1018,19 +1063,24 @@ async function showGame(id) {
       placeBubble();
     }
     else if (m.type === "session" && alone && m.session && typeof m.session === "object") state.sessions[bid] = m.session;
-    else if (m.type === "tuning" && m.values && typeof m.values === "object") {
+    else if (m.type === "numbers" && shell.on && m.tweaks && typeof m.tweaks === "object") {
+      state.numbers = { tweaks: m.tweaks, derived: Array.isArray(m.derived) ? m.derived : [], keys: Array.isArray(m.keys) ? m.keys : (state.numbers?.keys ?? []) };
+      tellShell();
+    } else if (m.type === "tuning" && m.values && typeof m.values === "object") {
       const values = {};
       for (const [k, v] of Object.entries(m.values)) if (typeof v === "number" && Number.isFinite(v)) values[k] = v;
       for (const [k, v] of Object.entries(values)) {
         const before = state.moved[k]?.[0] ?? (typeof m.before?.[k] === "number" ? m.before[k] : state.game.tuning[k]);
         if (before === v || before === undefined) delete state.moved[k];
         else state.moved[k] = [before, v];
+        turn(k, m.before?.[k] ?? before, v);
       }
       Object.assign(state.game.tuning, values);
       // The other boards follow at once; the file a moment later.
       tellAll({ type: "tuning", values: { ...state.game.tuning } }, e.source);
       tune.waiting = { ...(tune.waiting ?? {}), ...values };
       writeTuning();
+      tellShell();
     } else if (m.type === "paint" && alone && boardOf(bid).kind === "art" && typeof m.frame === "string" && Array.isArray(m.pixels)) paint(frame, bid, m);
     else if (m.type === "key" && typeof m.key === "string") key({ key: m.key, preventDefault() {}, target: document.body });
   });
@@ -1127,7 +1177,9 @@ async function showGame(id) {
 
   /** What the bubble shows: the place in hand ({draft}), or the opened thread ({thread}); null: no bubble. */
   function bubbleSubject() {
-    const x = state.draft ? null : state.threads.find((th) => th.id === state.active && !th.resolved);
+    // In a shell on a phone there is one box, the shell's.
+    if (shell.on && matchMedia("(max-width: 699px)").matches) return null;
+    const x = state.draft || shell.on ? null : state.threads.find((th) => th.id === state.active && !th.resolved);
     const a = state.draft?.anchor ?? x?.anchor;
     if (!a?.board || !boardOf(a.board) || (state.focus && state.focus !== a.board)) return null;
     return state.draft ? { draft: true, a } : { thread: x, a };
@@ -1160,6 +1212,7 @@ async function showGame(id) {
           `<form class="pin-form" data-key="${esc(state.draftKey)}"><label title="${esc(boardName(boardOf(s.a.board)))}">${esc(name)}</label>` +
           `<textarea rows="1" placeholder="${esc(t("Say how to change it…"))}" aria-label="${esc(name)}" required>${esc(state.draftText)}</textarea>` +
           `<button type="button" class="x" title="${esc(t("Close comment"))}" aria-label="${esc(t("Close comment"))}">${X_ICON}</button>` +
+          (shell.on ? `<button type="button" class="keep">${esc(t("Add to pending"))} <kbd>${esc(KEY.pend)}</kbd></button>` : "") +
           `<button type="button" class="up" title="${esc(t("Send comment"))}" aria-label="${esc(t("Send comment"))}">${UP_ICON}</button></form>` +
           `<div class="need" role="alert" hidden>${esc(t("Write how to change it first."))}</div>`;
         bubble.classList.add("pin-bubble");
@@ -1217,7 +1270,21 @@ async function showGame(id) {
     const before = state.draft;
     if (!before) return;
     // Embedded, the box's words stay with their place (`draftText`) and go only when sent.
-    if (EMBED) return void dropDraft(but);
+    if (EMBED && !shell.on) return void dropDraft(but);
+    if (shell.on) {
+      const words = state.draftText.trim();
+      dropDraft(but);
+      Object.assign(state, { draftKey: "", draftText: "" });
+      if (!words) return;
+      try {
+        await act({ op: "new", anchor: before.anchor, attach: before.attach ?? null, text: words, send: false });
+        if (before.anchor?.tweaks) state.moved = {};
+      } catch (e) {
+        Object.assign(state, { draft: before, draftKey: placeKey(before.anchor), draftText: words });
+        console.error(e);
+      }
+      return;
+    }
     const text = (state.texts.new ?? "").trim();
     dropDraft(but);
     if (!text) return;
@@ -1234,7 +1301,7 @@ async function showGame(id) {
 
   /** Closes the bubble: the place in hand kept pending (or dropped when empty), the opened thread put down. */
   async function closeBubble() {
-    if (bubbleOn(null)) await keepDraft();
+    if (bubbleOn(null) || (shell.on && state.draft)) await keepDraft();
     else state.active = null;
     state.place = null;
     renderMarks();
@@ -1277,6 +1344,7 @@ async function showGame(id) {
       (pending.length ? `<div class="sec"><b>${esc(t("Pending"))}</b><span class="n">${pending.length}</span><span>· ${esc(t("only you can see these; {key} sends them together", { key: KEY.all }))}</span></div>` + pending.map((x) => card(x)).join("") : "") +
       (queued.length ? `<div class="sec"><b>${esc(t("Queued"))}</b><span class="n">${queued.length}</span><span>· ${esc(t("the agent takes them in order next time it checks"))}</span></div>` + queue : "") +
       (sent.length ? `<div class="sec"><b>${esc(t("Sent"))}</b><span class="n">${sent.length}</span></div>` + sent.map((x) => card(x)).join("") : "");
+    tellShell();
     renderBubble();
     if (focused) {
       const again = page.querySelector(`.composer[data-key="${CSS.escape(focused)}"] textarea`);
@@ -1402,7 +1470,7 @@ async function showGame(id) {
       // Enter sends, Shift+Enter is a new line; nothing while a word is being composed (an input method).
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
-        return void sendDraft();
+        return void sendDraft(!(shell.on && e.altKey));
       }
       if (e.key === "Escape" && !e.isComposing) {
         e.preventDefault();
@@ -1441,6 +1509,7 @@ async function showGame(id) {
   const onClick = (e) => {
     if (EMBED && e.target.closest(".pin-form .x")) return void closeBubble();
     if (EMBED && e.target.closest(".pin-form .up")) return void sendDraft();
+    if (EMBED && e.target.closest(".pin-form .keep")) return void sendDraft(false);
     const thread = e.target.closest(".thread")?.dataset.thread;
     if (e.target.closest(".close")) return void closeBubble();
     if (e.target.closest(".submit")) return void submit(e.target.closest(".composer").dataset.key, "send");
@@ -1492,12 +1561,196 @@ async function showGame(id) {
     sendAll();
   });
 
+  // -- in a shell: what it is told, and what it asks for (docs/EMBED.md, sections 10 and 11) --
+
+  function seen() {
+    state.changed.clear();
+    state.turned = {};
+    renderWorld();
+    renderBar();
+  }
+
+  /** The number a tweak has when the tuning file does not say one. */
+  const standard = (name) => state.numbers?.tweaks[name]?.value;
+  /** A number is another now: what it was before is kept, so that it can be put back. */
+  function turn(name, before, now) {
+    const was = state.turned[name]?.before ?? before;
+    if (typeof was !== "number" || was === now) delete state.turned[name];
+    else state.turned[name] = { before: was, at: new Date().toISOString() };
+  }
+  /** Sets a number from the shell: the boards follow at once, the file a moment later. `held`: the slider is still in the hand. */
+  let writing = 0;
+  function setNumber(name, value, held = false) {
+    const before = state.game.tuning[name] ?? standard(name);
+    if (!Number.isFinite(value) || typeof before !== "number") return;
+    const first = state.moved[name]?.[0] ?? before;
+    if (first === value) delete state.moved[name];
+    else state.moved[name] = [first, value];
+    turn(name, before, value);
+    state.game.tuning[name] = value;
+    tellAll({ type: "tuning", values: { [name]: value }, held });
+    tune.waiting = { ...(tune.waiting ?? {}), [name]: value };
+    clearTimeout(writing);
+    writing = setTimeout(writeTuning, held ? 150 : 0);
+    tellShell();
+  }
+
+  /** The app's colours, for the boards' own frames. */
+  function boardTheme() {
+    const css = getComputedStyle(document.documentElement);
+    const names = ["bg", "panel", "line", "text", "dim", "wash", "accent", "accent-text", "pin", "pin-wash", "pin-text", "on-mark", "queue", "work", "work-text", "work-wash", "new", "pending-line"];
+    return Object.fromEntries(names.map((n) => [`--${n}`, css.getPropertyValue(`--${n}`).trim()]).filter(([, v]) => v));
+  }
+
+  const ROW_NAMES = () => [t("Play"), t("Levels"), t("Art"), t("Numbers"), t("Simulations")];
+  /** The boards that are there, of a row (none: all). */
+  const inRow = (row = null) => state.game.boards.filter((b) => b.exists && (row === null || b.row === row));
+
+  /** What `selected` says: the place in hand, the board, the game's numbers, its keys, and the boards to go to. */
+  function shellSelected() {
+    const a = state.draft?.anchor ?? null;
+    const b = boardOf(a?.board ?? state.selected);
+    const field = (label, value, mono = false) => ({ type: "field", label, value: String(value), mono });
+    const sections = [];
+    if (a && b) {
+      const place = a.place ? (a.place.text && /:\d+:\d+$/.test(a.place.text) ? a.place.text : [a.place.file, a.place.line, a.place.col].filter(Boolean).join(":")) : (a.thing?.placed ?? a.thing?.from ?? (a.area ? `${a.area.file}${a.area.lines ? `:${a.area.lines.join("–")}` : ""}` : ""));
+      sections.push({
+        title: placeName({ ...a, tick: null }),
+        note: a.place?.what ?? a.area?.what ?? a.thing?.kind ?? "",
+        items: [
+          ...(place ? [field(t("Place"), place, true)] : []),
+          ...(Number.isInteger(a.tick) ? [field(t("Moment"), t("tick {n}", { n: a.tick }))] : []),
+          ...(state.draft.attach?.replay ? [{ type: "text", tone: "dim", text: t("what you did and the picture go with it") }] : []),
+        ],
+      });
+    } else if (b?.file) sections.push({ title: boardName(b), items: [field(t("File"), b.file, true)] });
+    // The numbers beside what they change; the board of the numbers has them itself.
+    const tweaks = Object.entries(state.numbers?.tweaks ?? {});
+    if (tweaks.length && (!b || ["play", "level"].includes(b.kind))) {
+      sections.push({
+        title: t("Numbers"),
+        items: tweaks.map(([name, w]) => ({ type: "slider", id: `number:${name}`, label: name, value: short(state.game.tuning[name] ?? w.value), min: w.min, max: w.max, step: w.step, unit: w.unit ?? "", note: w.note ?? "", ...(state.turned[name] ? { was: short(state.turned[name].before) } : {}) })),
+      });
+      if (state.numbers.derived.length) sections.push({ title: t("What the numbers mean"), items: state.numbers.derived.map((d) => field(d.name, `${typeof d.value === "number" ? short(d.value) : d.value} ${d.unit ?? ""}`.trim())) });
+    }
+    if (b?.kind === "play" && state.numbers?.keys.length) sections.push({ title: t("Keys"), items: state.numbers.keys.map((k) => field(k.name, k.keys, true)) });
+    sections.push({ title: t("Boards"), note: String(state.game.boards.length), items: [{ type: "list", id: "board", items: state.game.boards.map((x) => ({ id: x.id, label: boardName(x), note: ROW_NAMES()[x.row] ?? "", now: x === b, mark: !x.exists ? "bad" : state.changed.has(x.id) ? "wait" : "" })) }] });
+    return { name: b ? (a ? placeName(a) : boardName(b)) : "", board: b ? boardName(b) : "", sections };
+  }
+
+  let shellDue = 0;
+  function tellShell() {
+    if (!shell.on || shellDue) return;
+    shellDue = setTimeout(() => {
+      shellDue = 0;
+      const d = state.game;
+      const now = boardOf(state.focus);
+      const rows = [0, 1, 2, 3, 4].filter((row) => inRow(row).length);
+      const beside = now ? inRow(now.row) : [];
+      shell.tell("work", { kind: "game", title: d.title, path: d.root, problems: d.problems ?? 0 });
+      shell.tell("views", { items: [...rows.map((row) => ({ id: `row-${row}`, label: ROW_NAMES()[row] })), { id: "all", label: t("All") }], now: now ? `row-${now.row}` : "all" });
+      shell.tell("tools", { items: beside.length > 1 ? [{ type: "choice", id: "board", options: beside.map((b) => ({ id: b.id, label: boardName(b) })), now: now.id }] : [] });
+      shell.tell("mode", { now: state.picking ? "point" : "use" });
+      shell.tell("zoom", { now: state.focus ? null : Math.round(state.view.s * 100) / 100 });
+      shell.tell("selected", shellSelected());
+      shell.tell("threads", shell.threads(state.threads, {
+        active: state.active,
+        listening: state.listening,
+        nameOf: (a) => (a ? { board: boardName(boardOf(a.board)) || a.board, where: a.whole ? "" : placeName(a), ...(a.replay ? { actions: [{ type: "button", id: "moment", label: t("Show that moment") }] } : {}) } : { board: "", where: "" }),
+      }));
+      const at = (x, y) => (x.at < y.at ? 1 : -1);
+      shell.tell("changes", {
+        items: [
+          ...Object.entries(state.turned).map(([name, x]) => ({ id: `number:${name}`, title: name, where: d.boards.find((b) => b.kind === "tuning")?.file ?? "", at: x.at, before: String(short(x.before)), after: String(short(d.tuning[name] ?? standard(name))), actions: [{ type: "button", id: `back:${name}`, label: t("Put it back") }] })),
+          ...[...state.changed].map((f) => ({ id: f, title: boardName(boardOf(f)) || f, where: boardOf(f)?.file ?? "", at: state.changedAt[f] ?? "", actions: [{ type: "button", id: `see:${f}`, label: t("Look at it") }] })),
+        ].sort(at),
+        clear: { type: "button", id: "seen", label: t("Mark all as seen") },
+      });
+    }, 30);
+  }
+
+  /** A board, in the view the person is in. */
+  function goBoard(bid) {
+    const b = boardOf(bid);
+    if (!b) return;
+    if (state.focus) return void (b.exists && openFocus(bid));
+    state.selected = bid;
+    renderWorld();
+    reveal(b);
+  }
+  /** The board last looked at in each row, to come back to. */
+  const lastIn = {};
+  const shellAsks = {
+    setView: (view) => {
+      const was = boardOf(state.focus);
+      if (was) lastIn[was.row] = was.id;
+      if (view === "all") return void closeFocus();
+      const boards = inRow(Number(String(view).slice("row-".length)));
+      const next = boards.find((b) => b.id === (state.focus ? lastIn[b.row] : state.selected)) ?? boards.find((b) => b.id === lastIn[b.row]) ?? boards[0];
+      if (next) openFocus(next.id);
+    },
+    setMode: (mode) => {
+      setPicking(mode === "point");
+      if (mode === "use") backToBoard();
+    },
+    zoomBy: (k) => void (!state.focus && zoomMid(k)),
+    act: (name, value, { done = true, thread = null } = {}) => {
+      const key = String(name);
+      if (key === "board") goBoard(value);
+      else if (key === "seen") seen();
+      else if (key === "moment" && thread) showMoment(thread);
+      else if (key.startsWith("see:")) goBoard(key.slice("see:".length));
+      else if (key.startsWith("number:")) setNumber(key.slice("number:".length), Number(value), !done);
+      else if (key.startsWith("back:")) setNumber(key.slice("back:".length), state.turned[key.slice("back:".length)]?.before);
+    },
+    say: async (text, { send = true } = {}) => {
+      const draft = state.draft;
+      const b = boardOf(state.selected);
+      // About a board: the numbers moved go with it, and what was done on a scene.
+      const anchor = draft?.anchor ?? (b ? { board: b.id, kind: b.kind, scene: b.scene ?? null, whole: true, ...(Object.keys(state.moved).length ? { tweaks: { ...state.moved } } : {}) } : null);
+      const session = b?.kind === "play" ? state.sessions[b.id] : null;
+      try {
+        await act({ op: "new", anchor, attach: draft ? (draft.attach ?? null) : session ? { replay: { ...session, tuning: { ...state.game.tuning } } } : null, text, send });
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+      if (anchor?.tweaks) state.moved = {};
+      if (send) tellHost("commentsSent", { items: [itemOf(anchor, text)] });
+      // The place is done with, unless words of its own are still in its box.
+      if (state.draft === draft && !state.draftText.trim()) {
+        dropDraft();
+        state.draftKey = "";
+      }
+      renderMarks();
+      renderPanel();
+      return true;
+    },
+    thread: async (threadId, op, text) => {
+      if (op === "show") return void show(threadId);
+      if (!["reply", "edit", "resolve", "send", "unsend", "drop"].includes(op)) return false;
+      try {
+        await act(op === "reply" ? { op: "say", id: threadId, text, send: true } : op === "edit" ? { op, id: threadId, text } : { op, id: threadId });
+        return true;
+      } catch (e) {
+        console.error(e);
+        return false;
+      }
+    },
+    unpoint: async () => {
+      await closeBubble();
+      state.active = null;
+      state.selected = null;
+      renderMarks();
+      renderWorld();
+      renderPanel();
+    },
+  };
+
   // -- the bar's buttons and the keys --
 
   changedButton.addEventListener("click", () => {
-    state.changed.clear();
-    renderWorld();
-    renderBar();
+    seen();
   });
   toggle.addEventListener("click", () => page.classList.toggle("panel-open"));
   pickButton.addEventListener("click", () => setPicking(!state.picking));
@@ -1525,12 +1778,12 @@ async function showGame(id) {
     if (EMBED) {
       // Comments are always taken here: Esc closes the box, then the board alone, then it is the host's.
       if (e.key === "Escape") {
-        if (bubbleSubject()) closeBubble();
+        if (bubbleSubject() || (shell.on && state.active)) closeBubble();
         else if (state.focus) closeFocus();
         else tellHost("escapeUnhandled");
         return void e.preventDefault();
       }
-      if (e.key === "c" || e.key === "C") return;
+      if (e.key === "c" || e.key === "C") return void (shell.on && setPicking(!state.picking));
     }
     if (e.key === "Escape") {
       if (bubbleSubject()) closeBubble();
@@ -1591,7 +1844,12 @@ async function showGame(id) {
     if (!painted) {
       for (const b of r.boards) {
         const old = before.get(b.id);
-        if (!old || old.rev !== b.rev) state.changed.add(b.id);
+        // In a shell: what only says the numbers the person just moved here again is no news to them.
+        if (shell.on && old && tuned && mine && ["sim", "table"].includes(b.kind)) continue;
+        if (!old || old.rev !== b.rev) {
+          state.changed.add(b.id);
+          state.changedAt[b.id] = new Date().toISOString();
+        }
       }
     }
     for (const bid of [...state.changed]) if (!boardOf(bid)) state.changed.delete(bid);
@@ -1607,6 +1865,8 @@ async function showGame(id) {
     // Numbers this page did not write (an agent's, an editor's): the boards take them, and they are no move of the person's.
     if (tuned && !mine) {
       state.moved = {};
+      for (const k of new Set([...Object.keys(held), ...Object.keys(r.tuning)])) turn(k, held[k] ?? standard(k), r.tuning[k] ?? standard(k));
+      tellShell();
       tellAll({ type: "tuning", values: { ...r.tuning }, from: "file" });
     }
   }
@@ -1622,7 +1882,10 @@ async function showGame(id) {
     window.tomeEmbed = {
       closeBubble: () => void closeBubble(),
       fit: () => void (!state.focus && fit()),
-      setTheme: (theme) => void applyTheme(theme),
+      setTheme: (theme) => {
+        applyTheme(theme);
+        if (shell.on) tellAll({ type: "theme", vars: boardTheme() });
+      },
       // A board shown on the canvas, selected (as tome-design's); a double-click or Enter shows it alone.
       focusBoard: (bid) => {
         const b = boardOf(bid);
@@ -1638,6 +1901,7 @@ async function showGame(id) {
       },
       closeFocus: () => void closeFocus(),
       sendAll: () => void sendAll(),
+      ...(shell.on ? shellAsks : {}),
     };
     if (!state.game.boards.some((b) => b.exists)) maybeReady(true);
     setTimeout(() => maybeReady(true), 4000);
@@ -1680,7 +1944,7 @@ async function showGame(id) {
       waiting = EMBED ? new AbortController() : null;
       const r = await api.wait(id, state.game.rev, waiting?.signal);
       if (r.rev === null) {
-        root.innerHTML = `<div class="center"><div>${esc(t("This game was removed."))}</div><a href="/">${esc(t("All games"))}</a></div>`;
+        root.innerHTML = `<div class="center"><div>${esc(t("This game was removed."))}</div><a href="/" target="_top">${esc(t("All games"))}</a></div>`;
         return;
       }
       adopt(r, brush.busy ? brush.board : null);

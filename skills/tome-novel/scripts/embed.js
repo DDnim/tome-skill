@@ -34,7 +34,7 @@ export function shellOf(host, tell) {
       told[type] = now;
       tell(type, value);
     },
-    /** The `threads` value: the open comments. `nameOf(anchor)` → {board, where} in words (null: the whole work). */
+    /** The `threads` value: the open comments. `nameOf(anchor)` → {board, where, actions?} in words (null: the whole work). */
     threads(list, { active = null, listening = false, nameOf }) {
       return {
         active,

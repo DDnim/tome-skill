@@ -4,7 +4,7 @@
 // slider moves (the old path stays in white beside the new one). While the page takes a
 // comment, a click on a thing or a tile sends what it is, where it was written, how it
 // stood, the keys that led there and the picture of that moment.
-import { BOARD, EMBED, MODE, clamp, el, esc, forwardKeys, host, pickables, pinEl, round, t } from "/b/board.mjs";
+import { BOARD, EMBED, MARK, MODE, SHELL, clamp, el, esc, forwardKeys, host, pickables, pinEl, round, t } from "/b/board.mjs";
 import { parseLevel, tileAt, tilePlace } from "/lib/formats.mjs";
 import { artOf, decodeInput, openScene, Run } from "/lib/run.mjs";
 
@@ -106,6 +106,18 @@ function tuningSender(panel) {
   };
 }
 
+/** In a shell: the numbers' ranges, what they mean now, and the keys, which the app shows beside the board. */
+function tellNumbers(g, world, now, keys) {
+  if (!SHELL) return;
+  let derived = [];
+  try {
+    derived = (g.rules.derive?.(now, world) ?? []).map(({ name, value, unit }) => ({ name: String(name), value: typeof value === "number" ? value : String(value), unit: unit ? String(unit) : "" }));
+  } catch {
+    derived = [];
+  }
+  host.send({ type: "numbers", tweaks: g.tweaks, derived, ...(keys ? { keys } : {}) });
+}
+
 /** The board of the numbers alone. */
 export async function tuningBoard({ root, load }) {
   const g = await load();
@@ -114,7 +126,11 @@ export async function tuningBoard({ root, load }) {
   let send = () => {};
   const panel = tuningPanel(root.querySelector(".panel-box"), g, world, (kind, name) => send(name));
   send = tuningSender(panel);
-  host.on("tuning", (m) => panel.set(m.values, m.from === "file"));
+  host.on("tuning", (m) => {
+    panel.set(m.values, m.from === "file");
+    tellNumbers(g, world, panel.now);
+  });
+  host.on("hello", () => tellNumbers(g, world, panel.now));
   forwardKeys();
 }
 
@@ -133,7 +149,7 @@ export async function play({ root, game, load, arg }) {
     <div class="play ${focus ? "focus" : "canvas"}">
       <div class="stagebox">
         <div class="screen" tabindex="0"><canvas class="px" width="${W}" height="${H}"></canvas><canvas class="over"></canvas><div class="pins"></div></div>
-        ${focus ? `<div class="focus-hint">${esc(EMBED ? t("Play with the keys or ▶. Stopped, click the picture to comment.") : t("Click the picture, then play with the keys."))}</div>` : `<div class="poster-hint">${esc(t("Double-click to play"))}</div>`}
+        ${focus ? `<div class="focus-hint">${esc(EMBED && !SHELL ? t("Play with the keys or ▶. Stopped, click the picture to comment.") : t("Click the picture, then play with the keys."))}</div>` : `<div class="poster-hint">${esc(t("Double-click to play"))}</div>`}
       </div>
       ${
         focus
@@ -200,10 +216,15 @@ export async function play({ root, game, load, arg }) {
     const next = Object.fromEntries(Object.entries(m.values ?? {}).filter(([k, v]) => k in cur && typeof v === "number" && cur[k] !== v));
     if (Object.keys(next).length === 0) return;
     if (panel) panel.set(next, m.from === "file");
-    ui.before = run.trail.slice();
+    // The path from before the slider was taken in hand stays, however far it is dragged.
+    if (!ui.held) ui.before = run.trail.slice();
+    ui.held = Boolean(m.held);
     guard(() => run.again({ tuning: { ...cur, ...next } }));
     ui.dirty = true;
+    if (focus || BOARD === `play:${game.scenes[0]?.name}`) tellNumbers(g, world, { ...cur, ...next });
   });
+  const keysSaid = keyNames.map(([name, codes]) => ({ name, keys: codes.map((c) => c.replace(/^Key|^Arrow/, "")).join("  ") }));
+  host.on("hello", () => (focus || BOARD === `play:${game.scenes[0]?.name}`) && tellNumbers(g, world, panel ? panel.now : run.tuning, keysSaid));
 
   /** Runs a piece of the game's code; when it throws, the board stops and says so. */
   function guard(fn) {
@@ -291,8 +312,8 @@ export async function play({ root, game, load, arg }) {
     }
     const mark = ui.drag?.rect ?? ui.spot ?? ui.hot;
     if (mark) {
-      octx.strokeStyle = "#e0892b";
-      octx.fillStyle = "rgba(224,137,43,0.18)";
+      octx.strokeStyle = MARK.line;
+      octx.fillStyle = MARK.wash;
       octx.lineWidth = 2 / ui.k;
       octx.fillRect(mark[0], mark[1], mark[2], mark[3]);
       octx.strokeRect(mark[0], mark[1], mark[2], mark[3]);

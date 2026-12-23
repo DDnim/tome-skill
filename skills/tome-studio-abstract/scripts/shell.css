@@ -161,7 +161,8 @@ select { height: 28px; max-width: 200px; padding: 0 6px; border: 0; border-radiu
   #shell { padding: 0; } .pan.mid { border-radius: 0; box-shadow: none; }
   .bar { height: auto; flex-wrap: wrap; row-gap: 0; padding: 4px 4px 4px 12px; }
   .bar .title { flex: 1 1 0; }
-  .bar .views { order: 9; width: 100%; overflow-x: auto; margin: 0 0 4px; }
+  .bar .views { order: 9; width: calc(100% - 8px); overflow-x: auto; margin: 0 8px 4px 0; }
+  .bar .tools { order: 10; width: calc(100% - 8px); margin: 0 8px 4px 0; overflow-x: auto; } .bar .tools:empty { display: none; } .bar .tools .pick { padding: 0; } .bar .tools .seg button { height: 32px; }
   .bar .views button, .bar .mode button { height: 36px; }
   .views button { flex: 1 0 auto; justify-content: center; }
   .zoom .icon, .mode span { display: none; }
@@ -171,5 +172,7 @@ select { height: 28px; max-width: 200px; padding: 0 6px; border: 0; border-radiu
   .list button { min-height: 44px; } .slide input { height: 32px; }
   .foot { padding: 4px 8px calc(8px + env(safe-area-inset-bottom)); }
   .say textarea { height: 44px; padding: 12px 0; font-size: 16px; } .th textarea { font-size: 16px; }
-  .ref { margin: 10px 2px 10px -4px; } .ref button { width: 24px; height: 24px; }
+  .btn kbd { display: none; }
+  .say { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; padding: 5px; } .say textarea { padding-left: 8px; }
+  .ref { grid-column: 1 / -1; justify-self: start; max-width: 100%; height: 32px; margin: 0; } .ref button { width: 32px; height: 32px; }
 }

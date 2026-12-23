@@ -510,6 +510,8 @@ async function showDesign(id) {
       stage.classList.toggle("strip-none", s < 0.1);
     }
     const g = (EMBED ? 16 : 24) * s;
+    // Dots this close together are only a darker ground.
+    if (shell.on) stage.classList.toggle("no-dots", g < 7);
     stage.style.backgroundSize = `${g}px ${g}px`;
     stage.style.backgroundPosition = `${x}px ${y}px`;
     zoomButton.textContent = Math.round(s * 100) + "%";
@@ -1095,7 +1097,7 @@ async function showDesign(id) {
     renderMarks();
     renderPanel();
     const box = bubble.querySelector(".pin-form textarea");
-    // Presenting there is no box beside the place: the shell's is the one.
+    // Presenting, or on a phone, there is no box beside the place: the shell's is the one.
     if (shell.on && !box) tell("compose");
     if (box) {
       box.focus();
@@ -1253,6 +1255,8 @@ async function showDesign(id) {
   /** What the bubble shows: the place in hand ({draft}), or the opened thread ({thread}); null: no bubble (presenting, or another board shown alone). */
   function bubbleSubject() {
     if (state.present) return null;
+    // In a shell on a phone there is one box, the shell's.
+    if (shell.on && matchMedia("(max-width: 699px)").matches) return null;
     const x = state.draft || shell.on ? null : state.threads.find((th) => th.id === state.active && !th.resolved);
     const a = state.draft ?? x?.anchor;
     if (!a?.board || (state.focus && state.focus !== a.board)) return null;
@@ -1616,8 +1620,8 @@ async function showDesign(id) {
         items: [
           ...(element?.text ? [field(t("Text"), element.text.slice(0, 300))] : []),
           ...(element?.label ? [field(t("Label"), element.label)] : []),
-          field(t("Place"), `${rect[0]}, ${rect[1]}`),
-          field(t("Size"), `${rect[2]} × ${rect[3]}`),
+          field(t("Place"), rect.slice(0, 2).map(Math.round).join(", ")),
+          field(t("Size"), rect.slice(2).map(Math.round).join(" × ")),
         ],
       });
     }
@@ -1669,6 +1673,9 @@ async function showDesign(id) {
     state.selected = file;
     renderWorld();
     reveal(b);
+    // From far away the board is a stamp: near enough to read it, then.
+    const r = stage.getBoundingClientRect();
+    if (b.w * state.view.s < r.width * 0.4) zoomAt(Math.min((r.width * 0.7) / b.w, (r.height * 0.8) / b.h, 1) / state.view.s, r.width / 2, r.height / 2);
   }
   const shellAsks = {
     setView: (view) => {

@@ -275,10 +275,11 @@ value, so the shell never takes markup, an address or a style from one.
 | `selected` | `name: string`, `board?`, `sections: [{title, note?, items: [Control]}]` | What is pointed at or chosen. `name: ""`: nothing is, and the sections are about the whole work. |
 | `threads` | `items: [Thread]`, `active: id \| null`, `listening: boolean` | The comments. `active`: the one opened from its pin; the shell brings its list to it. |
 | `changes` | `items: [Change]`, `clear?: Control` | What changed since the person last looked. `clear`: a button for “seen”. |
-| `compose` | — | The person pointed at a place the page has no box for (presenting): the shell puts the caret in its reply box. |
+| `compose` | — | The person pointed at a place the page has no box for (presenting, or on a phone): the shell puts the caret in its reply box. |
 
-**Thread**: `{id, n, state, board, where, messages: [{from: "user" \| "agent", text, at}], steps: [{text, at}], at}`.
-`state` is one of six, and each has one look in every shell:
+**Thread**: `{id, n, state, board, where, messages: [{from: "user" \| "agent", text, at}], steps: [{text, at}], at, actions?: [Control]}`.
+`actions`: buttons for what only this skill can do with a comment (“show that
+moment”). `state` is one of six, and each has one look in every shell:
 
 | `state` | What | Colour |
 |---|---|---|
@@ -316,7 +317,7 @@ More methods of `window.tomeEmbed`, called only when they are functions:
 | `setView(id)` | Show that view. |
 | `setMode("use" \| "point")` | |
 | `zoomBy(k)` | Zoom around the middle; `fit()` (section 6) fits. |
-| `act(id, value, {done})` | A control was used. `done: false` while a slider is being dragged. |
+| `act(id, value, {done, thread})` | A control was used. `done: false` while a slider is being dragged; `thread`: the comment whose `actions` it is in. |
 | `say(text, {send})` | A comment on what `selected` names, else on the whole work; `send: false` keeps it. Gives a promise: `true` once it is saved, `false` when it was not (the shell keeps the words). |
 | `thread(id, op, text)` | `op`: `show`, `reply`, `edit`, `resolve`, `send`, `unsend`, `drop`. A promise, as `say`. |
 | `unpoint()` | Let go of what is pointed at. |
@@ -331,6 +332,7 @@ More methods of `window.tomeEmbed`, called only when they are functions:
   “agent is online”. A click on a pin makes that thread `active`.
 - The box beside the place stays the page's (it knows where the place is):
   ↵ sends, ⌥↵ keeps. Pointing at the next place keeps what was written.
+  Narrower than 700 px there is none: `compose`, and the reply box is the one.
 - `C` changes `mode`; ⇧⌘↵ sends all.
 - Colours come from the theme (section 6). In a shell they mean:
   `--sel`/`--pin` where the person is, `--work` an agent at work,

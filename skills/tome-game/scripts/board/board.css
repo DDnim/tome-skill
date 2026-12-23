@@ -198,3 +198,16 @@ pre.json { font: 12px/1.6 var(--mono); white-space: pre-wrap; margin: 0; }
 .working-place { outline: 2px dashed var(--work); outline-offset: 2px; background-color: var(--work-wash); }
 @keyframes tome-ring { 0% { box-shadow: 0 0 0 0 rgba(107, 79, 214, 0.5); } 100% { box-shadow: 0 0 0 10px rgba(107, 79, 214, 0); } }
 @media (prefers-reduced-motion: reduce) { .pin.working { animation: none; } }
+
+/* In an app's shell the numbers, their meaning and the keys are beside the board (docs/EMBED.md, section 12); the pins look as in its list. */
+.shelled .dock { display: none; }
+.shelled .play.focus { grid-template-columns: minmax(0, 1fr); }
+.shelled .transport { background: var(--panel); }
+.shelled .transport input[type="range"], .shelled .tweak input { accent-color: var(--text); }
+.shelled .pin { border-radius: 11px; background: var(--queue, var(--pin)); color: var(--on-mark, #ffffff); }
+.shelled .pin.pending { background: var(--panel); color: var(--pin-text); border: 1.5px dashed var(--pin); }
+.shelled .pin.working { background: var(--panel); color: var(--work-text); box-shadow: inset 0 0 0 2px var(--work); animation: none; }
+.shelled .pin.taken { background: var(--panel); color: var(--dim); box-shadow: inset 0 0 0 1px var(--dim); }
+.shelled .pin.replied { background: var(--new); }
+.shelled .pin.on { outline: 2px solid var(--pin); outline-offset: 2px; }
+.shelled .transport button { border-color: var(--line); border-radius: 7px; }
