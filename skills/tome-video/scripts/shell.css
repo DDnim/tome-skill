@@ -95,8 +95,8 @@ select { height: 28px; max-width: 200px; padding: 0 6px; border: 0; border-radiu
 .sect + .sect { margin-top: 16px; }
 .sect h3 { display: flex; align-items: center; gap: 6px; min-height: 26px; margin: 0; font-size: 12px; font-weight: 600; }
 .sect h3 small { font-size: 12px; font-weight: 400; color: var(--ink3); }
-.field { display: grid; grid-template-columns: 72px minmax(0, 1fr); font-size: 12px; line-height: 18px; padding: 3px 0; }
-.field span { color: var(--ink3); } .field b { font-weight: 400; overflow-wrap: anywhere; } .field b.mono { font: 12px/18px var(--mono); }
+.field { display: flex; gap: 8px; font-size: 12px; line-height: 18px; padding: 3px 0; }
+.field span { flex: none; min-width: 72px; max-width: 50%; box-sizing: border-box; color: var(--ink3); } .field b { min-width: 0; font-weight: 400; overflow-wrap: anywhere; } .field b.mono { font: 12px/18px var(--mono); }
 .text { font-size: 12px; line-height: 18px; margin: 4px 0; overflow-wrap: anywhere; } .text.dim { color: var(--ink3); } .text.wait { color: var(--wait); } .text.bad { color: var(--bad); }
 .acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0; }
 .slide { padding: 6px 0; font-size: 12px; }
