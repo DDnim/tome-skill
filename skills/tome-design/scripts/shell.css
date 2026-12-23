@@ -143,7 +143,7 @@ select { height: 28px; max-width: 200px; padding: 0 6px; border: 0; border-radiu
 .ch { padding: 8px 0; font-size: 12px; line-height: 18px; } .ch + .ch { border-top: 1px solid var(--line); }
 .ch .top { display: flex; align-items: baseline; gap: 6px; font-size: 13px; } .ch .top b { font-weight: 500; } .ch .top small { margin-left: auto; flex: none; font-size: 11px; color: var(--ink3); }
 .ch .where { color: var(--ink3); font: 11px/17px var(--mono); overflow-wrap: anywhere; }
-.del { color: var(--bad); text-decoration: line-through; } .add { color: var(--run); }
+.del { color: var(--bad); text-decoration: line-through; } .add { color: var(--run); } .ch .del, .ch .add { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .menu { position: fixed; z-index: 30; min-width: 200px; padding: 4px; border-radius: 12px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 10px 32px var(--shadow); }
 .menu a, .menu button { display: block; width: 100%; padding: 6px 10px; border-radius: 7px; color: inherit; text-decoration: none; text-align: left; font-size: 13px; }

@@ -1662,7 +1662,7 @@ async function showDesign(id) {
       shell.tell("selected", shellSelected());
       shell.tell("threads", shell.threads(state.threads, { active: state.active, listening: state.listening, nameOf: (a) => (a ? { board: boardName(boardOf(a.board)) || a.board, where: placeName(a) } : { board: "", where: "" }) }));
       shell.tell("changes", {
-        items: [...state.changed].map((f) => ({ id: f, title: boardName(boardOf(f)) || f, where: f, at: state.changedAt[f] ?? null, actions: [{ type: "button", id: `see:${f}`, label: t("Look at it") }] })).reverse(),
+        items: [...state.changed].map((f) => ({ id: f, title: boardName(boardOf(f)) || f, where: f, at: state.changedAt[f] ?? null, actions: [{ type: "button", id: `see:${f}`, label: t("Look at it"), look: true }] })).reverse(),
         clear: { type: "button", id: "seen", label: t("Mark all as seen") },
       });
     }, 30);

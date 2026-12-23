@@ -305,7 +305,7 @@ Offer “put back” as an action only when the page can do it.
 |---|---|---|
 | `text` | `text`, `tone?: "dim" \| "wait" \| "bad"` | — |
 | `field` | `label`, `value`, `mono?` | — |
-| `button` | `id`, `label`, `title?`, `main?`, `disabled?` | nothing |
+| `button` | `id`, `label`, `title?`, `main?`, `disabled?`, `look?` (it goes to a place on the work: on a phone the shell's sheet closes) | nothing |
 | `choice` | `id`, `label?`, `options: [{id, label}]`, `now` | the option's `id` |
 | `slider` | `id`, `label`, `value`, `min`, `max`, `step?`, `unit?`, `was?`, `note?` | the number, many times while it moves |
 | `list` | `id`, `items: [{id, label, note?, mark?, now?}]` | the item's `id` |

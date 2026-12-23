@@ -1732,7 +1732,7 @@ async function showDeck(id) {
           .filter(([file]) => slideOf(file))
           .map(([file, c]) => {
             const notes = slideOf(file).notes ?? "";
-            return { id: file, title: [slideNumber(file), slideOf(file).title].filter(Boolean).join(" · "), where: file, at: c.at, ...(notes !== c.notes ? { before: c.notes, after: notes } : {}), actions: [{ type: "button", id: `see:${file}`, label: t("Look at it") }] };
+            return { id: file, title: [slideNumber(file), slideOf(file).title].filter(Boolean).join(" · "), where: file, at: c.at, ...(notes !== c.notes ? { before: c.notes, after: notes } : {}), actions: [{ type: "button", id: `see:${file}`, label: t("Look at it"), look: true }] };
           })
           .sort((a, b) => cmp(b.at, a.at)),
         clear: { type: "button", id: "seen", label: t("Mark all as seen") },

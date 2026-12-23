@@ -1519,7 +1519,7 @@ async function showPipeline(id) {
       return [c.id, known[c.id]?.what === what ? known[c.id] : { what, at: new Date().toISOString() }];
     }));
     return out
-      .map(({ gone: taken, ...c }) => ({ ...c, at: steps.at[c.id].at, ...(taken ? {} : { actions: [{ type: "button", id: `see:${c.id}`, label: t("Look at it") }] }) }))
+      .map(({ gone: taken, ...c }) => ({ ...c, at: steps.at[c.id].at, ...(taken ? {} : { actions: [{ type: "button", id: `see:${c.id}`, label: t("Look at it"), look: true }] }) }))
       .sort((a, b) => cmp(b.at, a.at));
   }
 

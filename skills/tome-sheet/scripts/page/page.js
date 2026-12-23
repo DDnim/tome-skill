@@ -2091,7 +2091,7 @@ async function showBook(id) {
           where: [multi ? x.sheet : "", x.where ?? x.range ?? ""].filter(Boolean).join(" › "),
           ...(x.del && x.before !== undefined ? { before: String(x.before) } : {}),
           ...(x.ins && x.after !== undefined ? { after: String(x.after) } : {}),
-          actions: x.range || x.row !== undefined ? [{ type: "button", id: `change:${i}`, label: t("Look at it") }] : [],
+          actions: x.range || x.row !== undefined ? [{ type: "button", id: `change:${i}`, label: t("Look at it"), look: true }] : [],
         })),
         clear: { type: "button", id: "seen", label: t("Mark all as seen") },
       });

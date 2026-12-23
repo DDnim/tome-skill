@@ -1411,7 +1411,7 @@ async function showProject(id) {
     for (const n of before.values()) if (!p.nodes.some((x) => x.name === n.name)) out.push([n, t("Taken out"), true]);
     const known = state.changedAt;
     state.changedAt = Object.fromEntries(out.map(([n]) => [n.id, known[n.id]?.sum === n.sum ? known[n.id] : { sum: n.sum, at: new Date().toISOString() }]));
-    return out.map(([n, where, taken]) => ({ id: n.id, title: n.name, where, at: state.changedAt[n.id].at, ...(taken ? {} : { actions: [{ type: "button", id: `see:${n.id}`, label: t("Look at it") }] }) })).sort((a, b) => cmp(b.at, a.at));
+    return out.map(([n, where, taken]) => ({ id: n.id, title: n.name, where, at: state.changedAt[n.id].at, ...(taken ? {} : { actions: [{ type: "button", id: `see:${n.id}`, label: t("Look at it"), look: true }] }) })).sort((a, b) => cmp(b.at, a.at));
   }
 
   let shellDue = 0;

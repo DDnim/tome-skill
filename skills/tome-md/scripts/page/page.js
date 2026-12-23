@@ -1257,7 +1257,7 @@ async function showDoc(id) {
             at: c.time,
             before: c.show[0],
             after: c.show[1],
-            actions: b ? [{ type: "button", id: `change:${k}`, label: t("Look at it") }] : [],
+            actions: b ? [{ type: "button", id: `change:${k}`, label: t("Look at it"), look: true }] : [],
           };
         }),
         clear: { type: "button", id: "seen", label: t("Mark all as seen") },

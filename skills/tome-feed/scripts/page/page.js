@@ -894,7 +894,7 @@ function markSeen() {
 /** What the agent did since: the rules it changed, the items it judged worth keeping, how many it dropped. */
 function shellChanges() {
   const seen = seenUntil();
-  const look = (id) => [{ type: "button", id, label: t("Look at it") }];
+  const look = (id) => [{ type: "button", id, label: t("Look at it"), look: true }];
   const news = items().filter((i) => i.judge.by === "agent" && i.judge.at > seen.at);
   const kept = news.filter((i) => i.judge.v !== "drop").sort((a, b) => (a.judge.v === b.judge.v ? 0 : a.judge.v === "read" ? -1 : 1));
   const dropped = news.filter((i) => i.judge.v === "drop");

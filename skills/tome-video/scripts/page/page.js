@@ -2107,7 +2107,7 @@ function tellShell() {
           title: c.kind === "move" ? `${T.element} ${c.id}` : `${c.id} · ${CHANGE_NAMES()[c.kind]}`,
           at: c.at,
           ...(c.before === undefined ? {} : { before: c.before, after: c.after }),
-          actions: [c.kind === "move" ? { type: "button", id: `back:${c.id}`, label: T.putBack } : { type: "button", id: `see:${c.id}`, label: T.look }],
+          actions: [c.kind === "move" ? { type: "button", id: `back:${c.id}`, label: T.putBack } : { type: "button", id: `see:${c.id}`, label: T.look, look: true }],
         }))
         .sort((a, b) => cmp(b.at, a.at)),
       clear: { type: "button", id: "seen", label: T.seen },

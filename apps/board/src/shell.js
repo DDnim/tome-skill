@@ -92,7 +92,7 @@ export function changesOf(edits, elements, nameOf) {
       title: more > 0 ? t("{name} and {n} more", { name, n: more }) : name,
       where: [x.added && t("{n} added", { n: x.added }), x.edited && t("{n} edited", { n: x.edited }), x.removed && t("{n} removed", { n: x.removed })].filter(Boolean).join(" · "),
       at: x.at,
-      ...(live.length ? { actions: [{ type: "button", id: `see:${x.id}`, label: t("Look at it") }] } : {}),
+      ...(live.length ? { actions: [{ type: "button", id: `see:${x.id}`, label: t("Look at it"), look: true }] } : {}),
     };
   }).reverse();
 }

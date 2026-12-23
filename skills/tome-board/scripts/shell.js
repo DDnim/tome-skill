@@ -213,7 +213,7 @@ function control(c) {
     case "field":
       return `<div class="field"><span>${esc(c.label, 60)}</span><b class="${c.mono ? "mono" : ""}">${esc(c.value, 1000)}</b></div>`;
     case "button":
-      return `<button class="btn${c.main ? " main" : ""}" data-act="${id}" title="${esc(c.title)}"${c.disabled ? " disabled" : ""}>${esc(c.label, 60)}</button>`;
+      return `<button class="btn${c.main ? " main" : ""}" data-act="${id}"${c.look ? " data-look" : ""} title="${esc(c.title)}"${c.disabled ? " disabled" : ""}>${esc(c.label, 60)}</button>`;
     case "choice": {
       const options = some(c.options, 60);
       const label = c.label ? `<span class="dim">${esc(c.label, 60)}</span>` : "";
@@ -529,6 +529,8 @@ root.addEventListener("click", (e) => {
   if (at(".send")) return void say(true);
   if (at(".keep")) return void say(false);
   if ((n = at(".more"))) return menu(n);
+  // On a phone the sheet is over the work: what goes to a place there puts it away.
+  if (at("[data-look]")) root.classList.remove("side-open");
   if ((n = at("button[data-act]"))) return void ask("act", n.dataset.act, n.dataset.value, { done: true, ...(at(".th") ? { thread: at(".th").dataset.thread } : {}) });
   if ((n = at("[data-op]"))) return void operate(n.closest(".th").dataset.thread, n.dataset.op);
   if ((n = at(".th")) && n.dataset.thread !== hand.open) {
@@ -545,7 +547,9 @@ async function operate(id, op) {
     hand.editing = id;
     hand.threads[id] = x.messages[x.messages.length - 1]?.text ?? "";
     drawSide();
-    return void pane.querySelector("[data-draft]")?.focus();
+    const words = pane.querySelector("[data-draft]");
+    words?.focus();
+    return void words?.setSelectionRange(words.value.length, words.value.length);
   }
   const text = (hand.threads[id] ?? "").trim();
   if ((op === "save" || op === "reply") && !text) return void pane.querySelector(".th.on [data-draft]")?.focus();
